@@ -4,7 +4,7 @@ import { Toaster as Sonner } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { BrowserRouter, Routes, Route, useLocation, useParams, Navigate } from "react-router-dom";
-import { lazy, Suspense, useEffect } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect } from "react";
 import { useRunsStore } from "@/state/runsStore";
 import { HeaderRevealProvider, useHeaderReveal, isCompactHeaderPathname } from "@/context/HeaderRevealContext";
 import { AuthProvider } from "@/context/AuthContext";
@@ -49,6 +49,7 @@ import { WorkspaceShell } from "@/components/layout/WorkspaceShell";
 // Signed-in workspace pages load on demand, so public pages do not download the research tools.
 const Docs = lazy(() => import("./pages/Docs"));
 const HomeV2Page = lazy(() => import("./features/marketing2/v2/HomeV2Page"));
+const FirstModelLaunch = lazy(() => import("./pages/FirstModelLaunch"));
 const RunLog = lazy(() => import("./pages/RunLog"));
 const Account = lazy(() => import("./pages/Account"));
 const LabelingOptimizerTechnical = lazy(() => import("./pages/products/LabelingOptimizerTechnical"));
@@ -145,6 +146,32 @@ function AppShell() {
     return () => document.body.classList.remove("marketing-interactive");
   }, [isMarketing2, isHomeLanding]);
 
+  /**
+   * Arm the pre-paint BrandIntro cover on /homepage-v2 before the lazy page mounts.
+   * Mirrors index.html's sync check so SPA navigations cannot flash the homepage.
+   * BrandIntro clears the class in useLayoutEffect when it takes over (or skips).
+   */
+  useLayoutEffect(() => {
+    const PENDING = "brand-intro-pending";
+    if (pathname !== "/homepage-v2") {
+      document.documentElement.classList.remove(PENDING);
+      return;
+    }
+    try {
+      if (sessionStorage.getItem("convolve-v2-brand-intro-played") === "1") {
+        document.documentElement.classList.remove(PENDING);
+        return;
+      }
+      if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+        document.documentElement.classList.remove(PENDING);
+        return;
+      }
+      document.documentElement.classList.add(PENDING);
+    } catch {
+      /* ignore */
+    }
+  }, [pathname]);
+
   useEffect(() => {
     let interval: ReturnType<typeof setInterval> | null = null;
     let isActive = true;
@@ -216,6 +243,7 @@ function AppShell() {
           {/* Main pages */}
           <Route path="/" element={<PageWrapper><Home2Page /></PageWrapper>} />
           <Route path="/homepage-v2" element={<PageWrapper><HomeV2Page /></PageWrapper>} />
+          <Route path="/first-model/launch" element={<PageWrapper><FirstModelLaunch /></PageWrapper>} />
           <Route path="/vision" element={<PageWrapper><VisionHome2 /></PageWrapper>} />
           <Route path="/home2" element={<KeepHashRedirect to="/" />} />
           <Route path="/home3" element={<PageWrapper><VisionHome3 /></PageWrapper>} />

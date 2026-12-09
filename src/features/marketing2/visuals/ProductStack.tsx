@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { useInView, useMotionValueEvent, useReducedMotion, useScroll, useTransform, type MotionValue } from "framer-motion";
 import { Cpu, Database, LayoutDashboard, LineChart, Rocket, ScanSearch, SlidersHorizontal, type LucideIcon } from "lucide-react";
@@ -59,15 +59,35 @@ function Scaled({ children }: { children: ReactNode }) {
   );
 }
 
-function Panel({ lit, dim, className, left, children }: { lit: boolean; dim: boolean; className?: string; left?: number; children: ReactNode }) {
+function Panel({
+  lit,
+  dim,
+  soft,
+  className,
+  left,
+  children,
+}: {
+  lit: boolean;
+  dim: boolean;
+  soft?: boolean;
+  className?: string;
+  left?: number;
+  children: ReactNode;
+}) {
+  /* soft: keep inactive panels readable; active panels get mint edge + lift */
+  const inactiveOpacity = soft ? 0.88 : 0.38;
   return (
     <div
       className={cn(
-        "absolute rounded-[10px] border bg-[#0b0c0f] transition-[opacity,border-color,box-shadow] duration-700",
-        lit ? "border-white/40" : "border-white/[0.08]",
+        "absolute rounded-[10px] border bg-[#0b0c0f] transition-[opacity,border-color,box-shadow,background-color] duration-700",
+        lit
+          ? soft
+            ? "border-[#a6ecc8]/45 bg-[#0e1210] shadow-[0_0_0_1px_rgba(166,236,200,0.12),0_12px_40px_-20px_rgba(166,236,200,0.25)]"
+            : "border-white/40"
+          : "border-white/[0.08]",
         className
       )}
-      style={{ opacity: dim && !lit ? 0.38 : 1, left }}
+      style={{ opacity: dim && !lit ? inactiveOpacity : 1, left }}
     >
       {children}
     </div>
@@ -77,12 +97,22 @@ function Panel({ lit, dim, className, left, children }: { lit: boolean; dim: boo
 const fmtUsd = (v: number) => `${v >= 0 ? "+" : "−"}$${Math.abs(v).toFixed(0)}`;
 const pct = (v: number) => `${v >= 0 ? "+" : "−"}${Math.abs(v * 100).toFixed(1)}%`;
 
-export function DashboardSurface({ stage = null, region = null }: { stage?: number | null; region?: Region | null }) {
+export function DashboardSurface({
+  stage = null,
+  region = null,
+  softHighlight = false,
+}: {
+  stage?: number | null;
+  region?: Region | null;
+  /** Gentler inactive dimming for homepage-v2 workspace (keeps dashboard readable). */
+  softHighlight?: boolean;
+}) {
   const sid = stage == null ? null : STAGES[stage].id;
   const focused = stage != null || region != null;
   const all = stage === HUB;
   const lit = (stages: string[], r?: Region) => all || (sid != null && stages.includes(sid)) || (r != null && region === r);
   const dim = focused && !all;
+  const soft = softHighlight;
 
   const pnl = useMemo(() => {
     const v = fleet.net_pnl.map((p) => p ?? 0);
@@ -127,7 +157,7 @@ export function DashboardSurface({ stage = null, region = null }: { stage?: numb
             "absolute bottom-0 left-0 top-0 flex w-[60px] flex-col items-center gap-2 border-r py-3 transition-[border-color,opacity] duration-700",
             lit([], "nav") ? "border-white/35" : "border-white/[0.07]"
           )}
-          style={{ opacity: dim && !lit([], "nav") && region != null ? 0.38 : 1 }}
+          style={{ opacity: dim && !lit([], "nav") && region != null ? (soft ? 0.88 : 0.38) : 1 }}
         >
           <ConvolveMark className="mb-2 h-6 w-6" />
           {STAGES.map((s, i) => {
@@ -160,7 +190,7 @@ export function DashboardSurface({ stage = null, region = null }: { stage?: numb
           { x: 516, stages: ["test"], label: "Unseen test charts", value: String(backtest.test_n), note: "never used in training" },
           { x: 738, stages: ["train"], label: "Model parameters", value: training.params.toLocaleString("en-US"), note: "trainable" },
         ].map((c) => (
-          <Panel key={c.label} lit={lit(c.stages, "monitor")} dim={dim} left={c.x} className="top-[54px] h-[72px] w-[210px] px-3 py-2">
+          <Panel key={c.label} lit={lit(c.stages, "monitor")} dim={dim} soft={soft} left={c.x} className="top-[54px] h-[72px] w-[210px] px-3 py-2">
             <div className="text-[10px] text-white/45">{c.label}</div>
             <div className="mt-0.5 text-[20px] font-medium tracking-tight tabular-nums">{c.value}</div>
             <div className="font-mono text-[9px] text-white/35">{c.note}</div>
@@ -168,7 +198,7 @@ export function DashboardSurface({ stage = null, region = null }: { stage?: numb
         ))}
 
         {/* fleet chart */}
-        <Panel lit={lit(["deploy"], "bots")} dim={dim} className="left-[72px] top-[134px] h-[246px] w-[490px] p-3">
+        <Panel lit={lit(["deploy"], "bots")} dim={dim} soft={soft} className="left-[72px] top-[134px] h-[246px] w-[490px] p-3">
           <div className="flex items-baseline justify-between">
             <span className="text-[11px] text-white/50">Simulated net P&L</span>
             <span className="rounded-full border border-dashed border-white/30 px-1.5 font-mono text-[8.5px] uppercase tracking-[0.12em] text-white/55">demo</span>
@@ -193,7 +223,7 @@ export function DashboardSurface({ stage = null, region = null }: { stage?: numb
         </Panel>
 
         {/* research runs */}
-        <Panel lit={lit(["generate", "train", "analyze", "test", "optimize"], "runs")} dim={dim} className="left-[574px] top-[134px] h-[246px] w-[374px] p-3">
+        <Panel lit={lit(["generate", "train", "analyze", "test", "optimize"], "runs")} dim={dim} soft={soft} className="left-[574px] top-[134px] h-[246px] w-[374px] p-3">
           <div className="flex items-baseline justify-between">
             <span className="text-[11px] text-white/50">Research runs</span>
             <span className="font-mono text-[8.5px] uppercase tracking-[0.12em] text-white/40">recorded</span>
@@ -215,7 +245,7 @@ export function DashboardSurface({ stage = null, region = null }: { stage?: numb
         </Panel>
 
         {/* bots table */}
-        <Panel lit={lit(["deploy"], "bots")} dim={dim} className="left-[72px] top-[392px] h-[196px] w-[340px] p-3">
+        <Panel lit={lit(["deploy"], "bots")} dim={dim} soft={soft} className="left-[72px] top-[392px] h-[196px] w-[340px] p-3">
           <div className="flex items-baseline justify-between">
             <span className="text-[11px] text-white/50">Deployments</span>
             <span className="rounded-full border border-dashed border-white/30 px-1.5 font-mono text-[8.5px] uppercase tracking-[0.12em] text-white/55">demo</span>
@@ -237,7 +267,7 @@ export function DashboardSurface({ stage = null, region = null }: { stage?: numb
         </Panel>
 
         {/* outputs */}
-        <Panel lit={lit(["generate", "analyze", "test"], "history")} dim={dim} className="left-[424px] top-[392px] h-[196px] w-[290px] p-3">
+        <Panel lit={lit(["generate", "analyze", "test"], "history")} dim={dim} soft={soft} className="left-[424px] top-[392px] h-[196px] w-[290px] p-3">
           <span className="text-[11px] text-white/50">Recent outputs</span>
           <div className="mt-2 grid grid-cols-3 gap-2">
             {[
@@ -283,7 +313,7 @@ export function DashboardSurface({ stage = null, region = null }: { stage?: numb
         </Panel>
 
         {/* lineage */}
-        <Panel lit={lit([], "lineage") || all} dim={dim} className="left-[726px] top-[392px] h-[196px] w-[222px] p-3">
+        <Panel lit={lit([], "lineage") || all} dim={dim} soft={soft} className="left-[726px] top-[392px] h-[196px] w-[222px] p-3">
           <span className="text-[11px] text-white/50">Lineage</span>
           <ol className="relative mt-2 space-y-[6px]">
             <span className="absolute bottom-2 left-[4px] top-2 w-px bg-white/10" aria-hidden />
@@ -308,17 +338,33 @@ export function DashboardSurface({ stage = null, region = null }: { stage?: numb
 
 /* ------------------------------------------------------------------ device frame */
 
-export function Laptop({ children, className }: { children: ReactNode; className?: string }) {
+export function Laptop({
+  children,
+  className,
+  style,
+  /** Wider lid relative to base — used by homepage-v2 fit layout. */
+  dominant = false,
+}: {
+  children: ReactNode;
+  className?: string;
+  style?: CSSProperties;
+  dominant?: boolean;
+}) {
   return (
-    <div className={cn("relative", className)}>
-      <div className="relative mx-auto w-[90%] rounded-t-[14px] rounded-b-[3px] border border-white/[0.14] bg-[#0d0e11] p-[1.3%] pb-[1.6%] shadow-[0_50px_120px_-40px_rgba(0,0,0,0.95)]">
+    <div className={cn("relative", className)} style={style} data-laptop-frame>
+      <div
+        className={cn(
+          "relative mx-auto rounded-t-[14px] rounded-b-[3px] border border-white/[0.14] bg-[#0d0e11] shadow-[0_50px_120px_-40px_rgba(0,0,0,0.95)]",
+          dominant ? "w-[96%] p-[1.1%] pb-[1.3%]" : "w-[90%] p-[1.3%] pb-[1.6%]"
+        )}
+      >
         <span aria-hidden className="absolute left-1/2 top-[0.5%] h-[5px] w-[5px] -translate-x-1/2 rounded-full bg-white/15" />
         <div className="overflow-hidden rounded-[5px] border border-black">{children}</div>
       </div>
       <div className="relative mx-auto h-[12px] w-full rounded-b-[12px] rounded-t-[2px] border-x border-b border-white/[0.08] bg-gradient-to-b from-[#2b2d32] via-[#18191c] to-[#0b0c0e]">
         <span aria-hidden className="absolute left-1/2 top-0 h-[4px] w-[13%] -translate-x-1/2 rounded-b-[5px] bg-[#0b0c0e]" />
       </div>
-      <div aria-hidden className="mx-auto h-5 w-[78%] bg-[radial-gradient(closest-side,rgba(0,0,0,0.75),transparent)]" />
+      <div aria-hidden className={cn("mx-auto bg-[radial-gradient(closest-side,rgba(0,0,0,0.75),transparent)]", dominant ? "h-3 w-[72%]" : "h-5 w-[78%]")} />
     </div>
   );
 }
@@ -326,29 +372,41 @@ export function Laptop({ children, className }: { children: ReactNode; className
 /* ------------------------------------------------------------------ composition */
 
 const ROW = 58;
+/** Homepage-v2 fit cards: tall enough for full descriptions without ellipsis. */
+const FIT_ROW = 70;
 const GAP = 6;
-const LIST_H = STAGES.length * (ROW + GAP) - GAP;
+const listHeight = (row: number) => STAGES.length * (row + GAP) - GAP;
+const LIST_H = listHeight(ROW);
 
-function Connectors({ active }: { active: number }) {
-  const W = 90;
-  const mid = LIST_H / 2;
+function Connectors({
+  active,
+  width = 90,
+  row = ROW,
+}: {
+  active: number;
+  width?: number;
+  row?: number;
+}) {
+  const W = Math.max(32, Math.round(width));
+  const H = listHeight(row);
+  const mid = H / 2;
   return (
-    <svg viewBox={`0 0 ${W} ${LIST_H}`} width={W} height={LIST_H} className="block" aria-hidden>
+    <svg viewBox={`0 0 ${W} ${H}`} width={W} height={H} className="block shrink-0 overflow-visible" aria-hidden data-connectors>
       <defs>
         <linearGradient id="m2-ps-c" x1="0" x2="1">
           <stop offset="0%" stopColor="#ffffff" stopOpacity="0.2" />
-          <stop offset="100%" stopColor="#ffffff" stopOpacity="0.7" />
+          <stop offset="100%" stopColor="#a6ecc8" stopOpacity="0.85" />
         </linearGradient>
       </defs>
       <style>{`@keyframes m2psDash{to{stroke-dashoffset:-24}}`}</style>
       {STAGES.map((s, i) => {
-        const y = i * (ROW + GAP) + ROW / 2;
+        const y = i * (row + GAP) + row / 2;
         const ey = mid + (i - 3) * 7;
         const on = active === i || active === HUB;
         return (
           <path
             key={s.id}
-            d={`M0 ${y} C ${W * 0.55} ${y}, ${W * 0.45} ${ey}, ${W} ${ey}`}
+            d={`M0 ${y} C ${W * 0.55} ${y}, ${W * 0.45} ${ey}, ${W - 4} ${ey}`}
             fill="none"
             stroke={on ? "url(#m2-ps-c)" : "rgba(255,255,255,0.1)"}
             strokeWidth={on ? 1.5 : 1}
@@ -358,14 +416,34 @@ function Connectors({ active }: { active: number }) {
           />
         );
       })}
-      <circle cx={W - 2} cy={mid} r="3" fill="#ffffff" opacity={active >= 0 ? 0.8 : 0.3} />
+      <circle cx={W - 3} cy={mid} r="3" fill="#a6ecc8" opacity={active >= 0 ? 0.85 : 0.3} />
     </svg>
   );
 }
 
-function StageList({ active, onHover, compact = false }: { active: number; onHover: (i: number | null) => void; compact?: boolean }) {
+function StageList({
+  active,
+  onHover,
+  compact = false,
+  /** Homepage-v2: full descriptions, no ellipsis, consistent card height. */
+  fit = false,
+  fitRow,
+}: {
+  active: number;
+  onHover: (i: number | null) => void;
+  compact?: boolean;
+  fit?: boolean;
+  /** Override card height when the stage is shorter than the natural fit list. */
+  fitRow?: number;
+}) {
+  const row = fit ? fitRow ?? FIT_ROW : ROW;
   return (
-    <ol className={cn(compact ? "grid grid-cols-2 gap-2 sm:grid-cols-4" : "flex flex-col")} style={compact ? undefined : { gap: GAP }} onMouseLeave={() => onHover(null)}>
+    <ol
+      className={cn(compact ? "grid grid-cols-2 gap-2 sm:grid-cols-4" : "flex w-full flex-col")}
+      style={compact ? undefined : { gap: GAP }}
+      onMouseLeave={() => onHover(null)}
+      data-stage-list={fit ? "fit" : undefined}
+    >
       {STAGES.map((s, i) => {
         const Icon = s.icon;
         const on = active === i || (active === HUB && i === HUB);
@@ -377,14 +455,25 @@ function StageList({ active, onHover, compact = false }: { active: number; onHov
               onMouseEnter={() => onHover(i)}
               onFocus={() => onHover(i)}
               className={cn(
-                "group flex items-center gap-3 rounded-[12px] border px-3 transition-[border-color,background-color] duration-500",
+                "group flex items-center rounded-[12px] border transition-[border-color,background-color] duration-500",
+                fit ? "gap-2.5 px-3" : "gap-3 px-3",
                 compact ? "py-2.5" : "",
-                on ? "border-white/30 bg-white/[0.06]" : "border-white/[0.08] bg-[#08090b] hover:border-white/20",
+                on
+                  ? fit
+                    ? "border-[#a6ecc8]/40 bg-[#a6ecc8]/[0.07]"
+                    : "border-white/30 bg-white/[0.06]"
+                  : "border-white/[0.08] bg-[#08090b] hover:border-white/20",
                 hub && "border-dashed"
               )}
-              style={compact ? undefined : { height: ROW }}
+              style={compact ? undefined : { height: row }}
             >
-              <span className={cn("flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] border transition-colors duration-500", on ? "border-white/40 text-white" : "border-white/10 text-white/50")}>
+              <span
+                className={cn(
+                  "flex shrink-0 items-center justify-center rounded-[8px] border transition-colors duration-500",
+                  fit ? "h-8 w-8" : "h-8 w-8",
+                  on ? "border-white/40 text-white" : "border-white/10 text-white/50"
+                )}
+              >
                 <Icon className="h-4 w-4" strokeWidth={1.6} />
               </span>
               <span className="min-w-0 flex-1">
@@ -392,7 +481,16 @@ function StageList({ active, onHover, compact = false }: { active: number; onHov
                   <span className="font-mono text-[9.5px] text-white/30">{String(i + 1).padStart(2, "0")}</span>
                   <span className={cn("text-[14px] transition-colors duration-500", on ? "text-white" : "text-white/75")}>{s.name}</span>
                 </span>
-                {!compact ? <span className="block truncate text-[11.5px] text-white/40">{s.line}</span> : null}
+                {!compact ? (
+                  <span
+                    className={cn(
+                      "block text-white/40",
+                      fit ? "text-[11.5px] leading-[1.25] whitespace-normal" : "truncate text-[11.5px]"
+                    )}
+                  >
+                    {s.line}
+                  </span>
+                ) : null}
               </span>
             </Link>
           </li>
@@ -403,11 +501,22 @@ function StageList({ active, onHover, compact = false }: { active: number; onHov
 }
 
 /** Seven stages converging into one dashboard. `scroll`: the page scroll walks the stages; `auto`: cycles while visible. */
-export function ProductStack({ mode = "scroll", progress }: { mode?: "scroll" | "auto"; progress?: MotionValue<number> }) {
+export function ProductStack({
+  mode = "scroll",
+  progress,
+  fit = false,
+}: {
+  mode?: "scroll" | "auto";
+  progress?: MotionValue<number>;
+  /** Homepage-v2: height-aware packed composition inside the shared content Container. */
+  fit?: boolean;
+}) {
   const reduce = useReducedMotion();
   const ref = useRef<HTMLDivElement>(null);
   const [driven, setDriven] = useState(reduce ? HUB : 0);
   const [hover, setHover] = useState<number | null>(null);
+  /** Packed column widths for fit mode — laptop column equals the rendered laptop, not a stretched 1fr rail. */
+  const [fitCols, setFitCols] = useState<{ tools: number; connectors: number; laptop: number; row: number } | null>(null);
   const { scrollYProgress } = useScroll({ target: ref, offset: ["start 0.8", "end 0.55"] });
   const pinned = useTransform(progress ?? scrollYProgress, [0.04, 0.86], [0, 1], { clamp: true });
   const source = progress ? pinned : scrollYProgress;
@@ -426,24 +535,112 @@ export function ProductStack({ mode = "scroll", progress }: { mode?: "scroll" | 
   }, [mode, reduce, inView, hover]);
   const active = hover ?? driven;
 
+  /*
+    Fit mode packs tools | connectors | laptop as ONE graphic, then centers
+    that packed group in the content area (equal free space left/right).
+    Laptop width is derived from available height first; the laptop column then
+    matches that width so connectors terminate next to the frame (no dead gap).
+  */
+  useLayoutEffect(() => {
+    if (!fit) return;
+    const el = ref.current;
+    if (!el) return;
+    const measure = () => {
+      const { width: availW, height: availH } = el.getBoundingClientRect();
+      if (availW < 200 || availH < 120) return;
+
+      const colGap = 18; /* CSS column-gap — applied between both column pairs */
+      const gaps = colGap * 2;
+      const connectorW = Math.round(Math.min(72, Math.max(48, availW * 0.055)));
+      const toolsMin = 268;
+      const toolsMax = Math.min(320, Math.round(availW * 0.26));
+
+      /*
+        Card row height must fit the stage. On short desktops the natural FIT_ROW
+        list (~526px) is taller than the remaining viewport under the intro.
+      */
+      const rowBudget = Math.floor((availH - 12 - (STAGES.length - 1) * GAP) / STAGES.length);
+      const row = Math.max(44, Math.min(FIT_ROW, rowBudget));
+
+      /* Laptop may be taller than the tool list; the grid vertically centers them. */
+      const maxLaptopH = Math.max(200, availH - 12);
+      const fromHeight = maxLaptopH / 0.63;
+
+      let toolsW = Math.round(Math.min(toolsMax, Math.max(toolsMin, availW * 0.235)));
+      let laptopW = Math.min(fromHeight, Math.max(380, availW - toolsW - connectorW - gaps));
+
+      /*
+        Height-capped packs stay compact — do not stretch the laptop to fill
+        leftover width. A modest tools bump keeps labels readable; remaining
+        free space is shared left/right by centering the composition group.
+      */
+      const leftover = availW - toolsW - connectorW - gaps - laptopW;
+      if (leftover > 16) {
+        toolsW = Math.min(toolsMax, toolsW + Math.round(Math.min(leftover * 0.35, 28)));
+        laptopW = Math.min(fromHeight, Math.max(380, laptopW));
+      }
+
+      setFitCols({
+        tools: toolsW,
+        connectors: connectorW,
+        laptop: Math.round(Math.max(380, laptopW)),
+        row,
+      });
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [fit]);
+
+  const fitRow = fitCols?.row ?? FIT_ROW;
+  const fitGridStyle: CSSProperties | undefined =
+    fit && fitCols
+      ? {
+          gridTemplateColumns: `${fitCols.tools}px ${fitCols.connectors}px ${fitCols.laptop}px`,
+          columnGap: 18,
+          width: fitCols.tools + fitCols.connectors + fitCols.laptop + 36,
+          maxWidth: "100%",
+        }
+      : undefined;
+
   return (
-    <div ref={ref}>
-      <div className="hidden items-center gap-0 lg:grid lg:grid-cols-[minmax(0,300px)_90px_minmax(0,1fr)]">
-        <StageList active={active} onHover={setHover} />
-        <Connectors active={active} />
-        <Laptop>
-          <DashboardSurface stage={active} />
-        </Laptop>
+    <div ref={ref} className={cn(fit && "flex h-full min-h-0 w-full flex-col items-center justify-start pt-1")}>
+      <div
+        className={cn(
+          "hidden items-center lg:grid",
+          fit ? "min-h-0 shrink-0" : "gap-0 lg:grid-cols-[minmax(0,280px)_80px_minmax(0,1fr)]"
+        )}
+        style={fitGridStyle}
+        data-workspace-composition={fit ? "fit" : undefined}
+      >
+        <div className={cn(fit && "flex w-full items-center")}>
+          <StageList active={active} onHover={setHover} fit={fit} fitRow={fit ? fitRow : undefined} />
+        </div>
+        <div className="flex items-center justify-center">
+          <Connectors active={active} width={fit && fitCols ? fitCols.connectors : 90} row={fit ? fitRow : ROW} />
+        </div>
+        <div className={cn("min-w-0", fit ? "flex items-center justify-start" : "flex items-center")}>
+          <Laptop
+            dominant={fit}
+            className="w-full"
+            style={fit && fitCols ? { width: fitCols.laptop, maxWidth: "100%" } : undefined}
+          >
+            <DashboardSurface stage={active} softHighlight={fit} />
+          </Laptop>
+        </div>
       </div>
       <div className="space-y-6 lg:hidden">
         <StageList active={active} onHover={setHover} compact />
-        <Laptop>
-          <DashboardSurface stage={active} />
+        <Laptop dominant={fit}>
+          <DashboardSurface stage={active} softHighlight={fit} />
         </Laptop>
       </div>
-      <p className="mt-6 max-w-2xl font-mono text-[10.5px] leading-relaxed text-white/35">
-        Illustrative dashboard. Research entries are real outputs; deployments and P&L are simulated.
-      </p>
+      {!fit ? (
+        <p className="mt-6 max-w-2xl font-mono text-[10.5px] leading-relaxed text-white/35">
+          Illustrative dashboard. Research entries are real outputs; deployments and P&L are simulated.
+        </p>
+      ) : null}
     </div>
   );
 }

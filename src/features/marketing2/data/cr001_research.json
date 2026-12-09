@@ -1,0 +1,179 @@
+{
+  "model_name": "CR-001-P00",
+  "run_id": "20261207_191352_c9f090",
+  "dataset_id": "a9268ad5",
+  "validation_dataset_id": "dataset_20261207_190744_8ec6843c",
+  "architecture": "convolve-cnn-gap-v1",
+  "symbol": "MSFT",
+  "epochs": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10
+  ],
+  "val_loss": [
+    0.646261,
+    0.645025,
+    0.924032,
+    0.957088,
+    6.835775,
+    0.842867,
+    0.852063,
+    2.567677,
+    1.451273,
+    13.672829
+  ],
+  "val_auc": [
+    0.424632,
+    0.478739,
+    0.500932,
+    0.524338,
+    0.5,
+    0.551356,
+    0.490397,
+    0.545726,
+    0.520664,
+    0.5
+  ],
+  "val_precision": [
+    null,
+    null,
+    0.322068,
+    0.322068,
+    0.322068,
+    0.36214,
+    0.0,
+    0.320717,
+    0.334225,
+    0.322068
+  ],
+  "val_pr_auc": [
+    0.332827,
+    0.365566,
+    0.324552,
+    0.325808,
+    0.322068,
+    0.339356,
+    0.309585,
+    0.339563,
+    0.327866,
+    0.322068
+  ],
+  "val_asv": [
+    0.0,
+    0.0,
+    0.465168,
+    0.465168,
+    0.465168,
+    0.369198,
+    -0.010137,
+    0.446282,
+    0.389966,
+    0.465168
+  ],
+  "val_vtr": [
+    0.0,
+    0.0,
+    0.025081,
+    0.025081,
+    0.025081,
+    0.018387,
+    -0.004685,
+    0.025081,
+    0.021341,
+    0.025081
+  ],
+  "selections": {
+    "val_asv": {
+      "epoch": 3,
+      "value": 0.46516785921107645,
+      "primary": false,
+      "label": "Annualised Signal Value"
+    },
+    "val_auc": {
+      "epoch": 6,
+      "value": 0.5513558387756348,
+      "primary": false,
+      "label": "ROC-AUC"
+    },
+    "val_loss": {
+      "epoch": 2,
+      "value": 0.6450250148773193,
+      "primary": true,
+      "label": "Validation loss"
+    },
+    "val_pr_auc": {
+      "epoch": 2,
+      "value": 0.3655663728713989,
+      "primary": false,
+      "label": "PR-AUC"
+    },
+    "val_precision": {
+      "epoch": 6,
+      "value": 0.36213991769547327,
+      "primary": false,
+      "label": "Prediction precision"
+    },
+    "val_vtr": {
+      "epoch": 3,
+      "value": 0.02508055995867342,
+      "primary": false,
+      "label": "Validation Trading Return"
+    }
+  },
+  "checkpoints": [
+    {
+      "epoch": 2,
+      "referenced_by": [
+        "val_loss",
+        "val_pr_auc"
+      ],
+      "metrics": {
+        "val_loss": 0.6450250148773193,
+        "val_precision": null,
+        "val_auc": 0.4787389934062958,
+        "val_asv": 0.0,
+        "val_vtr": 0.0,
+        "val_pr_auc": 0.3655663728713989
+      }
+    },
+    {
+      "epoch": 3,
+      "referenced_by": [
+        "val_asv",
+        "val_vtr"
+      ],
+      "metrics": {
+        "val_loss": 0.9240323901176453,
+        "val_precision": 0.3220675944333996,
+        "val_auc": 0.5009322762489319,
+        "val_asv": 0.46516785921107645,
+        "val_vtr": 0.02508055995867342,
+        "val_pr_auc": 0.3245515823364258
+      }
+    },
+    {
+      "epoch": 6,
+      "referenced_by": [
+        "val_precision",
+        "val_auc"
+      ],
+      "metrics": {
+        "val_loss": 0.8428668975830078,
+        "val_precision": 0.36213991769547327,
+        "val_auc": 0.5513558387756348,
+        "val_asv": 0.369197980040396,
+        "val_vtr": 0.01838679582851399,
+        "val_pr_auc": 0.3393561840057373
+      }
+    }
+  ],
+  "independent_evaluation": null,
+  "note": "Independent backtest stage not present on this run; shown as next action only."
+}

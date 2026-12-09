@@ -37,6 +37,65 @@ export const TYPE = {
   small: "text-[15.5px] leading-[1.6] text-white/55",
 } as const;
 
+/**
+ * Homepage-v2 chapter conventions (reference: first-model section).
+ * Ordinary two-line headlines share this scale; hero display type is exempt.
+ *
+ * Important: line-height must stay ≥ ~1.06 so wrapped display lines never collide.
+ * Do not use leading-[0.95] on these headlines.
+ */
+export const CHAPTER = {
+  title: "font-extralight tracking-[-0.05em] text-[clamp(2.75rem,5.5vw,5.25rem)]",
+  line: "block leading-[1.08]",
+  intro: "mt-5 max-w-2xl text-[17px] leading-[1.55] text-white/60 lg:text-[18px]",
+  /** Gap from intro copy to the main presentation region */
+  stageGap: "mt-8 lg:mt-10",
+  /** Full chapter viewport under the fixed 5rem nav */
+  viewport: "min-h-[calc(100svh-5rem)]",
+  /** Shorter vertical chrome on short desktops so pinned stages keep title + visual + CTA in view */
+  shellPad: "py-7 lg:py-9 [@media(min-height:900px)]:py-10 [@media(min-height:900px)]:lg:py-12",
+} as const;
+
+/** Two-line muted / white chapter headline with mint period on the second line. */
+export function ChapterTitle({
+  line1,
+  line2,
+  period = true,
+  className,
+}: {
+  line1: string;
+  line2: string;
+  period?: boolean;
+  className?: string;
+}) {
+  return (
+    <h2 className={cn(CHAPTER.title, className)}>
+      <span className={cn(CHAPTER.line, "text-white/45")}>{line1}</span>
+      <span className={cn(CHAPTER.line, "mt-2 text-white")}>
+        {line2}
+        {period ? <span className="accent-period">.</span> : null}
+      </span>
+    </h2>
+  );
+}
+
+/** Viewport-height chapter shell used by homepage-v2 sections. */
+export function ChapterShell({
+  children,
+  className,
+  id,
+}: {
+  children: ReactNode;
+  className?: string;
+  id?: string;
+}) {
+  return (
+    <section id={id} className={cn("relative isolate scroll-mt-20 border-t border-white/[0.06]", className)}>
+      <Container className={cn("relative flex flex-col", CHAPTER.viewport, CHAPTER.shellPad, "min-h-0")}>{children}</Container>
+    </section>
+  );
+}
+
 export function Container({ className, children }: { className?: string; children: ReactNode }) {
   return <div className={cn("mx-auto w-full max-w-[1560px] px-5 sm:px-8 lg:px-14 2xl:max-w-[1720px] 2xl:px-20", className)}>{children}</div>;
 }
@@ -128,14 +187,47 @@ export function usePinEnabled(minHeight = 720) {
 }
 
 /**
+ * Homepage V2 cinematic pace: animation progress advances at ~0.75× for equal scroll input
+ * by lengthening the pin track (no wheel interception).
+ */
+export const V2_SCROLL_PACE = 0.75;
+
+/** Convert a design-intent vh length through cinematic pace (and optional extra scale). */
+export function cinematicLength(vh: number, pace = V2_SCROLL_PACE, scale = 1): string {
+  return `${Math.round((vh * scale) / pace)}vh`;
+}
+
+function resolvePinLength(length: string, pace: number): string {
+  if (pace === 1) return length;
+  const m = String(length).match(/^([\d.]+)vh$/i);
+  if (!m) return length;
+  return `${Math.round(parseFloat(m[1]) / pace)}vh`;
+}
+
+/**
  * Tall scroll track with a sticky, header-offset viewport. Progress runs 0 → 1 across the track, so
  * the sequence follows the scrollbar, reverses with it and is always skippable.
+ *
+ * `pace` < 1 slows effective animation progression for equal scroll input by lengthening the track
+ * (Homepage V2 uses {@link V2_SCROLL_PACE}). Default `1` preserves original-homepage behaviour.
  */
-export function Pinned({ length, className, children }: { length: string; className?: string; children: (p: MotionValue<number>) => ReactNode }) {
+export function Pinned({
+  length,
+  pace = 1,
+  className,
+  children,
+}: {
+  length: string;
+  /** Effective progress rate vs scroll (1 = unchanged). */
+  pace?: number;
+  className?: string;
+  children: (p: MotionValue<number>) => ReactNode;
+}) {
   const ref = useRef<HTMLDivElement>(null);
+  const trackHeight = resolvePinLength(length, pace);
   const { scrollYProgress } = useScroll({ target: ref, offset: ["start 80px", "end end"] });
   return (
-    <div ref={ref} className="relative" style={{ height: length }}>
+    <div ref={ref} className="relative" style={{ height: trackHeight }} data-pin-pace={pace === 1 ? undefined : pace}>
       <div className={cn("sticky top-[80px] flex h-[calc(100svh-80px)] flex-col justify-center", className)}>{children(scrollYProgress)}</div>
     </div>
   );
