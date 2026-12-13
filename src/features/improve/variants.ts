@@ -144,7 +144,15 @@ export function baselineFromSession(session: TrainingSession, fallbackName = "mo
     );
   }
   if (o) {
+    const methodology =
+      (session.training_methodology as TrainerRunRequest["training_methodology"] | undefined) ||
+      (o.training_methodology as TrainerRunRequest["training_methodology"] | undefined);
+    if (methodology === "ml" || methodology === "economic") {
+      request.training_methodology = methodology;
+    }
     if (o.validation_method) request.validation_method = o.validation_method;
+    if (o.validation_source) request.validation_source = o.validation_source as TrainerRunRequest["validation_source"];
+    if (o.validation_dataset_id) request.validation_dataset_id = String(o.validation_dataset_id);
     if (o.optimizer) request.optimizer = { ...o.optimizer };
     if (o.lr_schedule && o.lr_schedule.name !== "constant") request.lr_schedule = { ...o.lr_schedule };
     const reg = o.regularization;
@@ -153,6 +161,15 @@ export function baselineFromSession(session: TrainingSession, fallbackName = "mo
     }
     if (o.early_stopping) request.early_stopping = { ...o.early_stopping };
     if (o.selection_metric) request.selection_metric = o.selection_metric;
+    if (o.prediction_threshold != null) {
+      request.prediction_threshold = o.prediction_threshold;
+    }
+    if (o.economic_costs) {
+      request.economic_costs = { ...o.economic_costs };
+    }
+    if (o.execution) {
+      request.execution = { ...o.execution };
+    }
     if (o.class_weighting && o.class_weighting !== "none") request.class_weighting = o.class_weighting as "balanced";
     if (o.augmentation?.length) request.augmentation = [...o.augmentation];
     if (o.transfer && o.transfer.mode !== "scratch") request.transfer = { ...o.transfer };
@@ -162,8 +179,22 @@ export function baselineFromSession(session: TrainingSession, fallbackName = "mo
     }
     if (o.purge_chart_windows === false) request.purge_chart_windows = false;
     if ((o.embargo_bars ?? 0) > 0) request.embargo_bars = o.embargo_bars;
+    const researchRetention = (o as { research_retention?: string }).research_retention;
+    if (researchRetention && researchRetention !== "standard") {
+      notes.push(
+        "The original run used Scientific Research Mode. Improve reproduces the primary training methodology and checkpoint-selection criterion only; it does not launch Research — Efficient/Full retention or multi-criterion research artifacts.",
+      );
+    }
   } else if (c.validation_method) {
     request.validation_method = c.validation_method;
+  }
+  // Guard: economically selected models must not silently fall back to val_loss.
+  if (
+    (request.training_methodology === "economic" || request.selection_metric === "val_asv" || request.selection_metric === "val_vtr") &&
+    request.selection_metric !== "val_asv" &&
+    request.selection_metric !== "val_vtr"
+  ) {
+    problems.push("Economic Training requires ASV or VTR checkpoint selection; the original selection metric could not be restored.");
   }
   if (c.label_horizon_source === "user" && c.label_horizon_bars != null) {
     request.label_horizon_bars = c.label_horizon_bars;

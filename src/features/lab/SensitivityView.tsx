@@ -47,16 +47,17 @@ const REGION_LABEL: Record<string, string> = {
 };
 const BASELINE_LABEL: Record<string, string> = { white: "White background", blur: "Blurred copy", mean: "Sample mean image", black: "Black" };
 
-export default function SensitivityView() {
+export default function SensitivityView({ pilot = false }: { pilot?: boolean }) {
   return (
-    <div className="space-y-5">
-      <RegionMasking />
-      <Faithfulness />
+    <div className={pilot ? "space-y-3" : "space-y-5"}>
+      {pilot ? <p className="text-[12.5px] leading-relaxed text-[#FAFAFA]/50">Masking measures a change in the model output. It does not show that a region would have made a trade profitable.</p> : null}
+      <RegionMasking pilot={pilot} />
+      <Faithfulness pilot={pilot} />
     </div>
   );
 }
 
-function RegionMasking() {
+function RegionMasking({ pilot = false }: { pilot?: boolean }) {
   const { context, session } = useLab();
   const [n, setN] = useState(100);
   const [seed, setSeed] = useState(0);
@@ -96,7 +97,7 @@ function RegionMasking() {
         </div>
         <FilterEditor value={filters} onChange={setFilters} />
       </JobPanel>
-      {res ? <SensResults res={res} job={resultJob} /> : <ResultEmpty>No masking results yet for this session.</ResultEmpty>}
+      {res ? <SensResults res={res} job={resultJob} /> : <ResultEmpty compact={pilot}>No masking results yet for this session.</ResultEmpty>}
     </>
   );
 }
@@ -226,7 +227,7 @@ function pick(ci?: CI) {
   return { mean: ci?.mean ?? null, lo: ci?.lo ?? null, hi: ci?.hi ?? null };
 }
 
-function Faithfulness() {
+function Faithfulness({ pilot = false }: { pilot?: boolean }) {
   const { context, session } = useLab();
   const [n, setN] = useState(100);
   const [seed, setSeed] = useState(0);
@@ -274,7 +275,7 @@ function Faithfulness() {
         </div>
         <FilterEditor value={filters} onChange={setFilters} />
       </JobPanel>
-      {res ? <FaithResults res={res} job={resultJob} /> : <ResultEmpty>No faithfulness test yet for this session.</ResultEmpty>}
+      {res ? <FaithResults res={res} job={resultJob} /> : <ResultEmpty compact={pilot}>No faithfulness test yet for this session. Masking and faithfulness are separate experiments.</ResultEmpty>}
     </>
   );
 }

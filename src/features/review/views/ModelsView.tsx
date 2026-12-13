@@ -12,6 +12,8 @@ import { FavoriteToggle } from "../components/LabelEditor";
 import { AssetTitle, backtestRouteForModel, deployRouteForModel, Symbols } from "../components/assets";
 import { btn, btnSm, Chip, EmptyState, KindTag, Missing, Tag } from "../components/primitives";
 import { analysisRouteForModel, improveRouteForModel } from "../lib/nodeActions";
+import { scopedPath } from "@/features/research/pilotRoutes";
+import { useResearchPilot } from "@/features/research/pilotScope";
 
 const isCandidate = (m: ReviewModel) => m.lifecycle === "candidate";
 
@@ -32,6 +34,8 @@ function LifecycleLine({ m, anchorName }: { m: ReviewModel; anchorName: (id: str
 
 export function ModelsView() {
   const { data, names, graph, inspect, inspected, compare, toggleCompare, setTab, patchLabel } = useReview();
+  const pilot = useResearchPilot();
+  const dest = (path: string) => scopedPath(pilot, path);
   const [source, setSource] = useState<"all" | "trained" | "uploaded">("all");
   const [showCandidates, setShowCandidates] = useState(false);
   const models = useMemo(() => data?.models ?? [], [data]);
@@ -54,7 +58,8 @@ export function ModelsView() {
   }, [models, graph]);
 
   const hay = useCallback(
-    (m: ReviewModel) => `${names.model.get(m.id)} ${m.id} ${m.auto_name ?? ""} ${m.symbols ?? ""} ${m.timeframe ?? ""} ${m.training_run_id ?? ""}`,
+    (m: ReviewModel) =>
+      `${names.model.get(m.id)} ${m.id} ${m.auto_name ?? ""} ${m.symbols ?? ""} ${m.timeframe ?? ""} ${m.training_run_id ?? ""} ${m.methodology_card ?? ""} ${m.selection_metric ?? ""} ${m.training_methodology ?? ""} ${m.research_derived ? "research" : ""}`,
     [names],
   );
   const extra = useCallback(
@@ -104,6 +109,27 @@ export function ModelsView() {
           {m.catalog_only ? <span className="text-[12px] text-white/40">catalog only</span> : null}
         </div>
       ),
+    },
+    {
+      id: "method",
+      header: "Selection",
+      hint: "Training methodology and checkpoint-selection criterion. Validation figures are not independent backtests.",
+      sort: (m) => m.methodology_card || m.selection_metric || "",
+      cell: (m) => {
+        const card = m.methodology_card || (m.research_derived ? "Research" : null);
+        if (!card && !m.selection_metric) return <Missing />;
+        return (
+          <div className="flex flex-col items-start gap-0.5">
+            <span className="whitespace-nowrap text-[12.5px] text-white/80">{card || m.selection_metric}</span>
+            {m.research_retention && m.research_retention !== "standard" && !m.research_derived ? (
+              <span className="text-[11px] text-white/40">research run</span>
+            ) : null}
+            {m.research_derived && m.research_lineage?.source_checkpoint_epoch != null ? (
+              <span className="text-[11px] text-white/40">epoch {m.research_lineage.source_checkpoint_epoch}</span>
+            ) : null}
+          </div>
+        );
+      },
     },
     {
       id: "market",
@@ -171,17 +197,17 @@ export function ModelsView() {
       header: "",
       cell: (m) => (
         <div className="flex items-center justify-end gap-1.5">
-          <Link to={analysisRouteForModel(m)} className={btnSm}>
+          <Link to={dest(analysisRouteForModel(m))} className={btnSm}>
             Analyze
           </Link>
-          <Link to={backtestRouteForModel(m)} className={btnSm}>
+          <Link to={dest(backtestRouteForModel(m))} className={btnSm}>
             Backtest
           </Link>
-          <Link to={deployRouteForModel(m)} className={btnSm}>
+          <Link to={dest(deployRouteForModel(m))} className={btnSm}>
             Deploy
           </Link>
           {m.source === "trained" && m.training_run_id ? (
-            <Link to={improveRouteForModel(m, "search-hub")} className={btnSm} title={isCandidate(m) ? "Compare with its original and keep or archive it" : "Test controlled changes against this model"}>
+            <Link to={improveRouteForModel(m, "search-hub", pilot ? "pilot" : "classic")} className={btnSm} title={isCandidate(m) ? "Compare with its original and keep or archive it" : "Test controlled changes against this model"}>
               {isCandidate(m) ? "Decide" : "Improve"}
             </Link>
           ) : null}

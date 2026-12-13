@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { motion, useReducedMotion } from "framer-motion";
 import { cn } from "@/lib/utils";
 import { ConvolveMark } from "@/components/brand/ConvolveMark";
@@ -39,8 +39,11 @@ const T_NOTIF = 1700;
 const D_PRIMARY = 0.65;
 const D_SALIENCY = 0.9;
 const D_NOTIF = 0.9;
-/** Notification slides in from the right (px). */
-const NOTIF_ENTER_X = 80;
+/**
+ * Extra travel past the card width so the entrance starts outside the clip.
+ * The clip itself expands by this amount, so the settled shadow is not cut.
+ */
+const NOTIF_CLIP = 48;
 /** Smooth ease-in-out for the attribution reveal. */
 const EASE_IN_OUT = [0.45, 0, 0.55, 1] as const;
 /** Strong deceleration for macOS-style notification arrival. */
@@ -163,16 +166,6 @@ export function HeroComposition({
           : { duration: 0 },
       };
 
-  const notifEnter = reduce
-    ? { initial: false as const, animate: { opacity: 1, x: 0 } }
-    : {
-        initial: { opacity: 0, x: NOTIF_ENTER_X },
-        animate: { opacity: play ? 1 : 0, x: play ? 0 : NOTIF_ENTER_X },
-        transition: play
-          ? { duration: D_NOTIF, ease: EASE_NOTIF, delay: T_NOTIF / 1000 }
-          : { duration: 0 },
-      };
-
   if (layout === "stack") {
     return (
       /* Clip lateral nudge of the notification so it cannot widen the document */
@@ -192,12 +185,11 @@ export function HeroComposition({
             </div>
           </Frame>
         </motion.div>
-        <motion.div
-          className="absolute right-0 top-0 z-[3] w-[min(78%,280px)] -translate-y-[45%] translate-x-[8%]"
-          {...notifEnter}
-        >
-          <NotificationCard />
-        </motion.div>
+        <div className="absolute right-0 top-0 z-[3] w-[min(78%,280px)] -translate-y-[45%] translate-x-[8%]">
+          <NotificationEntrance play={play} reduce={Boolean(reduce)}>
+            <NotificationCard />
+          </NotificationEntrance>
+        </div>
         <motion.div className="relative z-[2] mt-[-18%] w-[min(72%,320px)]" {...saliencyEnter}>
           <SaliencyCard src={saliencySrc} />
         </motion.div>
@@ -258,12 +250,12 @@ export function HeroComposition({
             minWidth: 240,
           }}
         >
-          <motion.div {...notifEnter}>
+          <NotificationEntrance play={play} reduce={Boolean(reduce)}>
             <NotificationCard />
             <p className="mt-1.5 text-right font-mono text-[9px] uppercase tracking-[0.12em] text-white/28">
               Simulated example
             </p>
-          </motion.div>
+          </NotificationEntrance>
         </div>
 
         {/*
@@ -291,9 +283,59 @@ export function HeroComposition({
   );
 }
 
+/**
+ * The entrance is translation only. Opacity plus backdrop-filter made the browser
+ * drop the glass layer while the text layer painted, so the background popped in
+ * after the slide. The surface is painted on the card itself (no backdrop-filter),
+ * and a clip keeps the card hidden until that same painted card slides in.
+ */
+function NotificationEntrance({
+  play,
+  reduce,
+  children,
+}: {
+  play: boolean;
+  reduce: boolean;
+  children: ReactNode;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [travel, setTravel] = useState(480);
+
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    setTravel(Math.ceil(el.offsetWidth) + NOTIF_CLIP + 4);
+  }, []);
+
+  const slide = play && !reduce;
+  const style: CSSProperties = slide
+    ? { ["--hero-notif-x" as string]: `${travel}px` }
+    : reduce
+      ? {}
+      : { transform: `translate3d(${travel}px,0,0)` };
+
+  return (
+    <>
+      <style>{`@keyframes hero-notif-slide{from{transform:translate3d(var(--hero-notif-x),0,0)}to{transform:translate3d(0,0,0)}}.hero-notif-slide{animation-name:hero-notif-slide;animation-duration:${D_NOTIF}s;animation-timing-function:cubic-bezier(${EASE_NOTIF.join(",")});animation-delay:${T_NOTIF / 1000}s;animation-fill-mode:both;animation-iteration-count:1}`}</style>
+      <div style={{ clipPath: `inset(-40px -${NOTIF_CLIP}px -36px -40px)` }}>
+        <div ref={ref} data-hero-notification="" className={slide ? "hero-notif-slide" : undefined} style={style}>
+          {children}
+        </div>
+      </div>
+    </>
+  );
+}
+
 function NotificationCard() {
   return (
-    <div className="flex items-start gap-3 rounded-[18px] border border-white/[0.12] bg-[#2c2c2e]/78 px-3.5 py-2.5 shadow-[0_18px_40px_-16px_rgba(0,0,0,0.9)] backdrop-blur-2xl">
+    <div
+      className="flex items-start gap-3 rounded-[18px] border border-white/[0.12] px-3.5 py-2.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.08),0_18px_40px_-16px_rgba(0,0,0,0.9)]"
+      style={{
+        backgroundColor: "#2c2c2e",
+        backgroundImage:
+          "linear-gradient(180deg, rgba(255,255,255,0.075), rgba(255,255,255,0.02) 42%, rgba(0,0,0,0.16))",
+      }}
+    >
       <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-[9px] bg-white shadow-[0_1px_2px_rgba(0,0,0,0.25)]">
         <ConvolveMark accented={false} className="h-[18px] w-[18px] bg-black" title="Convolve" />
       </div>

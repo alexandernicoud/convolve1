@@ -18,7 +18,7 @@ const NAV: readonly { to: string; tag: string; icon: LucideIcon }[] = [
   { to: "/tools/trainer", tag: "Train", icon: Brain },
   { to: "/tools/analysis", tag: "Analyse", icon: Microscope },
   { to: "/tools/backtester", tag: "Test", icon: LineChart },
-  { to: "/products/labeling-optimizer/technical", tag: "Optimize", icon: Tags },
+  { to: "/tools/optimizer", tag: "Optimize", icon: Tags },
   { to: "/tools/deploy", tag: "Deploy", icon: Rocket },
 ] as const;
 

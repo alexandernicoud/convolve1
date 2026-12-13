@@ -13,7 +13,7 @@ export const toolUI = {
     "h-10 w-full rounded-lg border border-white/12 bg-[#0a0a0a]/70 px-3 text-[13px] text-white placeholder:text-white/35 focus:border-white/30 focus:outline-none focus:ring-1 focus:ring-white/40 disabled:cursor-not-allowed disabled:opacity-50",
   label: "mb-1.5 flex items-center text-[12px] font-medium text-white/70",
   hint: "text-[12px] leading-relaxed text-white/50",
-  card: "rounded-2xl border border-white/[0.12] bg-white/[0.035]",
+  card: "rounded-2xl border border-[#2E2E2E] bg-[#0D0D0D]",
   inset: "rounded-xl border border-white/[0.1] bg-black/30",
   secondaryBtn:
     "inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-white/20 bg-white/[0.06] px-3 text-[12px] font-semibold text-white transition hover:bg-white/[0.12] disabled:cursor-not-allowed disabled:opacity-45",
@@ -27,13 +27,12 @@ function StepBadge({ step, status }: { step: number; status: StepStatus }) {
   return (
     <span
       className={cn(
-        "flex h-7 w-7 shrink-0 items-center justify-center rounded-full border text-[12px] font-semibold tabular-nums transition-colors",
-        status === "done" ? "border-emerald-300/40 bg-emerald-300/10 text-emerald-200" : "border-white/20 bg-white/10 text-white",
-        status === "locked" && "border-white/10 bg-white/[0.04] text-white/40",
+        "font-digits text-[13px] tabular-nums",
+        status === "locked" ? "text-[#FAFAFA]/25" : "text-[#FAFAFA]/35",
       )}
       aria-hidden
     >
-      {status === "done" ? <Check className="h-3.5 w-3.5" strokeWidth={2.5} /> : step}
+      {String(step).padStart(2, "0")}
     </span>
   );
 }
@@ -75,10 +74,10 @@ export function StepCard({
         <StepBadge step={step} status={status} />
         <div className="min-w-[12rem] flex-1">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-            <h3 className={cn("text-[15px] font-semibold leading-7 text-white", locked && "text-white/60")}>{title}</h3>
+            <h3 className={cn("text-[17px] font-semibold leading-7 tracking-[-0.01em] text-white", locked && "text-white/60")}>{title}</h3>
             {status === "optional" ? <span className="text-[11px] text-white/40">Optional</span> : null}
           </div>
-          {description ? <p className="text-[12.5px] leading-relaxed text-white/50">{description}</p> : null}
+          {description ? <p className="text-[13.5px] leading-relaxed text-[#FAFAFA]/55">{description}</p> : null}
           {locked && lockedReason ? (
             <p className="mt-1 inline-flex items-center gap-1.5 text-[12px] text-white/45">
               <Lock className="h-3 w-3" aria-hidden />
@@ -119,7 +118,8 @@ export function StepHeading({
 }
 
 /** Steps side by side on wide screens, stacked on narrow ones. Order stays chronological. */
-export function StepGrid({ children, cols = 2, className }: { children: ReactNode; cols?: 2 | 3; className?: string }) {
+export function StepGrid({ children, cols = 2, stack = false, className }: { children: ReactNode; cols?: 2 | 3; stack?: boolean; className?: string }) {
+  if (stack) return <div className={cn("flex min-w-0 flex-col gap-4", className)}>{children}</div>;
   return (
     <div className={cn("grid min-w-0 items-stretch gap-4", cols === 3 ? "lg:grid-cols-2 2xl:grid-cols-3" : "xl:grid-cols-2", className)}>
       {children}
@@ -213,7 +213,7 @@ export function Segmented<T extends string>({
 export type CheckState = "ok" | "warn" | "bad" | "pending" | "info";
 
 const checkIcon: Record<CheckState, ReactNode> = {
-  ok: <Check className="h-3.5 w-3.5 text-emerald-300" strokeWidth={2.5} />,
+  ok: <Check className="h-3.5 w-3.5 text-white/80" strokeWidth={2.5} />,
   warn: <AlertTriangle className="h-3.5 w-3.5 text-amber-200" />,
   bad: <XCircle className="h-3.5 w-3.5 text-red-300" />,
   pending: <CircleDashed className="h-3.5 w-3.5 text-white/35" />,
@@ -258,7 +258,7 @@ export function Note({
 }) {
   const toneCls = {
     neutral: "border-white/[0.12] bg-white/[0.03] text-white/65",
-    ok: "border-emerald-400/25 bg-emerald-400/[0.07] text-emerald-100/85",
+    ok: "border-white/20 bg-white/[0.04] text-white/80",
     warn: "border-amber-300/25 bg-amber-300/[0.07] text-amber-100/85",
     bad: "border-red-400/25 bg-red-400/[0.08] text-red-100/85",
   }[tone];

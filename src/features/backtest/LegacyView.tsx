@@ -54,10 +54,10 @@ export default function LegacyView({ summary: s }: { summary: V1Summary }) {
         <ChartFrame
           title="Estimate path by chart order"
           note="Cumulative label payoff in the order charts were scored. The x-axis is chart index, not calendar time."
-          height={260}
+          height={300}
         >
           {!eq.length ? (
-            <ChartPlaceholder height={260}>No estimate path recorded.</ChartPlaceholder>
+            <ChartPlaceholder height={300}>No estimate path recorded.</ChartPlaceholder>
           ) : (
             <ResponsiveContainer width="100%" height="100%">
               <LineChart data={eq} margin={{ top: 6, right: 12, bottom: 16, left: 4 }}>

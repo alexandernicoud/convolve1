@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { dashboardCard } from "@/components/dashboard/dashboardCard";
 import { VIZ } from "@/lib/viz/tokens";
 import { cn } from "@/lib/utils";
+import { useFleetWorkspaceSkin } from "./skin";
 
 /** Measured content box of an element; updates on resize (layout tiers, chart widths, row counts). */
 export function useElementSize<T extends HTMLElement>() {
@@ -24,10 +25,11 @@ export function useElementSize<T extends HTMLElement>() {
 }
 
 export function Panel({ title, aside, link, children, className, bodyClassName, id }: { title: ReactNode; aside?: ReactNode; link?: { to: string; label: string }; children: ReactNode; className?: string; bodyClassName?: string; id?: string }) {
+  const skin = useFleetWorkspaceSkin();
   return (
-    <section data-panel={id} className={cn(dashboardCard, "flex min-h-0 min-w-0 flex-col overflow-hidden px-2.5 pb-2 pt-1.5", className)}>
-      <header className="flex h-[24px] shrink-0 items-center justify-between gap-2">
-        <h2 className="truncate text-[10.5px] font-semibold uppercase tracking-[0.16em] text-white/60">{title}</h2>
+    <section data-panel={id} className={cn(skin ? "rounded-xl border border-[#2E2E2E] bg-[#0D0D0D] px-3 pb-2 pt-2" : cn(dashboardCard, "px-2.5 pb-2 pt-1.5"), "flex min-h-0 min-w-0 flex-col overflow-hidden", className)}>
+      <header className={cn("flex shrink-0 items-center justify-between gap-2", skin ? "h-7" : "h-[24px]")}>
+        <h2 className={cn("truncate", skin ? "text-[13px] font-medium text-[#FAFAFA]/70" : "text-[10.5px] font-semibold uppercase tracking-[0.16em] text-white/60")}>{title}</h2>
         <div className="flex min-w-0 shrink-0 items-center gap-2">
           {aside}
           {link ? (
@@ -43,8 +45,9 @@ export function Panel({ title, aside, link, children, className, bodyClassName, 
 }
 
 export function Segmented<T extends string>({ value, options, onChange, label }: { value: T; options: { value: T; label: string; title?: string }[]; onChange: (v: T) => void; label: string }) {
+  const skin = useFleetWorkspaceSkin();
   return (
-    <div role="radiogroup" aria-label={label} className="flex h-[22px] items-center rounded-md border border-white/[0.1] p-[2px]">
+    <div role="radiogroup" aria-label={label} className={cn("flex items-center rounded-md border p-[2px]", skin ? "h-7 border-[#2E2E2E]" : "h-[22px] border-white/[0.1]")}>
       {options.map((o) => (
         <button
           key={o.value}
@@ -54,7 +57,8 @@ export function Segmented<T extends string>({ value, options, onChange, label }:
           title={o.title}
           onClick={() => onChange(o.value)}
           className={cn(
-            "h-full whitespace-nowrap rounded-[4px] px-2 text-[11px] font-medium tabular-nums transition",
+            "h-full whitespace-nowrap rounded-[4px] px-2 font-medium tabular-nums transition",
+            skin ? "text-[12px]" : "text-[11px]",
             value === o.value ? "bg-white/[0.12] text-white" : "text-white/45 hover:text-white/80",
           )}
         >

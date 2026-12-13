@@ -2,6 +2,8 @@ import { ArrowUpRight } from "lucide-react";
 import { Link } from "react-router-dom";
 import type { GlobalRun, ReviewDataset, ReviewModel, ReviewRun } from "@/lib/api";
 import { useRunsStore } from "@/state/runsStore";
+import { scopedPath } from "@/features/research/pilotRoutes";
+import { useResearchPilot } from "@/features/research/pilotScope";
 import { useReview, type AssetRef } from "../ReviewContext";
 import { shortId } from "../lib/format";
 import { btnSm, cx, Missing } from "./primitives";
@@ -52,7 +54,11 @@ export function AssetLink({ refv, label, className }: { refv: AssetRef; label?: 
 
 export function useRunRoute() {
   const getRunRoute = useRunsStore((s) => s.getRunRoute);
-  return (r: Pick<ReviewRun, "id" | "tool" | "status"> & Partial<ReviewRun>) => getRunRoute(r as unknown as GlobalRun);
+  const pilot = useResearchPilot();
+  return (r: Pick<ReviewRun, "id" | "tool" | "status"> & Partial<ReviewRun>) => {
+    const route = getRunRoute(r as unknown as GlobalRun);
+    return scopedPath(pilot, route);
+  };
 }
 
 export function OpenInTool({ to, label = "Open in tool" }: { to: string; label?: string }) {
@@ -68,11 +74,12 @@ export function OpenInTool({ to, label = "Open in tool" }: { to: string; label?:
 
 export { backtestRouteForModel, deployRouteForModel } from "../lib/nodeActions";
 
-export function datasetActions(d: ReviewDataset): { to: string; label: string }[] {
+export function datasetActions(d: ReviewDataset, pilot = false): { to: string; label: string }[] {
+  const to = (route: string) => scopedPath(pilot, route);
   const out: { to: string; label: string }[] = [];
-  if (d.representation === "archive" && d.generator_run_id) out.push({ to: `/tools/generator/runs/${encodeURIComponent(d.generator_run_id)}`, label: "Generator run" });
-  if (d.kind === "training" && d.representation !== "archive") out.push({ to: "/tools/trainer", label: "Train on it" });
-  if ((d.kind === "test" || d.kind === "unknown") && d.dataset_id) out.push({ to: `/tools/backtester?datasetId=${encodeURIComponent(d.dataset_id)}`, label: "Backtest on it" });
+  if (d.representation === "archive" && d.generator_run_id) out.push({ to: to(`/tools/generator/runs/${encodeURIComponent(d.generator_run_id)}`), label: "Generator run" });
+  if (d.kind === "training" && d.representation !== "archive") out.push({ to: to("/tools/trainer"), label: "Train on it" });
+  if ((d.kind === "test" || d.kind === "unknown") && d.dataset_id) out.push({ to: to(`/tools/backtester?datasetId=${encodeURIComponent(d.dataset_id)}`), label: "Backtest on it" });
   return out;
 }
 

@@ -5,7 +5,7 @@ import { ConvolveMark } from "@/components/brand/ConvolveMark";
 import { contours } from "../visuals/TopoMap";
 
 /**
- * Cinematic brand intro for `/homepage-v2`.
+ * Cinematic brand intro for the homepage.
  * Contour field + dense mathematical vortex → large brand lockup.
  * Portaled above the header so the nav only appears with the hero reveal.
  *

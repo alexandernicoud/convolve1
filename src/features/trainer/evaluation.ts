@@ -153,6 +153,10 @@ export const SELECTION_NAME: Record<string, string> = {
   val_auc: "validation ROC-AUC",
   val_pr_auc: "validation PR-AUC",
   val_accuracy: "validation accuracy",
+  val_precision: "validation precision",
+  val_f1: "validation F1",
+  val_asv: "annualised signal value",
+  val_vtr: "validation trading return",
 };
 
 export function selectionName(session: Pick<TrainingSession, "selection_metric"> | null | undefined): string {

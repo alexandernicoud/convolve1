@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useAccentHex } from "@/features/accent/AccentProvider";
 import { SEMANTIC } from "@/lib/viz/tokens";
+import { FLEET_LOSS, FLEET_MINT, useFleetWorkspaceSkin } from "../skin";
 import type { FleetPayload } from "../api";
 import { fleetLane, fmtClock, fmtMoney, laneOrder, ms, tickLabel, timeTicks } from "../lib";
 import { FrameNote, Panel, TipRow, TooltipBox, useElementSize } from "../ui";
@@ -10,7 +11,11 @@ const LANE_H = 18;
 const AXIS_H = 18;
 
 export function ActivitySwimlane({ p, hovered, onHover }: { p: FleetPayload; hovered: string | null; onHover: (id: string | null) => void }) {
-  const accent = useAccentHex();
+  const userAccent = useAccentHex();
+  const skin = useFleetWorkspaceSkin();
+  const accent = skin ? FLEET_MINT : userAccent;
+  const gain = skin ? FLEET_MINT : SEMANTIC.positive;
+  const loss = skin ? FLEET_LOSS : SEMANTIC.negative;
   const [ref, size] = useElementSize<HTMLDivElement>();
   const [hover, setHover] = useState<{ lane: string; i: number; x: number; y: number } | null>(null);
   const a = p.activity;
@@ -40,9 +45,9 @@ export function ActivitySwimlane({ p, hovered, onHover }: { p: FleetPayload; hov
       aside={
         <span className="flex items-center gap-2.5 text-[10.5px] text-white/40">
           <span className="flex items-center gap-1"><span className="h-2 w-1" style={{ background: accent, opacity: 0.6 }} />run</span>
-          <span className="flex items-center gap-1"><span className="h-2 w-1 bg-[#F87171]" />failed</span>
+          <span className="flex items-center gap-1"><span className="h-2 w-1" style={{ background: skin ? loss : "#F87171" }} />failed</span>
           <span className="flex items-center gap-1"><svg width="7" height="7"><path d="M3.5 0 L7 7 L0 7 Z" fill="#FFFFFF" fillOpacity={0.85} /></svg>open</span>
-          <span className="flex items-center gap-1"><span className="h-1.5 w-1.5 rounded-full" style={{ background: SEMANTIC.positive }} />close</span>
+          <span className="flex items-center gap-1"><span className="h-1.5 w-1.5 rounded-full" style={{ background: gain }} />close</span>
           <span className="flex items-center gap-1"><span className="h-2 w-3 bg-white/[0.06]" />no runs</span>
           {hiddenLanes > 0 ? <span>+{hiddenLanes} bots not shown</span> : null}
         </span>
@@ -73,7 +78,7 @@ export function ActivitySwimlane({ p, hovered, onHover }: { p: FleetPayload; hov
                   {ok.map((o, i) => {
                     const e = err[i] ?? 0;
                     if (!o && !e) return null;
-                    return <rect key={i} x={LABEL_W + i * bw} y={e ? y + 2 : y + 4} width={Math.max(1.5, bw - 0.5)} height={e ? LANE_H - 4 : LANE_H - 8} fill={e ? "#F87171" : accent} fillOpacity={e ? 0.92 : isFleet ? 0.65 : 0.5} rx={1} />;
+                    return <rect key={i} x={LABEL_W + i * bw} y={e ? y + 2 : y + 4} width={Math.max(1.5, bw - 0.5)} height={e ? LANE_H - 4 : LANE_H - 8} fill={e ? (skin ? loss : "#F87171") : accent} fillOpacity={e ? 0.92 : isFleet ? 0.65 : 0.5} rx={1} />;
                   })}
                   {(l?.opens ?? []).map((o) => {
                     const t = ms(o.t);
@@ -84,7 +89,7 @@ export function ActivitySwimlane({ p, hovered, onHover }: { p: FleetPayload; hov
                   {(l?.closes ?? []).map((c) => {
                     const t = ms(c.t);
                     if (t == null || t < start) return null;
-                    return <circle key={`c${c.t}`} cx={x(t)} cy={y + LANE_H / 2} r={3.2} fill={(c.pnl ?? 0) >= 0 ? SEMANTIC.positive : SEMANTIC.negative} fillOpacity={c.precise ? 1 : 0.5} />;
+                    return <circle key={`c${c.t}`} cx={x(t)} cy={y + LANE_H / 2} r={3.2} fill={(c.pnl ?? 0) >= 0 ? gain : loss} fillOpacity={c.precise ? 1 : 0.5} />;
                   })}
                   <rect
                     x={LABEL_W}

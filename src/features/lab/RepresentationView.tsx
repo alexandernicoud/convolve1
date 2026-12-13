@@ -19,7 +19,7 @@ type EmbResult = {
 };
 type ColourBy = "label" | "pred" | "correct" | "symbol" | "confidence";
 
-export default function RepresentationView() {
+export default function RepresentationView({ pilot = false }: { pilot?: boolean }) {
   const { context, session } = useLab();
   const [n, setN] = useState(500);
   const [seed, setSeed] = useState(0);
@@ -28,7 +28,7 @@ export default function RepresentationView() {
   const res = result as unknown as EmbResult | null;
   const params = useMemo(() => ({ n, seed, filters: filtersToParams(filters) }), [n, seed, filters]);
   return (
-    <div className="space-y-5">
+    <div className={pilot ? "space-y-3" : "space-y-5"}>
       <JobPanel
         kind="embedding"
         help="lab-embedding"
@@ -48,7 +48,7 @@ export default function RepresentationView() {
         </div>
         <FilterEditor value={filters} onChange={setFilters} />
       </JobPanel>
-      {res ? <EmbResults res={res} job={resultJob} /> : <ResultEmpty>No projection yet for this session.</ResultEmpty>}
+      {res ? <EmbResults res={res} job={resultJob} /> : <ResultEmpty compact={pilot}>No projection yet for this session. A visible grouping in a later plot would be the two principal components, not a proven cluster.</ResultEmpty>}
     </div>
   );
 }

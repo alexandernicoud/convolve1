@@ -10,6 +10,7 @@ import { DataTable, type Column } from "../components/DataTable";
 import { LibraryToolbar, useLibraryFilter } from "../components/LibraryToolbar";
 import { FavoriteToggle } from "../components/LabelEditor";
 import { AssetTitle, datasetActions, Symbols } from "../components/assets";
+import { useResearchPilot } from "@/features/research/pilotScope";
 import { ClassBalanceBar } from "../components/ClassBalance";
 import { btn, btnSm, Chip, EmptyState, KindTag, Missing, ProvenanceBadge, Tag } from "../components/primitives";
 
@@ -17,6 +18,7 @@ type KindFilter = "all" | "training" | "test" | "archive";
 
 export function DatasetsView() {
   const { data, names, inspect, inspected, patchLabel, canLabel } = useReview();
+  const pilot = useResearchPilot();
   const [kind, setKind] = useState<KindFilter>("all");
   const datasets = useMemo(() => data?.datasets ?? [], [data]);
 
@@ -158,7 +160,7 @@ export function DatasetsView() {
       header: "",
       cell: (d) => (
         <div className="flex items-center justify-end gap-1.5">
-          {datasetActions(d)
+          {datasetActions(d, pilot)
             .slice(0, 1)
             .map((a) => (
               <Link key={a.to} to={a.to} className={btnSm} title={a.label}>

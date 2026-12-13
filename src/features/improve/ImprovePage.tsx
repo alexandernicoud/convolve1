@@ -23,6 +23,12 @@ import { ACTION_TITLE, PURPOSES, recommend, type Recommendation } from "./recomm
 import { Fact, ModelPicker, modelName, NoiseStrip, ResultsTable, Shell, TIMEFRAME } from "./ImproveParts";
 import { ExperimentCard, RunningCard } from "./ExperimentCard";
 import { ConfigureExperiment } from "./ConfigureExperiment";
+import { useImproveNav } from "./improveNav";
+import { OptionCard, WarningNote } from "@/features/workspace/fields";
+import { BalancedRows, ComparisonMeter, ReferenceScale, workspaceSurface } from "@/features/workspace";
+import { ImproveAssist } from "./pilot/improveAssistance";
+import { useWorkflowPage } from "@/features/workflow/provider";
+import { WorkflowCue } from "@/features/workflow/navigator";
 
 const ORIGIN_LABEL: Record<string, string> = {
   backtest: "a backtest",
@@ -43,12 +49,19 @@ function parseModel(p: string | null): { kind: "trained" | "uploaded" | null; id
 
 type Tab = "running" | "awaiting" | "completed" | "kept" | "archived" | "failed";
 
-export default function ImprovePage() {
+export default function ImprovePage({ pilot = false }: { pilot?: boolean }) {
+  const { home, train, trainerHome } = useImproveNav();
   const [sp, setSp] = useSearchParams();
   const model = parseModel(sp.get("model"));
   const preset = sp.get("preset");
   const asAnchor = sp.get("anchor") === "self";
   const runId = model.kind === "trained" ? model.id : null;
+  useWorkflowPage({
+    instrument: "improve",
+    formAsset: runId ? { kind: "run", id: runId } : null,
+    requirement: runId ? null : { label: "Select a trained model.", to: "/tools/trainer" },
+    evidence: null,
+  });
   // A backtest origin must survive in-page links and the switch to the original model.
   const [stickyBacktest, setStickyBacktest] = useState<string | null>(null);
   const param = sp.get("from");
@@ -159,7 +172,7 @@ export default function ImprovePage() {
         progress: 0,
         stage: "starting",
         message: `Improve: ${VARIANT_COPY[v.key].label}`,
-        route: `/tools/trainer/runs/${res.run_id}`,
+        route: train(res.run_id),
       });
       await refresh();
       setTab("running");
@@ -174,34 +187,45 @@ export default function ImprovePage() {
 
   if (model.kind === "uploaded") {
     return (
-      <Shell>
+      <Shell className={pilot ? "cv-workspace" : undefined} intro={pilot ? <></> : undefined}>
+        {pilot ? <ImproveAssist findings={[]} recommendation={null} /> : null}
         <EmptyState
           title="Improve needs a model trained in Convolve"
           body="An uploaded .keras file does not record the dataset, split and settings it was trained with, so no controlled comparison can be built. Train a model on your dataset first, then improve it from its results."
-          action={<Link to="/tools/trainer" className={btn}>Open the Trainer</Link>}
+          action={<Link to={trainerHome} className={btn}>Open the Trainer</Link>}
         />
       </Shell>
     );
   }
 
-  if (!runId) return <ModelPicker onPick={(id) => setSp({ model: `trained:${id}` })} />;
+  if (!runId) {
+    return (
+      <>
+        {pilot ? <ImproveAssist findings={[]} recommendation={null} /> : null}
+        {pilot ? <WorkflowCue active>Select a trained model.</WorkflowCue> : null}
+        <ModelPicker pilot={pilot} onPick={(id) => setSp({ model: `trained:${id}` })} />
+      </>
+    );
+  }
 
   if (loadError && !ws) {
     return (
-      <Shell>
-        <EmptyState title="Model not available" body={loadError} action={<Link to="/tools/improve" className={btn}>Choose another model</Link>} />
+      <Shell className={pilot ? "cv-workspace" : undefined} intro={pilot ? <></> : undefined}>
+        <EmptyState title="Model not available" body={loadError} action={<Link to={home} className={btn}>Choose another model</Link>} />
       </Shell>
     );
   }
   if (!ws || !session || !baseline || !rec) {
     return (
-      <Shell>
-        <div className="grid gap-4 lg:grid-cols-2" aria-busy>
-          <div className={cx(surface, "h-64 animate-pulse")} />
-          <div className={cx(surface, "h-64 animate-pulse")} />
-        </div>
-        <p className="flex items-center gap-2 text-[13px] text-white/45">
-          <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> Diagnosing the model…
+      <Shell className={pilot ? "cv-workspace" : undefined} intro={pilot ? <></> : undefined}>
+        {pilot ? null : (
+          <div className="grid gap-4 lg:grid-cols-2" aria-busy>
+            <div className={cx(surface, "h-64 animate-pulse")} />
+            <div className={cx(surface, "h-64 animate-pulse")} />
+          </div>
+        )}
+        <p className={cx("flex items-center gap-2 text-[13px]", pilot ? "text-[#FAFAFA]/55" : "text-white/45")}>
+          <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> Diagnosing the model
         </p>
       </Shell>
     );
@@ -241,7 +265,8 @@ export default function ImprovePage() {
   ];
 
   return (
-    <Shell>
+    <Shell className={pilot ? "cv-workspace" : undefined} intro={pilot ? <></> : undefined}>
+      {pilot ? <ImproveAssist modelName={originalName} findings={findings} recommendation={rec} variant={variantFor(rec.key)} /> : null}
       {redirectedFrom ? (
         <div className={cx(surface, "flex flex-wrap items-center justify-between gap-3 p-4 text-[13px] text-white/75")}>
           <p className="text-[13px]">
@@ -249,16 +274,39 @@ export default function ImprovePage() {
             compared with their original model, so this is the original's workspace.
           </p>
           {redirected?.lifecycle === "kept" ? (
-            <Link className={btnSm} to={`/tools/improve?model=${encodeURIComponent(`trained:${redirectedFrom}`)}&anchor=self`}>
+            <Link className={btnSm} to={`${home}?model=${encodeURIComponent(`trained:${redirectedFrom}`)}&anchor=self`}>
               Start a new session with this kept model as the original
             </Link>
           ) : null}
         </div>
       ) : null}
 
+      {baseline?.notes?.length ? (
+        <div className="rounded-xl border border-white/[0.1] bg-white/[0.02] px-4 py-3 text-[12.5px] leading-relaxed text-white/55">
+          {baseline.notes.map((n) => (
+            <p key={n}>{n}</p>
+          ))}
+        </div>
+      ) : null}
+      {session?.training_methodology === "economic" ||
+      session?.selection_metric?.name === "val_asv" ||
+      session?.selection_metric?.name === "val_vtr" ? (
+        pilot ? (
+          <WarningNote>
+            Improve inherits Economic Training settings (selection metric {session.selection_metric?.name}, threshold, costs and validation dataset where recorded). Variants will not silently revert to validation-loss checkpoint selection.
+          </WarningNote>
+        ) : (
+          <p className="text-[12.5px] text-white/50">
+            Improve inherits Economic Training settings (selection metric {session.selection_metric?.name}, threshold, costs
+            and validation dataset where recorded). Variants will not silently revert to validation-loss checkpoint selection.
+          </p>
+        )
+      ) : null}
+
       {/* 1 · Selected model and diagnosis */}
-      <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)]">
+      <div className={cx("grid gap-4", pilot ? "items-start lg:grid-cols-2" : "lg:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)]")}>
         <OriginalPanel
+          pilot={pilot}
           name={originalName}
           lib={lib}
           ws={ws}
@@ -267,9 +315,11 @@ export default function ImprovePage() {
           findings={findings}
           anchorId={anchorId!}
           status={status}
+          validation={validation}
           asAnchor={asAnchor}
         />
         <RecommendationPanel
+          pilot={pilot}
           rec={rec}
           blocked={blocked}
           launching={launching}
@@ -298,11 +348,11 @@ export default function ImprovePage() {
       ) : null}
 
       {/* 2 · My experiments */}
-      <section ref={experimentsRef} className={cx(surface, "scroll-mt-24 p-5")} data-help="improve-decision">
+      <section ref={experimentsRef} className={cx(pilot ? workspaceSurface : surface, "scroll-mt-24 p-5")} data-help="improve-decision">
         <div className="flex flex-wrap items-end justify-between gap-3">
           <div>
             <h2 className="text-[17px] font-medium text-white">My experiments</h2>
-            <p className="mt-0.5 text-[12.5px] text-white/45">Each result is compared with the original. Nothing is kept or archived until you confirm.</p>
+            <p className={cx("mt-0.5", pilot ? "text-[13px] text-[#FAFAFA]/55" : "text-[12.5px] text-white/45")}>Each result is compared with the original. Nothing is kept or archived until you confirm.</p>
           </div>
           {active ? (
             <span className="flex items-center gap-1.5 text-[12px] text-white/45">
@@ -320,8 +370,15 @@ export default function ImprovePage() {
               aria-selected={current === t.id}
               onClick={() => setTab(t.id)}
               className={cx(
-                "convolve-press shrink-0 rounded-full border px-3 py-1 text-[12.5px] transition",
-                current === t.id ? "accent-btn border-transparent font-medium" : lists[t.id].length ? "border-white/20 text-white/75 hover:border-white/40" : "border-white/[0.07] text-white/35",
+                "convolve-press shrink-0 rounded-full border px-3 py-1 transition",
+                pilot ? "text-[13px]" : "text-[12.5px]",
+                current === t.id
+                  ? pilot
+                    ? "border-[#FAFAFA]/70 font-medium text-[#FAFAFA]"
+                    : "accent-btn border-transparent font-medium"
+                  : lists[t.id].length
+                    ? "border-white/20 text-white/75 hover:border-white/40"
+                    : "border-white/[0.07] text-white/35",
               )}
             >
               {t.label} · {lists[t.id].length}
@@ -330,33 +387,67 @@ export default function ImprovePage() {
         </div>
 
         <div className="mt-4">
-          <NoiseStrip ws={ws} seed={seedVariant} cost={seedVariant ? cost(seedVariant) : null} launching={launching} blocked={blocked} onConfigure={setConfig} />
+          <NoiseStrip pilot={pilot} ws={ws} seed={seedVariant} cost={seedVariant ? cost(seedVariant) : null} launching={launching} blocked={blocked} onConfigure={setConfig} />
         </div>
 
         <div key={current} className="animate-fade-in mt-4">
           {!lists[current].length ? (
-            <p className="rounded-xl border border-dashed border-white/[0.1] px-4 py-6 text-center text-[13px] text-white/45">
-              {ws.experiments.length
-                ? `No ${tabs.find((t) => t.id === current)?.label.toLowerCase()} experiments.`
-                : "No experiments yet. Start with the recommended experiment above; its result will appear here."}
-            </p>
+            pilot ? (
+              <p className="text-[13px] text-[#FAFAFA]/55">
+                {ws.experiments.length
+                  ? `No ${tabs.find((t) => t.id === current)?.label.toLowerCase()} experiments.`
+                  : "No experiments yet. Start with the recommended experiment above; its result will appear here."}
+              </p>
+            ) : (
+              <p className="rounded-xl border border-dashed border-white/[0.1] px-4 py-6 text-center text-[13px] text-white/45">
+                {ws.experiments.length
+                  ? `No ${tabs.find((t) => t.id === current)?.label.toLowerCase()} experiments.`
+                  : "No experiments yet. Start with the recommended experiment above; its result will appear here."}
+              </p>
+            )
           ) : current === "running" ? (
+            pilot ? (
+              <BalancedRows min={320} max={2} gap={12}>
+                {lists.running.map((e) => (
+                  <RunningCard key={e.run_id} e={e} pilot />
+                ))}
+              </BalancedRows>
+            ) : (
             <div className="grid gap-3 lg:grid-cols-2">
               {lists.running.map((e) => (
                 <RunningCard key={e.run_id} e={e} />
               ))}
             </div>
+            )
           ) : current === "failed" ? (
             <ul className="divide-y divide-white/[0.06]">
               {lists.failed.map((e) => (
                 <li key={e.run_id} className="flex items-center justify-between gap-3 py-2.5">
-                  <Link to={`/tools/trainer/runs/${e.run_id}`} className="truncate text-[14px] text-white/80 hover:underline">
+                  <Link to={train(e.run_id)} className="truncate text-[14px] text-white/80 hover:underline">
                     {experimentTitle(e, VARIANT_COPY)}
                   </Link>
                   <StatusPill status={e.status} />
                 </li>
               ))}
             </ul>
+          ) : pilot ? (
+            <BalancedRows min={340} max={2} gap={12}>
+              {lists[current].map((e) => {
+                const k = (e.variant_key as VariantKey | null) ?? null;
+                return (
+                  <ExperimentCard
+                    key={e.run_id}
+                    e={e}
+                    ws={ws}
+                    pilot
+                    busy={launching || blocked}
+                    onDone={() => void refresh()}
+                    onSeedOriginal={() => seedVariant && setConfig(seedVariant)}
+                    onRepeat={k && k in VARIANT_COPY ? () => configure(k) : null}
+                  />
+                );
+              })}
+            </BalancedRows>
           ) : (
             <div className="grid gap-3 lg:grid-cols-2">
               {lists[current].map((e) => {
@@ -384,11 +475,44 @@ export default function ImprovePage() {
         <div>
           <h2 className="text-[17px] font-medium text-white">Explore more experiments</h2>
           <p className="mt-0.5 max-w-3xl text-[12.5px] text-white/45">
-            Each changes one thing and keeps the dataset, split and every other setting identical. Prefer a few motivated experiments: trying many and picking the best
-            number overfits to the validation data.
+            {pilot
+              ? "A suggested experiment follows a recorded finding. The other presets are available investigations, not a diagnosis. The comparison lists every parameter a preset changes."
+              : "Each changes one thing and keeps the dataset, split and every other setting identical. Prefer a few motivated experiments: trying many and picking the best number overfits to the validation data."}
           </p>
         </div>
-        <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+        {pilot ? (
+          <BalancedRows min={280} max={3} gap={12}>
+            {PURPOSES.map((p) => (
+              <div key={p.id} className={cx(workspaceSurface, "flex h-full flex-col p-4")}>
+                <p className="text-[15px] font-medium text-[#FAFAFA]">{p.title}</p>
+                <p className="mt-1 text-[13px] leading-relaxed text-[#FAFAFA]/60">{p.blurb}</p>
+                <div className="mt-3 space-y-2">
+                  {p.keys.map((k) => {
+                    const v = variantFor(k)!;
+                    const runs = ws.experiments.filter((e) => e.variant_key === k && e.group !== "failed").length;
+                    const isRec = rec.key === k;
+                    const kind = isRec ? (rec.kind === "exploratory" ? "Available" : "Suggested by evidence") : runs ? "Previously run" : "Available";
+                    return (
+                      <OptionCard
+                        key={k}
+                        type="radio"
+                        name="improve-preset"
+                        checked={config?.key === k}
+                        disabled={!v.available || launching || blocked}
+                        onChange={(on) => {
+                          if (on) setConfig(v);
+                        }}
+                        title={`${VARIANT_COPY[k].label} · ${kind}`}
+                        detail={v.available ? `${v.changed.join(" · ") || "Same settings, new seed"}${runs ? ` · run ${runs}× in this session` : ""}` : v.reason}
+                      />
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
+          </BalancedRows>
+        ) : null}
+        {pilot ? null : <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
           {PURPOSES.map((p) => (
             <div key={p.id} className={cx(surface, "flex flex-col p-4")}>
               <p className="text-[14.5px] font-medium text-white">{p.title}</p>
@@ -423,11 +547,11 @@ export default function ImprovePage() {
               </ul>
             </div>
           ))}
-        </div>
+        </div>}
       </section>
 
       {/* 4 · Advanced research details */}
-      <details className={cx(surface, "group p-5")} data-help="improve-advanced">
+      <details className={cx(pilot ? workspaceSurface : surface, "group p-5")} data-help="improve-advanced">
         <summary className="flex cursor-pointer list-none items-center justify-between gap-3">
           <span>
             <span className="block text-[15px] font-medium text-white">Advanced research details</span>
@@ -505,6 +629,7 @@ export default function ImprovePage() {
         archLabel={archLabel}
         launching={launching}
         error={launchError}
+        pilot={pilot}
         onClose={() => {
           setConfig(null);
           setLaunchError(null);
@@ -523,6 +648,7 @@ const SEVERITY_DOT: Record<string, string> = {
 };
 
 function OriginalPanel({
+  pilot = false,
   name,
   lib,
   ws,
@@ -531,8 +657,10 @@ function OriginalPanel({
   findings,
   anchorId,
   status,
+  validation,
   asAnchor,
 }: {
+  pilot?: boolean;
   name: string;
   lib: InternalModel | undefined;
   ws: ImproveSession;
@@ -541,8 +669,10 @@ function OriginalPanel({
   findings: Finding[];
   anchorId: string;
   status: ReturnType<typeof selectionStatus>;
+  validation: string;
   asAnchor: boolean;
 }) {
+  const { home, train } = useImproveNav();
   const skill = skillVerdict(findings);
   const issues = findings.filter((f) => f.severity === "problem" || f.severity === "warning").slice(0, 3);
   const a = ws.anchor.metrics;
@@ -551,15 +681,157 @@ function OriginalPanel({
     lib?.timeframe ? TIMEFRAME[lib.timeframe] ?? lib.timeframe : null,
     session.dataset?.name,
   ].filter(Boolean);
+  if (pilot) {
+    const saved = session.summary?.saved_weights_metrics;
+    const trainAcc = typeof saved?.accuracy === "number" ? saved.accuracy : null;
+    const valAcc = typeof a?.val_accuracy === "number" ? a.val_accuracy : typeof saved?.val_accuracy === "number" ? saved.val_accuracy : null;
+    const gap = typeof a?.train_val_gap === "number" ? a.train_val_gap : trainAcc != null && valAcc != null ? trainAcc - valAcc : null;
+    const partition = session.evaluation?.validation;
+    const evaluated = partition != null && partition.status !== "reserved_not_evaluated";
+    const precision = evaluated && typeof partition.precision === "number" ? partition.precision : null;
+    const baselineAcc =
+      (evaluated && typeof partition.baseline?.accuracy === "number" ? partition.baseline.accuracy : null) ??
+      (typeof a?.majority_share === "number" ? a.majority_share : null);
+    const prAuc = typeof a?.pr_auc === "number" ? a.pr_auc : null;
+    const prReference = evaluated && typeof partition?.pr_auc_no_skill === "number" ? partition.pr_auc_no_skill : null;
+    const roc = typeof a?.roc_auc === "number" ? a.roc_auc : null;
+    const balanced = typeof a?.balanced_accuracy === "number" ? a.balanced_accuracy : null;
+    const monitor = session.stopping?.monitor || session.checkpoint_selection?.metric || session.selection_metric?.name || null;
+    const monitorLabel: Record<string, string> = {
+      val_loss: "validation loss",
+      val_accuracy: "validation accuracy",
+      val_auc: "validation ROC-AUC",
+      loss: "training loss",
+      accuracy: "training accuracy",
+    };
+    const datasetName = session.dataset?.name || session.dataset?.id || null;
+    const methodology = session.training_methodology === "economic" ? "Economic methodology" : session.training_methodology === "ml" ? "ML methodology" : session.training_methodology || null;
+    const unit = (value: number | null) => value != null && value >= 0 && value <= 1;
+    return (
+      <section className={cx(workspaceSurface, "flex h-full flex-col p-5")} data-help="improve-anchor">
+        <div className="flex items-start justify-between gap-3">
+          <p className="text-[13px] text-[#FAFAFA]/55">{asAnchor ? "Original model · new session" : "Original model · fixed reference"}</p>
+          <Link to={home} className="shrink-0 text-[13px] text-[#FAFAFA]/60 hover:text-[#FAFAFA]">
+            Change model
+          </Link>
+        </div>
+        <h2 className="mt-1 text-[20px] font-medium leading-tight text-[#FAFAFA]">{name}</h2>
+        {meta.length ? <p className="mt-1 text-[13px] leading-relaxed text-[#FAFAFA]/70">{meta.join(" · ")}</p> : null}
+        <p className="mt-1 text-[13px] leading-relaxed text-[#FAFAFA]/70">
+          {[
+            archLabel(session.config?.architecture ?? "convolve-cnn-v1"),
+            datasetName ? `dataset ${datasetName}` : null,
+            validation,
+            methodology,
+            monitor ? `saved on ${monitorLabel[monitor] ?? monitor}` : null,
+          ]
+            .filter(Boolean)
+            .join(" · ")}
+        </p>
+
+        <div className="mt-4 space-y-3">
+          {unit(trainAcc) && unit(valAcc) ? (
+            <div className="space-y-2">
+              <ComparisonMeter label="Training accuracy" value={trainAcc!} />
+              <ComparisonMeter label="Validation accuracy" value={valAcc!} tone="mint" />
+            </div>
+          ) : unit(valAcc) ? (
+            <ComparisonMeter label="Validation accuracy" value={valAcc!} tone="mint" />
+          ) : null}
+          {gap != null ? (
+            <p className={cx("text-[13px]", gap > 0.1 ? "text-[#FCD34D]" : "text-[#FAFAFA]/70")}>
+              Train − validation {fmtPct(gap, 1)}. Accuracy is the share of charts classified correctly, not a quality score.
+              {baselineAcc != null ? ` Majority-label accuracy on this validation set is ${fmtPct(baselineAcc, 1)}.` : ""}
+            </p>
+          ) : (
+            <p className="text-[13px] text-[#FAFAFA]/70">Accuracy is the share of charts classified correctly, not a quality score.</p>
+          )}
+          {gap != null && gap > 0.1 ? <WarningNote>Training accuracy exceeds validation by {fmtPct(gap, 1)}.</WarningNote> : null}
+          {unit(roc) ? (
+            <div>
+              <div className="mb-1 flex items-baseline justify-between gap-2 text-[13px]">
+                <span className="text-[#FAFAFA]/70">Validation ROC-AUC</span>
+                <span className="font-digits tabular-nums text-[#FAFAFA]">{fmtNum(roc, 3)}</span>
+              </div>
+              <ReferenceScale value={roc!} referenceLabel="Chance 0.5" referenceTitle="A ranking with no information scores 0.5" />
+            </div>
+          ) : (
+            <p className="text-[13px] text-[#FAFAFA]/55">Validation ROC-AUC was not recorded.</p>
+          )}
+          {unit(balanced) ? (
+            <div>
+              <div className="mb-1 flex items-baseline justify-between gap-2 text-[13px]">
+                <span className="text-[#FAFAFA]/70">Validation balanced accuracy</span>
+                <span className="font-digits tabular-nums text-[#FAFAFA]">{fmtPct(balanced!, 1)}</span>
+              </div>
+              <ReferenceScale value={balanced!} referenceLabel="Chance 0.5" referenceTitle="Balanced accuracy of a chance classifier is 0.5" />
+            </div>
+          ) : null}
+          {prAuc != null && prReference != null && unit(prAuc) && unit(prReference) ? (
+            <div>
+              <div className="mb-1 flex items-baseline justify-between gap-2 text-[13px]">
+                <span className="text-[#FAFAFA]/70">Validation PR-AUC</span>
+                <span className="font-digits tabular-nums text-[#FAFAFA]">{fmtNum(prAuc, 3)}</span>
+              </div>
+              <ReferenceScale value={prAuc} reference={prReference} referenceLabel={`No-skill ${fmtNum(prReference, 3)}`} referenceTitle="Recorded no-skill PR-AUC for this label mix" />
+            </div>
+          ) : prAuc != null ? (
+            <p className="text-[13px] text-[#FAFAFA]/70">
+              Validation PR-AUC <span className="font-digits tabular-nums text-[#FAFAFA]">{fmtNum(prAuc, 3)}</span>. No-skill reference was not recorded.
+            </p>
+          ) : null}
+          {precision != null ? (
+            <p className="text-[13px] text-[#FAFAFA]/70">
+              Validation precision <span className="font-digits tabular-nums text-[#FAFAFA]">{fmtPct(precision, 1)}</span>. Precision depends on the label mix, so it has no universal reference.
+            </p>
+          ) : null}
+          {a?.val_loss != null || a?.log_loss != null ? (
+            <p className="text-[13px] text-[#FAFAFA]/70">
+              {a?.val_loss != null ? <>Validation loss <span className="font-digits tabular-nums text-[#FAFAFA]">{fmtNum(a.val_loss, 3)}</span></> : null}
+              {a?.val_loss != null && a?.log_loss != null ? " · " : null}
+              {a?.log_loss != null ? <>Log loss <span className="font-digits tabular-nums text-[#FAFAFA]">{fmtNum(a.log_loss, 3)}</span></> : null}
+              . Loss is not on a 0–1 scale.
+            </p>
+          ) : null}
+        </div>
+
+        <div className="mt-4 rounded-lg border border-[#2E2E2E] bg-[#141414] p-3.5" data-help="model-health">
+          <p className="text-[14px] font-medium text-[#FAFAFA]">Model Health</p>
+          <p className="mt-1 text-[14px] text-[#FAFAFA]/85">{skill.headline}</p>
+          {issues.length ? (
+            <ul className="mt-2 space-y-1.5">
+              {issues.map((f) => (
+                <li key={f.id} className="flex items-start gap-2 text-[13px]">
+                  <span className={cx("mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full", SEVERITY_DOT[f.severity])} aria-hidden />
+                  <span className="min-w-0 text-[#FAFAFA]/80">
+                    {f.title}
+                    {findingBadge(f) ? <span className="ml-1.5 text-[#FAFAFA]/45">· {findingBadge(f)}</span> : null}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="mt-1 text-[13px] text-[#FAFAFA]/60">No problems or warnings in the recorded training run.</p>
+          )}
+          <Link to={train(anchorId)} className="mt-2.5 inline-flex items-center gap-1 text-[13px] text-[#FAFAFA]/65 hover:text-[#FAFAFA]">
+            Full Model Health and training results <ArrowRight className="h-3 w-3" aria-hidden />
+          </Link>
+        </div>
+        <p className="mt-3 text-[13px] text-[#FAFAFA]/55">
+          {status.label}. Metrics are the recorded validation results, not an independent test. Every experiment in this session is compared with this model; it is never replaced automatically.
+        </p>
+      </section>
+    );
+  }
   return (
     <section className={cx(surface, "flex flex-col p-5")} data-help="improve-anchor">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <p className="text-[11.5px] uppercase tracking-wide text-white/40">{asAnchor ? "Original model · new session" : "Original model · fixed reference"}</p>
-          <h2 className="mt-1 truncate text-[20px] font-medium text-white">{name}</h2>
+          <h2 className="mt-1 text-[20px] font-medium leading-tight text-white">{name}</h2>
           {meta.length ? <p className="mt-0.5 truncate text-[12.5px] text-white/50">{meta.join(" · ")}</p> : null}
         </div>
-        <Link to="/tools/improve" className="shrink-0 text-[12.5px] text-white/45 hover:text-white/80">
+        <Link to={home} className="shrink-0 text-[12.5px] text-white/45 hover:text-white/80">
           Change model
         </Link>
       </div>
@@ -589,7 +861,7 @@ function OriginalPanel({
         ) : (
           <p className="mt-1 text-[12.5px] text-white/55">No problems or warnings in the recorded training run.</p>
         )}
-        <Link to={`/tools/trainer/runs/${anchorId}`} className="mt-2.5 inline-flex items-center gap-1 text-[12.5px] text-white/55 hover:text-white">
+        <Link to={train(anchorId)} className="mt-2.5 inline-flex items-center gap-1 text-[12.5px] text-white/55 hover:text-white">
           Full Model Health and training results <ArrowRight className="h-3 w-3" aria-hidden />
         </Link>
       </div>
@@ -606,6 +878,7 @@ const KIND_LABEL: Record<Recommendation["kind"], string> = {
 };
 
 function RecommendationPanel({
+  pilot = false,
   rec,
   blocked,
   launching,
@@ -613,6 +886,7 @@ function RecommendationPanel({
   onAlternative,
   onExplore,
 }: {
+  pilot?: boolean;
   rec: Recommendation;
   blocked: boolean;
   launching: boolean;
@@ -622,34 +896,37 @@ function RecommendationPanel({
 }) {
   return (
     <section
-      className={cx(surface, "relative flex flex-col overflow-hidden border-[rgba(var(--convolve-accent-rgb),0.35)] p-5")}
+      className={cx(
+        pilot ? workspaceSurface : cx(surface, "border-[rgba(var(--convolve-accent-rgb),0.35)]"),
+        "relative flex flex-col overflow-hidden p-5",
+      )}
       data-help="improve-recommendation"
       aria-label="Recommended next experiment"
     >
-      <div className="pointer-events-none absolute inset-x-0 top-0 h-24 bg-gradient-to-b from-[rgba(var(--convolve-accent-rgb),0.08)] to-transparent" aria-hidden />
-      <div className="relative flex items-center gap-2 text-[11.5px] uppercase tracking-wide text-white/45">
-        <FlaskConical className="accent-text h-4 w-4" aria-hidden /> Recommended next experiment
-        <span className="rounded-full border border-white/15 px-2 py-px text-[10.5px] normal-case tracking-normal text-white/55">{KIND_LABEL[rec.kind]}</span>
+      {pilot ? null : <div className="pointer-events-none absolute inset-x-0 top-0 h-24 bg-gradient-to-b from-[rgba(var(--convolve-accent-rgb),0.08)] to-transparent" aria-hidden />}
+      <div className={cx("relative flex flex-wrap items-center gap-2", pilot ? "text-[13px] text-[#FAFAFA]/55" : "text-[11.5px] uppercase tracking-wide text-white/45")}>
+        <FlaskConical className="h-4 w-4 text-[#FAFAFA]/70" aria-hidden /> Recommended next experiment
+        <span className={cx("rounded-full border px-2 py-px", pilot ? "border-[#2E2E2E] text-[13px] text-[#FAFAFA]/70" : "border-white/15 text-[10.5px] normal-case tracking-normal text-white/55")}>{KIND_LABEL[rec.kind]}</span>
       </div>
       <h2 className="relative mt-2 text-[22px] font-medium leading-tight text-white">{rec.title}</h2>
 
       <div className="relative mt-4 space-y-3 text-[13px] leading-relaxed">
         {rec.observed ? (
           <div>
-            <p className="text-[11.5px] font-medium uppercase tracking-wide text-white/40">
-              Observed{rec.evidence ? <span className="ml-1.5 normal-case tracking-normal text-white/35">· {rec.evidence}</span> : null}
+            <p className={cx("font-medium", pilot ? "text-[13px] text-[#FAFAFA]/55" : "text-[11.5px] uppercase tracking-wide text-white/40")}>
+              Observed{rec.evidence ? <span className={cx("ml-1.5", pilot ? "text-[#FAFAFA]/45" : "normal-case tracking-normal text-white/35")}>· {rec.evidence}</span> : null}
             </p>
             <p className="text-[13.5px] mt-0.5 text-white/75">{rec.observed}</p>
           </div>
         ) : null}
         <div>
-          <p className="text-[11.5px] font-medium uppercase tracking-wide text-white/40">{rec.key === "seed" ? "Why" : "Why it may help · hypothesis"}</p>
+          <p className={cx("font-medium", pilot ? "text-[13px] text-[#FAFAFA]/55" : "text-[11.5px] uppercase tracking-wide text-white/40")}>{rec.key === "seed" ? "Why" : "Why it may help · hypothesis"}</p>
           <p className="text-[13.5px] mt-0.5 text-white/75">{rec.hypothesis}</p>
         </div>
-        {rec.key !== "seed" ? <p className="text-[12px] text-white/40">An experiment tests this; it does not guarantee an improvement.</p> : null}
+        {rec.key !== "seed" ? <p className={cx(pilot ? "text-[13px] text-[#FAFAFA]/55" : "text-[12px] text-white/40")}>An experiment tests this; it does not guarantee an improvement.</p> : null}
       </div>
 
-      <div className="relative mt-auto flex flex-wrap items-center gap-2 pt-5">
+      <div className={cx("relative flex flex-wrap items-center gap-2", pilot ? "pt-4" : "mt-auto pt-5")}>
         <button type="button" className={cx(btnPrimary, "h-10 px-5")} disabled={blocked || launching} onClick={onConfigure}>
           Configure Recommended Experiment <ArrowRight className="h-4 w-4" aria-hidden />
         </button>
@@ -658,7 +935,7 @@ function RecommendationPanel({
         </button>
       </div>
       {rec.alternatives.length ? (
-        <p className="relative mt-3 text-[12px] text-white/45">
+        <p className={cx("relative mt-3", pilot ? "text-[13px] text-[#FAFAFA]/55" : "text-[12px] text-white/45")}>
           Also tests this:{" "}
           {rec.alternatives.map((k, i) => (
             <span key={k}>

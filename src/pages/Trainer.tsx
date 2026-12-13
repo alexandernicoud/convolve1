@@ -1,51 +1,46 @@
-import { useState, useEffect, useRef, useMemo, useCallback, type ReactNode } from "react";
-import { ArrowLeft, ArrowRight, Check, ChevronDown, ClipboardCheck, Loader2, Play } from "lucide-react";
-import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { type ReactNode } from "react";
+import { ArrowLeft, ArrowRight, Check, ChevronDown, ClipboardCheck, Loader2, Play, Sparkles } from "lucide-react";
+import { Link } from "react-router-dom";
 import ToolLayout from "@/components/ToolLayout";
 import DatasetUploader from "@/components/DatasetUploader";
-import {
-  trainerApi,
-  runsApi,
-  trainingChartGeneratorApi,
-  datasetsApi,
-  reviewApi,
-  type GlobalRun,
-  type DatasetListItem,
-  type TrainerCatalog,
-  type TrainingChartGeneratorConfig,
-  type SplitPreviewRequest,
-  type SelectionMetric,
-  type OptimizerSettings,
-  type ScheduleSettings,
-} from "@/lib/api";
-import { uploadDataset } from "@/lib/directUpload";
-import { confirmRun, chargeRunCredits } from "@/state/creditsStore";
+import TestDataGeneratorModal from "@/components/TestDataGeneratorModal";
+import { type SelectionMetric, type OptimizerSettings, type ScheduleSettings } from "@/lib/api";
 import { RunCost, RunCostHint } from "@/components/RunCostHint";
-import { useRunsStore } from "@/state/runsStore";
 import { cx, PanelTitle, StatusPill, surface } from "@/features/review/components/primitives";
 import { StepHeading } from "@/components/workspace/ToolUI";
-import { architecturePreview, DEFAULT_ARCHITECTURE } from "@/features/trainer/architecture";
+import { DEFAULT_ARCHITECTURE } from "@/features/trainer/architecture";
 import {
-  DEFAULT_OPTIONS,
   OPTIMIZER_DEFAULTS,
   OPTIMIZER_LABEL,
   SCHEDULE_DEFAULTS,
   SCHEDULE_LABEL,
   SECTION_COPY,
+  ASV_DESCRIPTION,
+  ASV_SHORT,
+  VTR_DESCRIPTION,
+  VTR_SHORT,
+  ECONOMIC_SELECTION,
+  ECONOMIC_SELECTION_METRICS,
+  ML_SELECTION_METRICS,
+  METHODOLOGY_COPY,
+  MONITOR_LABEL,
+  RESEARCH_CRITERION_LABEL,
+  RESEARCH_RETENTION_LABEL,
   SELECTION_LABEL,
-  changedSections,
+  THRESHOLD_DEPENDENT,
   describeOptions,
-  optionsProblem,
-  optionsRequest,
   type AdvancedOptions,
+  type ResearchRetention,
   type SectionId,
+  type TrainingMethodology,
 } from "@/features/trainer/options";
-import { SplitPreviewView, useSplitPreview } from "@/features/trainer/SplitPreview";
+import { SplitPreviewView } from "@/features/trainer/SplitPreview";
 import { YourModels } from "@/features/trainer/YourModels";
+import { STANDARD, runStatus, sessionPath, useTrainerConfig } from "@/features/trainer/state";
+import { NumericInput } from "@/components/forms/NumericInput";
 import { fmtDateTime, fmtInt } from "@/lib/viz/format";
-import { datasetListLabel, formatSymbols, labelingTag } from "@/features/review/lib/naming";
-import { fracLabel } from "@/features/review/lib/format";
-import { TIMESPAN_PRESETS } from "@/components/generator/timespanPresets";
+import { datasetListLabel } from "@/features/review/lib/naming";
+import { ExperimentSelector } from "@/features/review/components/ExperimentSelector";
 
 const fieldClass =
   "w-full rounded-lg border border-white/12 bg-[#0a0a0a]/70 h-10 px-3 text-[13px] text-[#F5F5F5] placeholder-[#F5F5F5]/40 focus:border-white/30 focus:ring-1 focus:ring-white/50";
@@ -54,7 +49,7 @@ const smallField =
 const smallLabel = "text-[12.5px] text-[#F5F5F5]/50";
 const hint = "mt-1.5 text-[12.5px] leading-relaxed text-white/45";
 
-/** Number input that keeps an empty field as ``null`` instead of coercing it to 0. */
+/** Number input with draft-string editing; commits on blur / Enter (no keystroke coercion). */
 function NumField({
   label,
   value,
@@ -65,6 +60,8 @@ function NumField({
   placeholder,
   disabled,
   help,
+  integer,
+  emptyAs = "restore",
 }: {
   label: string;
   value: number | null | undefined;
@@ -75,26 +72,24 @@ function NumField({
   placeholder?: string;
   disabled?: boolean;
   help?: string;
+  integer?: boolean;
+  emptyAs?: "null" | "nan" | "restore";
 }) {
   return (
-    <label className="block" data-help={help}>
-      <span className={smallLabel}>{label}</span>
-      <input
-        type="number"
-        min={min}
-        max={max}
-        step={step ?? "any"}
-        value={value ?? ""}
-        placeholder={placeholder}
-        disabled={disabled}
-        onChange={(e) => {
-          const raw = e.target.value.trim();
-          const n = raw === "" ? null : Number(raw);
-          onChange(n == null || Number.isNaN(n) ? null : n);
-        }}
-        className={cx(smallField, "font-digits tabular-nums disabled:opacity-50")}
-      />
-    </label>
+    <NumericInput
+      label={label}
+      labelClassName={smallLabel}
+      help={help}
+      value={value}
+      onChange={onChange}
+      min={min}
+      max={max}
+      placeholder={placeholder}
+      disabled={disabled}
+      integer={integer ?? (step === 1)}
+      emptyAs={emptyAs}
+      className={cx(smallField, "font-digits tabular-nums disabled:opacity-50")}
+    />
   );
 }
 
@@ -142,526 +137,108 @@ function AdvancedSection({
   );
 }
 
-interface TrainerConfig {
-  use_standard_config: boolean;
-  folder_name?: string;
-  dataset_id?: string;
-  model_name: string;
-  image_height?: number;
-  image_width?: number;
-  batch_size?: number;
-  epochs?: number;
-  val_split?: number;
-  random_seed?: number;
-  architecture: string;
-  accelerator: "cpu" | "gpu";
-}
-
-interface UploadedDataset {
-  dataset_id: string;
-  extracted_path: string;
-  summary: {
-    total_images: number;
-    label_distribution: Record<string, number>;
-    example_filenames: string[];
-  };
-}
-
-const defaultConfig: TrainerConfig = {
-  use_standard_config: true,
-  folder_name: "",
-  model_name: "",
-  image_height: 224,
-  image_width: 224,
-  batch_size: 16,
-  epochs: 30,
-  val_split: 0.2,
-  random_seed: 7,
-  architecture: DEFAULT_ARCHITECTURE,
-  accelerator: "cpu",
-};
-
-/** Values the server uses when "Standard configuration" is ticked (trainer_runner.py). */
-const STANDARD = { image: 224, batch: 16, epochs: 30, val_split: 0.2, seed: 7 };
-
-const sessionPath = (id: string) => `/tools/trainer/runs/${encodeURIComponent(id)}`;
-const isLive = (r: GlobalRun) => r.tool === "trainer" && (r.status === "running" || r.status === "queued");
-const runStatus = (s: string) => (s === "done" ? "succeeded" : s);
-
 export default function Trainer() {
-  const [searchParams] = useSearchParams();
-  const navigate = useNavigate();
-  const wantedDatasetId = searchParams.get("datasetId");
-  const forceNew = searchParams.get("new") === "1" || !!wantedDatasetId;
-  const legacyRunId = searchParams.get("runId");
-
-  const [config, setConfig] = useState<TrainerConfig>(defaultConfig);
-  const [catalog, setCatalog] = useState<TrainerCatalog | null>(null);
-  const [showAdvanced, setShowAdvanced] = useState(false);
-  const [opts, setOpts] = useState<AdvancedOptions>(DEFAULT_OPTIONS);
-  const patchOpts = (p: Partial<AdvancedOptions>) => setOpts((o) => ({ ...o, ...p }));
-  const [openSections, setOpenSections] = useState<Set<SectionId>>(new Set());
-  const toggleSection = (id: SectionId) =>
-    setOpenSections((s) => {
-      const next = new Set(s);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  /** Pre-run review: nothing starts until the user presses Start training there. */
-  const [reviewing, setReviewing] = useState(false);
-  const reviewRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    trainerApi.getCatalog().then(setCatalog).catch(() => setCatalog(null));
-  }, []);
-  /** Dataset registered from a completed chart-generator ZIP (background default). */
-  const [generatorDataset, setGeneratorDataset] = useState<UploadedDataset | null>(null);
-  /** Optional override from the upload dropzone only (UI stays empty until user drops a file here). */
-  const [manualUploadedDataset, setManualUploadedDataset] = useState<UploadedDataset | null>(null);
-  /** Existing workspace dataset preselected with `?datasetId=` (Search Hub "Train a model on it"). */
-  const [libraryDataset, setLibraryDataset] = useState<UploadedDataset | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [starting, setStarting] = useState(false);
-  const [ingestingGenZip, setIngestingGenZip] = useState(false);
-  /** Generator run the currently loaded `generatorDataset` came from (survives ref resets; used for lineage). */
-  const [generatorDatasetRunId, setGeneratorDatasetRunId] = useState<string | null>(null);
-  /** Last chart-generator run id we successfully registered as `generatorDataset` (avoids re-download loops). */
-  const loadedGeneratorRunIdRef = useRef<string | null>(null);
-  /** null = follow “latest completed” in the store; otherwise load that run’s ZIP. */
-  const [preferredGeneratorRunId, setPreferredGeneratorRunId] = useState<string | null>(null);
-  const lastSeenLatestGenIdRef = useRef<string | null>(null);
-  /** Local UX: reveal DatasetUploader / generator-run picker / server-folder path. */
-  const [showUpload, setShowUpload] = useState(false);
-  const [showChangeDataset, setShowChangeDataset] = useState(false);
-  const [showServerFolder, setShowServerFolder] = useState(false);
-  /** Cached generator configs for confirmation-card metadata (TP/SL/horizon, stocks). */
-  const [genConfigByRunId, setGenConfigByRunId] = useState<Record<string, TrainingChartGeneratorConfig>>({});
-  const fetchedGenConfigRef = useRef<Set<string>>(new Set());
-  /** Synchronous lock so rapid double-clicks / re-renders can't launch multiple trainings. */
-  const startInFlightRef = useRef(false);
-  /** Trainer run the server reports as active (source of truth for restore). */
-  const [activeTrainerRun, setActiveTrainerRun] = useState<GlobalRun | null>(null);
-
-  const runsById = useRunsStore((s) => s.runsById);
-
-  // Old links (`/tools/trainer?runId=`) and returning to the Trainer while a run is active both
-  // resume the session view instead of showing an empty form. `?new=1` opts out.
-  useEffect(() => {
-    if (legacyRunId) {
-      navigate(sessionPath(legacyRunId), { replace: true });
-      return;
-    }
-    let active = true;
-    runsApi
-      .getActiveRuns()
-      .then(({ runs }) => {
-        if (!active) return;
-        const live = runs.filter(isLive).sort((a, b) => (b.updated_at || 0) - (a.updated_at || 0))[0] ?? null;
-        setActiveTrainerRun(live);
-        if (live && !forceNew) navigate(sessionPath(live.id), { replace: true });
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, [legacyRunId, forceNew, navigate]);
-
-  /** Friendly dataset info keyed by the generator run that produced it (for the run dropdown labels). */
-  const [datasetsByGenRun, setDatasetsByGenRun] = useState<Record<string, DatasetListItem>>({});
-  const [datasetsById, setDatasetsById] = useState<Record<string, DatasetListItem>>({});
-  useEffect(() => {
-    let active = true;
-    datasetsApi
-      .list()
-      .then(({ datasets }) => {
-        if (!active) return;
-        const map: Record<string, DatasetListItem> = {};
-        const byId: Record<string, DatasetListItem> = {};
-        for (const d of datasets) {
-          if (d.generator_run_id) map[d.generator_run_id] = d;
-          byId[d.dataset_id] = d;
-        }
-        setDatasetsByGenRun(map);
-        setDatasetsById(byId);
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, []);
-
-  useEffect(() => {
-    void useRunsStore.getState().mergeRunsFromBackendList(200);
-  }, []);
-
-  const genRunLabel = useCallback(
-    (r: GlobalRun): string => {
-      const dateStr = new Date(
-        (r.updated_at ?? 0) > 1e12 ? (r.updated_at as number) : (r.updated_at ?? 0) * 1000,
-      ).toLocaleDateString();
-      const ds = datasetsByGenRun[r.id];
-      return ds ? `${datasetListLabel(ds)} · ${dateStr}` : `Generator run ${r.id.slice(-6)} · ${dateStr}`;
-    },
-    [datasetsByGenRun],
-  );
-
-  const chartGenRunsWithZip = useMemo(() => {
-    return Object.values(runsById)
-      .filter((r) => r.tool === "training-chart-generator" && r.status === "succeeded" && r.download_zip_url)
-      .sort((a, b) => (b.updated_at || 0) - (a.updated_at || 0));
-  }, [runsById]);
-
-  const latestCompletedChartGen = chartGenRunsWithZip[0] ?? null;
-
-  const effectiveGeneratorRun = useMemo((): GlobalRun | null => {
-    if (preferredGeneratorRunId) {
-      const pick = runsById[preferredGeneratorRunId];
-      if (pick && pick.tool === "training-chart-generator" && pick.status === "succeeded" && pick.download_zip_url) {
-        return pick;
-      }
-    }
-    return latestCompletedChartGen;
-  }, [runsById, preferredGeneratorRunId, latestCompletedChartGen]);
-
-  const recentTrainerRuns = useMemo(
-    () =>
-      Object.values(runsById)
-        .filter((r) => r.tool === "trainer")
-        .sort((a, b) => (b.updated_at || 0) - (a.updated_at || 0))
-        .slice(0, 6),
-    [runsById],
-  );
-
-  const trainingDataset = manualUploadedDataset ?? libraryDataset ?? generatorDataset;
-
-  useEffect(() => {
-    if (!wantedDatasetId || libraryDataset?.dataset_id === wantedDatasetId) return;
-    const d = datasetsById[wantedDatasetId];
-    if (!d) return;
-    if (d.kind === "test") {
-      setError("This dataset is a test set. Train on a training dataset and keep test sets for backtests.");
-      return;
-    }
-    setLibraryDataset({
-      dataset_id: d.dataset_id,
-      extracted_path: "",
-      summary: { total_images: d.total_images ?? 0, label_distribution: {}, example_filenames: d.example_filenames ?? [] },
-    });
-    reviewApi
-      .getOverview()
-      .then((o) => {
-        const dist = o.datasets.find((x) => x.dataset_id === wantedDatasetId)?.label_distribution;
-        if (dist) setLibraryDataset((cur) => (cur && cur.dataset_id === wantedDatasetId ? { ...cur, summary: { ...cur.summary, label_distribution: dist as Record<string, number> } } : cur));
-      })
-      .catch(() => undefined);
-  }, [wantedDatasetId, datasetsById, libraryDataset?.dataset_id]);
-
-  /** When “latest” in the store advances and we are not pinned to an older run, allow re-import of the new latest. */
-  useEffect(() => {
-    const lid = latestCompletedChartGen?.id ?? null;
-    if (preferredGeneratorRunId != null) return;
-    if (lid == null) return;
-    if (lastSeenLatestGenIdRef.current !== lid) {
-      lastSeenLatestGenIdRef.current = lid;
-      loadedGeneratorRunIdRef.current = null;
-    }
-  }, [latestCompletedChartGen?.id, preferredGeneratorRunId]);
-
-  useEffect(() => {
-    if (!preferredGeneratorRunId) return;
-    const r = runsById[preferredGeneratorRunId];
-    if (!r || r.tool !== "training-chart-generator" || r.status !== "succeeded" || !r.download_zip_url) {
-      setPreferredGeneratorRunId(null);
-    }
-  }, [preferredGeneratorRunId, runsById]);
-
-  useEffect(() => {
-    const run = effectiveGeneratorRun;
-    if (!run?.id || manualUploadedDataset || wantedDatasetId) return;
-    if (loadedGeneratorRunIdRef.current === run.id && generatorDataset?.dataset_id) return;
-
-    let cancelled = false;
-    (async () => {
-      setIngestingGenZip(true);
-      try {
-        const blob = await trainingChartGeneratorApi.fetchDatasetZipBlob(run.id);
-        if (cancelled) return;
-        const file = new File([blob], `training-dataset-${run.id}.zip`, { type: "application/zip" });
-        const data = await uploadDataset<UploadedDataset>(file, {
-          source: "generator",
-          generatorRunId: run.id,
-        });
-        if (cancelled) return;
-        setGeneratorDataset(data);
-        setGeneratorDatasetRunId(run.id);
-        setError(null);
-        loadedGeneratorRunIdRef.current = run.id;
-      } catch (e) {
-        if (!cancelled) {
-          setError(e instanceof Error ? e.message : "Failed to load the generator dataset ZIP");
-          loadedGeneratorRunIdRef.current = null;
-        }
-      } finally {
-        if (!cancelled) setIngestingGenZip(false);
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [effectiveGeneratorRun?.id, manualUploadedDataset, generatorDataset?.dataset_id, wantedDatasetId]);
-
-  const validateConfig = (): string | null => {
-    if (ingestingGenZip) return "Still importing the training dataset from your latest chart generator run.";
-    if (!trainingDataset && (!config.folder_name || !config.folder_name.trim())) {
-      return "No training dataset yet. Finish a chart generator run (its ZIP is loaded automatically) or upload a ZIP.";
-    }
-    if (!config.model_name.trim()) return "Give the model a name.";
-    if (!config.model_name.endsWith(".keras")) return "Model name must end with .keras";
-
-    if (!config.use_standard_config) {
-      if (!config.image_height || config.image_height < 32 || config.image_height > 1024) {
-        return "Image height must be between 32 and 1024";
-      }
-      if (!config.image_width || config.image_width < 32 || config.image_width > 1024) {
-        return "Image width must be between 32 and 1024";
-      }
-      if (!config.batch_size || config.batch_size < 1) return "Batch size must be at least 1";
-      if (!config.epochs || config.epochs < 1) return "Epochs must be at least 1";
-      if (config.val_split === undefined || config.val_split < 0 || config.val_split >= 1) {
-        return "Validation split must be between 0 and 1";
-      }
-    }
-    const size = config.use_standard_config ? STANDARD.image : Math.min(config.image_height ?? 224, config.image_width ?? 224);
-    if (selectedArch?.min_input && size < selectedArch.min_input) {
-      return `${selectedArch.label} needs images of at least ${selectedArch.min_input} px.`;
-    }
-    if (effValSplit + opts.test_fraction >= 0.8) return "Validation and test together must leave most charts for training.";
-    return optionsProblem(opts, selectedArch);
-  };
-
-  const selectedArch = catalog?.architectures.find((a) => a.id === config.architecture) ?? null;
-  const effSeed = config.use_standard_config ? STANDARD.seed : config.random_seed ?? STANDARD.seed;
-  const effValSplit = config.use_standard_config ? STANDARD.val_split : config.val_split ?? STANDARD.val_split;
-  const effEpochs = config.use_standard_config ? STANDARD.epochs : config.epochs ?? STANDARD.epochs;
-  const lineageGeneratorRunId = manualUploadedDataset
-    ? undefined
-    : libraryDataset
-      ? datasetsById[libraryDataset.dataset_id]?.generator_run_id ?? undefined
-      : generatorDataset
-        ? generatorDatasetRunId ?? loadedGeneratorRunIdRef.current ?? undefined
-        : undefined;
-
-  useEffect(() => {
-    const runId = lineageGeneratorRunId;
-    if (!runId || fetchedGenConfigRef.current.has(runId)) return;
-    fetchedGenConfigRef.current.add(runId);
-    let cancelled = false;
-    trainingChartGeneratorApi
-      .getSavedConfig(runId)
-      .then((cfg) => {
-        if (!cancelled) setGenConfigByRunId((m) => ({ ...m, [runId]: cfg }));
-      })
-      .catch(() => {
-        fetchedGenConfigRef.current.delete(runId);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [lineageGeneratorRunId]);
-
-  const uploadModeOpen = showUpload || !!manualUploadedDataset;
-  /** Explicit generator/library pick vs auto-following latest completed. */
-  const usingLatestGenerated =
-    !manualUploadedDataset && !libraryDataset && !preferredGeneratorRunId && !!generatorDataset;
-  const convolveDatasetReady =
-    !manualUploadedDataset && !ingestingGenZip && !!(libraryDataset || generatorDataset);
-
-  const datasetCardMeta = useMemo(() => {
-    if (!trainingDataset) return null;
-    const ds = datasetsById[trainingDataset.dataset_id];
-    const cfg = lineageGeneratorRunId ? genConfigByRunId[lineageGeneratorRunId] : undefined;
-    const fromRun =
-      lineageGeneratorRunId && runsById[lineageGeneratorRunId]
-        ? genRunLabel(runsById[lineageGeneratorRunId])
-        : null;
-    const name =
-      ds?.display_name ||
-      ds?.auto_name ||
-      ds?.name ||
-      cfg?.datasetName ||
-      fromRun ||
-      `dataset ${trainingDataset.dataset_id.slice(-8)}`;
-    const symbols = formatSymbols(ds?.symbols ?? cfg?.symbols ?? null);
-    const timeframe = (ds?.timeframe ?? cfg?.timeframe ?? null)?.toString().toUpperCase() || null;
-    const periodStart = ds?.period_start ?? cfg?.trainingStartIso ?? null;
-    const periodEnd = ds?.period_end ?? cfg?.referenceEndIso ?? null;
-    const period =
-      periodStart && periodEnd
-        ? `${String(periodStart).slice(0, 10)} → ${String(periodEnd).slice(0, 10)}`
-        : null;
-    const tp = cfg?.takeProfitFraction ?? null;
-    const sl = cfg?.stopLossFraction ?? null;
-    const horizon = cfg?.horizonBars ?? null;
-    const lookback =
-      cfg?.timespanUnit && cfg?.timespanCount != null
-        ? TIMESPAN_PRESETS.find(
-            (p) => p.unit === cfg.timespanUnit.toLowerCase() && p.count === cfg.timespanCount,
-          )?.label ?? `${cfg.timespanCount} ${cfg.timespanUnit}`
-        : null;
-    const labeling = labelingTag(tp, sl, horizon);
-    const tpSl =
-      tp != null || sl != null
-        ? `TP +${fracLabel(tp) ?? "?"}%, SL −${fracLabel(sl) ?? "?"}%`
-        : null;
-    return {
-      name,
-      symbols,
-      timeframe,
-      period,
-      lookback,
-      labeling,
-      tpSl,
-      horizon: horizon != null ? `${horizon} bars` : null,
-      images: trainingDataset.summary.total_images,
-    };
-  }, [
-    trainingDataset,
-    datasetsById,
-    lineageGeneratorRunId,
-    genConfigByRunId,
-    genRunLabel,
-    runsById,
-  ]);
-
-  const changed = changedSections(opts, effSeed);
-
-  const splitRequest = useMemo((): SplitPreviewRequest | null => {
-    if (!trainingDataset) return null;
-    return {
-      dataset_id: trainingDataset.dataset_id,
-      generator_run_id: lineageGeneratorRunId,
-      validation_method: opts.validation_method,
-      val_split: effValSplit,
-      test_fraction: opts.test_fraction,
-      random_seed: effSeed,
-      purge_chart_windows: opts.purge_chart_windows,
-      embargo_bars: opts.embargo_bars,
-      label_horizon_bars: opts.label_horizon_bars ?? undefined,
-      label_timeframe: opts.label_horizon_bars != null ? opts.label_timeframe : undefined,
-    };
-  }, [
-    opts.label_timeframe,
-    trainingDataset,
-    lineageGeneratorRunId,
-    opts.validation_method,
-    opts.test_fraction,
-    opts.purge_chart_windows,
-    opts.embargo_bars,
-    opts.label_horizon_bars,
-    effValSplit,
-    effSeed,
-  ]);
-  const previewWanted = reviewing || (showAdvanced && openSections.has("validation"));
-  const splitPreview = useSplitPreview(previewWanted ? splitRequest : null);
-  const splitRefused = splitPreview.data != null && !splitPreview.data.ok;
-
-  const openReview = () => {
-    const problem = validateConfig();
-    if (problem) {
-      setError(problem);
-      return;
-    }
-    setError(null);
-    setReviewing(true);
-    window.setTimeout(() => reviewRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" }), 60);
-  };
-
-  const plan = splitPreview.data?.plan;
-  const splitCountsText = plan
-    ? (["train", "val", "test"] as const)
-        .filter((k) => plan.partitions[k])
-        .map((k) => `${fmtInt(plan.partitions[k]!.samples)} ${k === "train" ? "training" : k === "val" ? "validation" : "test"}`)
-        .join(" · ")
-    : splitPreview.loading
-      ? "Computing the split…"
-      : splitPreview.data && !splitPreview.data.ok
-        ? "This split cannot be built"
-        : splitPreview.error
-          ? "Split preview unavailable"
-          : "—";
-
-  const pricingParams = useMemo(
-    () => ({
-      use_standard_config: config.use_standard_config,
-      image_height: config.image_height,
-      image_width: config.image_width,
-      epochs: config.epochs,
-      val_split: config.val_split,
-      dataset_images: trainingDataset?.summary.total_images ?? null,
-    }),
-    [config.use_standard_config, config.image_height, config.image_width, config.epochs, config.val_split, trainingDataset],
-  );
-
-  const handleStartTraining = async () => {
-    // Synchronous lock: the button's disabled state only updates after the request resolves.
-    if (startInFlightRef.current) return;
-
-    const validationError = validateConfig();
-    if (validationError) {
-      setError(validationError);
-      return;
-    }
-    startInFlightRef.current = true;
-    if (!(await confirmRun("trainer", pricingParams))) {
-      startInFlightRef.current = false;
-      return;
-    }
-
-    setStarting(true);
-    setError(null);
-    try {
-      const { architecture, accelerator, ...base } = config;
-      const requestConfig = {
-        ...base,
-        // Defaults are omitted; the server fills them in and records the resolved options.
-        ...optionsRequest(opts),
-        architecture: architecture !== DEFAULT_ARCHITECTURE ? architecture : undefined,
-        accelerator: accelerator === "gpu" ? accelerator : undefined,
-        dataset_id: trainingDataset?.dataset_id,
-        folder_name: trainingDataset ? undefined : config.folder_name,
-        // Link the trained model back to the chart-generator run when the dataset came from one
-        generator_run_id: lineageGeneratorRunId,
-      };
-
-      const response = await trainerApi.run(requestConfig);
-      chargeRunCredits("trainer");
-
-      useRunsStore.getState().registerRun({
-        id: response.run_id,
-        tool: "trainer",
-        status: "running",
-        progress: 0,
-        stage: "starting",
-        message: "Initializing CNN trainer...",
-        route: sessionPath(response.run_id),
-      });
-      navigate(sessionPath(response.run_id));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to start training");
-    } finally {
-      startInFlightRef.current = false;
-      setStarting(false);
-    }
-  };
-
-  const augmentations = catalog?.options?.augmentations ?? [];
-  const setOptimizer = (p: Partial<OptimizerSettings>) => patchOpts({ optimizer: { ...opts.optimizer, ...p } });
-  const setSchedule = (p: Partial<ScheduleSettings>) => patchOpts({ lr_schedule: { ...opts.lr_schedule, ...p } });
-  const previewArch = architecturePreview(
-    config.architecture,
-    config.use_standard_config ? STANDARD.image : config.image_height ?? STANDARD.image,
-    config.use_standard_config ? STANDARD.image : config.image_width ?? STANDARD.image,
+  const {
+    navigate,
+    config,
+    setConfig,
+    opts,
+    patchOpts,
+    setOptimizer,
+    setSchedule,
+    setMethodology,
+    isEconomic,
+    catalog,
+    augmentations,
     selectedArch,
+    previewArch,
+    effSeed,
+    effValSplit,
+    effEpochs,
+    changed,
+    showAdvanced,
+    setShowAdvanced,
+    openSections,
+    toggleSection,
+    reviewing,
+    setReviewing,
+    reviewRef,
+    error,
+    setError,
+    starting,
+    trainingDataset,
+    manualUploadedDataset,
+    setManualUploadedDataset,
+    libraryDataset,
+    setLibraryDataset,
+    ingestingGenZip,
+    lineageGeneratorRunId,
+    loadedGeneratorRunIdRef,
+    preferredGeneratorRunId,
+    setPreferredGeneratorRunId,
+    chartGenRunsWithZip,
+    latestCompletedChartGen,
+    genRunLabel,
+    datasetsById,
+    datasetCardMeta,
+    setShowUpload,
+    showChangeDataset,
+    setShowChangeDataset,
+    showServerFolder,
+    setShowServerFolder,
+    uploadModeOpen,
+    usingLatestGenerated,
+    convolveDatasetReady,
+    experimentFolderId,
+    setExperimentFolderId,
+    validationDatasetChoices,
+    validationFittingSourceKey,
+    validationGenOpen,
+    setValidationGenOpen,
+    validationGenRunId,
+    setValidationGenRunId,
+    validationGenMessage,
+    setValidationGenMessage,
+    openValidationGenerator,
+    splitPreview,
+    splitRefused,
+    splitCountsText,
+    asvSelectionAllowed,
+    vtrSelectionAllowed,
+    econCompatSummary,
+    economicBlockedReason,
+    pricingParams,
+    runSummary,
+    openReview,
+    handleStartTraining,
+    activeTrainerRun,
+    recentTrainerRuns,
+  } = useTrainerConfig();
+
+  const ValidationDatasetCreateControls = (
+    <div className="space-y-2">
+      <button
+        type="button"
+        onClick={openValidationGenerator}
+        disabled={!trainingDataset || !!validationGenRunId}
+        className="inline-flex items-center gap-2 rounded-lg border border-white/20 bg-white/[0.04] px-3 py-2 text-[12.5px] font-medium text-white/85 transition hover:border-white/35 hover:bg-white/[0.07] disabled:cursor-not-allowed disabled:opacity-40"
+      >
+        {validationGenRunId ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
+        {validationGenRunId ? "Generating validation dataset…" : "Create fitting validation dataset"}
+      </button>
+      <p className={hint}>
+        Stays on this page. Copies chart settings from your training data and builds a later period (overlap blocked). When
+        it finishes, it is selected automatically.
+      </p>
+      {validationGenMessage ? <p className="text-[12.5px] text-white/60">{validationGenMessage}</p> : null}
+      {!trainingDataset ? (
+        <p className="text-[12.5px] text-amber-100/80">Pick a training dataset above before creating validation charts.</p>
+      ) : !validationFittingSourceKey ? (
+        <p className="text-[12.5px] text-amber-100/80">
+          This training dataset has no linked generator run, so settings may need confirming in the dialog.
+        </p>
+      ) : null}
+    </div>
   );
 
   const AdvancedPanel = (
@@ -736,8 +313,12 @@ export default function Trainer() {
                 min={0}
                 max={500}
                 step={1}
+                integer
                 value={opts.embargo_bars}
-                onChange={(v) => patchOpts({ embargo_bars: Math.max(0, Math.round(v ?? 0)) })}
+                onChange={(v) => {
+                  if (v == null) return;
+                  patchOpts({ embargo_bars: Math.max(0, Math.round(v)) });
+                }}
               />
               <NumField
                 label="Label horizon (bars)"
@@ -745,6 +326,8 @@ export default function Trainer() {
                 min={1}
                 max={1000}
                 step={1}
+                integer
+                emptyAs="null"
                 value={opts.label_horizon_bars}
                 placeholder={
                   splitPreview.data?.label_window.label_horizon_source === "generator_config"
@@ -779,24 +362,164 @@ export default function Trainer() {
           </AdvancedSection>
 
           <AdvancedSection id="selection" help="train-adv-selection" open={openSections.has("selection")} changed={changed.has("selection")} onToggle={() => toggleSection("selection")}>
-            <label className="block" data-help="train-selection-metric">
-              <span className={smallLabel}>Selection metric</span>
-              <select
-                value={opts.selection_metric}
-                onChange={(e) => patchOpts({ selection_metric: e.target.value as SelectionMetric })}
-                className={smallField}
-              >
-                {(catalog?.options?.selection_metrics ?? (Object.keys(SELECTION_LABEL) as SelectionMetric[])).map((m) => (
-                  <option key={m} value={m}>
-                    {SELECTION_LABEL[m] ?? m}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <p className={hint}>
-              Accuracy alone can look good by always predicting the more frequent label; the session compares every metric
-              with that baseline.
-            </p>
+            {isEconomic ? (
+              <div className="space-y-3">
+                <div className="grid gap-2 sm:grid-cols-2">
+                  {ECONOMIC_SELECTION_METRICS.map((m) => {
+                    const blocked =
+                      (m === "val_asv" && !asvSelectionAllowed) || (m === "val_vtr" && !vtrSelectionAllowed);
+                    const active = opts.selection_metric === m;
+                    return (
+                      <button
+                        key={m}
+                        type="button"
+                        disabled={blocked}
+                        onClick={() => patchOpts({ selection_metric: m })}
+                        className={cx(
+                          "rounded-lg border px-3 py-2.5 text-left transition disabled:cursor-not-allowed disabled:opacity-40",
+                          active ? "border-white/35 bg-white/[0.06]" : "border-white/[0.08] hover:border-white/20",
+                        )}
+                      >
+                        <p className="text-[13px] font-medium text-white">{m === "val_asv" ? "Annualised Signal Value" : "Validation Trading Return"}</p>
+                        <p className="mt-1 text-[12px] leading-relaxed text-white/50">{m === "val_asv" ? ASV_SHORT : VTR_SHORT}</p>
+                      </button>
+                    );
+                  })}
+                </div>
+                <p className="text-[12px] text-white/45">
+                  Neither metric is independent out-of-sample evidence. Training still minimises binary cross-entropy.
+                </p>
+                <NumField
+                  label="Positive prediction threshold"
+                  help="train-prediction-threshold"
+                  min={0}
+                  max={1}
+                  value={opts.prediction_threshold}
+                  onChange={(v) => {
+                    if (v == null) return;
+                    patchOpts({ prediction_threshold: v });
+                  }}
+                />
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <NumField
+                    label="Commission (% per side)"
+                    help="train-econ-commission"
+                    min={0}
+                    max={10}
+                    value={opts.economic_costs.commission_pct}
+                    onChange={(v) => {
+                      if (v == null) return;
+                      patchOpts({ economic_costs: { ...opts.economic_costs, commission_pct: v } });
+                    }}
+                  />
+                  <NumField
+                    label="Slippage (% per side)"
+                    help="train-econ-slippage"
+                    min={0}
+                    max={10}
+                    value={opts.economic_costs.slippage_pct}
+                    onChange={(v) => {
+                      if (v == null) return;
+                      patchOpts({ economic_costs: { ...opts.economic_costs, slippage_pct: v } });
+                    }}
+                  />
+                </div>
+                <p className={hint}>
+                  Estimated round-trip ≈ 2 × (commission + slippage) / 100. ASV applies this as a constant per signal; VTR
+                  applies the same per-side percentages inside the Backtester fill model.
+                </p>
+                {opts.selection_metric === "val_vtr" ? (
+                  <details className="rounded-lg border border-white/[0.08] px-3 py-2">
+                    <summary className="cursor-pointer text-[12.5px] text-white/65">VTR execution settings</summary>
+                    <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <NumField
+                        label="Initial capital"
+                        help="train-vtr-capital"
+                        min={1}
+                        max={1e9}
+                        value={opts.execution.starting_capital}
+                        onChange={(v) => {
+                          if (v == null) return;
+                          patchOpts({ execution: { ...opts.execution, starting_capital: v } });
+                        }}
+                      />
+                      <NumField
+                        label="Position size (% of equity)"
+                        help="train-vtr-position"
+                        min={0.1}
+                        max={100}
+                        value={opts.execution.position_size_pct}
+                        onChange={(v) => {
+                          if (v == null) return;
+                          patchOpts({ execution: { ...opts.execution, position_size_pct: v } });
+                        }}
+                      />
+                      <NumField
+                        label="Max concurrent positions"
+                        help="train-vtr-max-positions"
+                        min={1}
+                        max={500}
+                        integer
+                        value={opts.execution.max_concurrent_positions}
+                        onChange={(v) => {
+                          if (v == null) return;
+                          patchOpts({ execution: { ...opts.execution, max_concurrent_positions: v } });
+                        }}
+                      />
+                      <NumField
+                        label="Max exposure (%)"
+                        help="train-vtr-exposure"
+                        min={0.1}
+                        max={100}
+                        value={opts.execution.max_exposure_pct}
+                        onChange={(v) => {
+                          if (v == null) return;
+                          patchOpts({ execution: { ...opts.execution, max_exposure_pct: v } });
+                        }}
+                      />
+                    </div>
+                    <p className={cx(hint, "mt-2")}>
+                      TP, SL and horizon are inherited from the validation dataset labels. {VTR_DESCRIPTION}
+                    </p>
+                  </details>
+                ) : (
+                  <p className={hint}>{ASV_DESCRIPTION}</p>
+                )}
+              </div>
+            ) : (
+              <>
+                <label className="block" data-help="train-selection-metric">
+                  <span className={smallLabel}>Checkpoint selection metric</span>
+                  <select
+                    value={opts.selection_metric}
+                    onChange={(e) => patchOpts({ selection_metric: e.target.value as SelectionMetric })}
+                    className={smallField}
+                  >
+                    {ML_SELECTION_METRICS.map((m) => (
+                      <option key={m} value={m}>
+                        {SELECTION_LABEL[m] ?? m}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                {THRESHOLD_DEPENDENT.has(opts.selection_metric) ? (
+                  <NumField
+                    label="Prediction threshold"
+                    help="train-prediction-threshold"
+                    min={0}
+                    max={1}
+                    value={opts.prediction_threshold}
+                    onChange={(v) => {
+                      if (v == null) return;
+                      patchOpts({ prediction_threshold: v });
+                    }}
+                  />
+                ) : null}
+                <p className={hint}>
+                  Training still minimises binary cross-entropy. ASV and VTR are available under Economic Training.
+                </p>
+              </>
+            )}
           </AdvancedSection>
 
           <AdvancedSection id="regularization" help="train-adv-early-stopping" open={openSections.has("regularization")} changed={changed.has("regularization")} onToggle={() => toggleSection("regularization")}>
@@ -806,17 +529,42 @@ export default function Trainer() {
                 checked={opts.early_stopping.enabled}
                 onChange={(e) => patchOpts({ early_stopping: { ...opts.early_stopping, enabled: e.target.checked } })}
               />
-              <span className="text-[13.5px] text-white/80">Stop early when the selection metric stops improving</span>
+              <span className="text-[13.5px] text-white/80">Stop early when the early-stopping monitor stops improving</span>
             </label>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <label className="block">
+                <span className={smallLabel}>Early-stopping monitor</span>
+                <select
+                  value={opts.early_stopping.monitor}
+                  disabled={!opts.early_stopping.enabled}
+                  onChange={(e) =>
+                    patchOpts({ early_stopping: { ...opts.early_stopping, monitor: e.target.value as SelectionMetric } })
+                  }
+                  className={cx(smallField, "disabled:opacity-50")}
+                >
+                  {(
+                    isEconomic
+                      ? ([...ML_SELECTION_METRICS, ...ECONOMIC_SELECTION_METRICS] as SelectionMetric[])
+                      : (ML_SELECTION_METRICS as SelectionMetric[])
+                  ).map((m) => (
+                    <option key={m} value={m}>
+                      {MONITOR_LABEL[m]}
+                    </option>
+                  ))}
+                </select>
+              </label>
               <NumField
                 label="Patience (epochs)"
                 min={1}
                 max={100}
                 step={1}
+                integer
                 disabled={!opts.early_stopping.enabled}
                 value={opts.early_stopping.patience}
-                onChange={(v) => patchOpts({ early_stopping: { ...opts.early_stopping, patience: Math.round(v ?? 5) } })}
+                onChange={(v) => {
+                  if (v == null) return;
+                  patchOpts({ early_stopping: { ...opts.early_stopping, patience: Math.round(v) } });
+                }}
               />
               <NumField
                 label="Minimum improvement"
@@ -824,9 +572,16 @@ export default function Trainer() {
                 max={1}
                 disabled={!opts.early_stopping.enabled}
                 value={opts.early_stopping.min_delta}
-                onChange={(v) => patchOpts({ early_stopping: { ...opts.early_stopping, min_delta: v ?? 0 } })}
+                onChange={(v) => {
+                  if (v == null) return;
+                  patchOpts({ early_stopping: { ...opts.early_stopping, min_delta: v } });
+                }}
               />
             </div>
+            <p className={hint}>
+              Turn early stopping off to run every configured epoch. Checkpoint selection still keeps the best epoch by the
+              selection metric.
+            </p>
           </AdvancedSection>
 
           <AdvancedSection id="optimizer" help="train-adv-optimizer" open={openSections.has("optimizer")} changed={changed.has("optimizer")} onToggle={() => toggleSection("optimizer")}>
@@ -845,18 +600,46 @@ export default function Trainer() {
               </select>
             </label>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <NumField label="Learning rate" min={0.000001} max={1} value={opts.optimizer.learning_rate} onChange={(v) => setOptimizer({ learning_rate: v ?? undefined })} />
+              <NumField
+                label="Learning rate"
+                min={0.000001}
+                max={1}
+                value={opts.optimizer.learning_rate}
+                onChange={(v) => {
+                  if (v == null) return;
+                  setOptimizer({ learning_rate: v });
+                }}
+              />
               {opts.optimizer.name === "adamw" ? (
-                <NumField label="Weight decay" min={0} max={0.5} value={opts.optimizer.weight_decay} onChange={(v) => setOptimizer({ weight_decay: v ?? 0 })} />
+                <NumField
+                  label="Weight decay"
+                  min={0}
+                  max={0.5}
+                  value={opts.optimizer.weight_decay}
+                  onChange={(v) => {
+                    if (v == null) return;
+                    setOptimizer({ weight_decay: v });
+                  }}
+                />
               ) : null}
               {opts.optimizer.name === "sgd" ? (
-                <NumField label="Momentum" min={0} max={0.999} value={opts.optimizer.momentum} onChange={(v) => setOptimizer({ momentum: v ?? 0 })} />
+                <NumField
+                  label="Momentum"
+                  min={0}
+                  max={0.999}
+                  value={opts.optimizer.momentum}
+                  onChange={(v) => {
+                    if (v == null) return;
+                    setOptimizer({ momentum: v });
+                  }}
+                />
               ) : null}
               <NumField
                 label="Gradient clipping (norm)"
                 min={0.001}
                 max={100}
                 placeholder="Off"
+                emptyAs="null"
                 value={opts.optimizer.clipnorm ?? null}
                 onChange={(v) => setOptimizer({ clipnorm: v ?? undefined })}
               />
@@ -884,15 +667,69 @@ export default function Trainer() {
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               {opts.lr_schedule.name === "reduce_on_plateau" ? (
                 <>
-                  <NumField label="Reduction factor" min={0.05} max={0.95} value={opts.lr_schedule.factor} onChange={(v) => setSchedule({ factor: v ?? 0.5 })} />
-                  <NumField label="Plateau patience (epochs)" min={1} max={50} step={1} value={opts.lr_schedule.patience} onChange={(v) => setSchedule({ patience: Math.round(v ?? 2) })} />
+                  <label className="block">
+                    <span className={smallLabel}>Schedule monitor</span>
+                    <select
+                      value={opts.lr_schedule.monitor ?? "val_loss"}
+                      onChange={(e) => setSchedule({ monitor: e.target.value as SelectionMetric })}
+                      className={smallField}
+                    >
+                      {(Object.keys(MONITOR_LABEL) as SelectionMetric[]).map((m) => (
+                        <option key={m} value={m}>
+                          {MONITOR_LABEL[m]}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <NumField
+                    label="Reduction factor"
+                    min={0.05}
+                    max={0.95}
+                    value={opts.lr_schedule.factor}
+                    onChange={(v) => {
+                      if (v == null) return;
+                      setSchedule({ factor: v });
+                    }}
+                  />
+                  <NumField
+                    label="Plateau patience (epochs)"
+                    min={1}
+                    max={50}
+                    step={1}
+                    integer
+                    value={opts.lr_schedule.patience}
+                    onChange={(v) => {
+                      if (v == null) return;
+                      setSchedule({ patience: Math.round(v) });
+                    }}
+                  />
                 </>
               ) : null}
               {opts.lr_schedule.name === "warmup_cosine" ? (
-                <NumField label="Warmup epochs" min={1} max={50} step={1} value={opts.lr_schedule.warmup_epochs} onChange={(v) => setSchedule({ warmup_epochs: Math.round(v ?? 1) })} />
+                <NumField
+                  label="Warmup epochs"
+                  min={1}
+                  max={50}
+                  step={1}
+                  integer
+                  value={opts.lr_schedule.warmup_epochs}
+                  onChange={(v) => {
+                    if (v == null) return;
+                    setSchedule({ warmup_epochs: Math.round(v) });
+                  }}
+                />
               ) : null}
               {opts.lr_schedule.name === "cosine" || opts.lr_schedule.name === "warmup_cosine" ? (
-                <NumField label="Final rate (fraction of start)" min={0} max={1} value={opts.lr_schedule.alpha} onChange={(v) => setSchedule({ alpha: v ?? 0 })} />
+                <NumField
+                  label="Final rate (fraction of start)"
+                  min={0}
+                  max={1}
+                  value={opts.lr_schedule.alpha}
+                  onChange={(v) => {
+                    if (v == null) return;
+                    setSchedule({ alpha: v });
+                  }}
+                />
               ) : null}
             </div>
             {opts.lr_schedule.name === "cosine" || opts.lr_schedule.name === "warmup_cosine" ? (
@@ -909,11 +746,21 @@ export default function Trainer() {
                 label="Dropout before the output"
                 min={0}
                 max={0.8}
+                emptyAs="null"
                 placeholder={`Network default (${selectedArch?.default_dropout ?? 0})`}
                 value={opts.dropout}
                 onChange={(v) => patchOpts({ dropout: v })}
               />
-              <NumField label="L2 penalty on weights" min={0} max={0.1} value={opts.l2} onChange={(v) => patchOpts({ l2: v ?? 0 })} />
+              <NumField
+                label="L2 penalty on weights"
+                min={0}
+                max={0.1}
+                value={opts.l2}
+                onChange={(v) => {
+                  if (v == null) return;
+                  patchOpts({ l2: v });
+                }}
+              />
             </div>
             {opts.optimizer.name === "adamw" ? (
               <p className={hint}>AdamW already applies weight decay; add an L2 penalty only with weight decay set to 0.</p>
@@ -951,8 +798,12 @@ export default function Trainer() {
                       min={1}
                       max={300}
                       step={1}
+                      integer
                       value={opts.transfer.trainable_layers}
-                      onChange={(v) => patchOpts({ transfer: { ...opts.transfer, trainable_layers: Math.round(v ?? 20) } })}
+                      onChange={(v) => {
+                        if (v == null) return;
+                        patchOpts({ transfer: { ...opts.transfer, trainable_layers: Math.round(v) } });
+                      }}
                     />
                   </div>
                 ) : null}
@@ -1018,9 +869,13 @@ export default function Trainer() {
                 label="Random seed"
                 help="train-random_seed"
                 step={1}
+                integer
                 disabled={config.use_standard_config}
                 value={effSeed}
-                onChange={(v) => setConfig({ ...config, random_seed: Math.round(v ?? STANDARD.seed) })}
+                onChange={(v) => {
+                  if (v == null) return;
+                  setConfig({ ...config, random_seed: Math.round(v) });
+                }}
               />
             </div>
             <p className={hint}>
@@ -1028,6 +883,143 @@ export default function Trainer() {
                 ? "The standard configuration always uses seed 7. Untick it to choose another seed."
                 : "Train twice with different seeds to see how much results move by chance alone."}
             </p>
+          </AdvancedSection>
+
+          <AdvancedSection id="research" help="train-adv-research" open={openSections.has("research")} changed={changed.has("research")} onToggle={() => toggleSection("research")}>
+            <label className="block">
+              <span className={smallLabel}>Retention mode</span>
+              <select
+                className={smallField}
+                value={opts.research_retention}
+                onChange={(e) => {
+                  const next = e.target.value as ResearchRetention;
+                  patchOpts({
+                    research_retention: next,
+                    ...(next !== "standard" && opts.early_stopping.enabled
+                      ? { early_stopping: { ...opts.early_stopping, enabled: false } }
+                      : {}),
+                  });
+                }}
+              >
+                {(Object.keys(RESEARCH_RETENTION_LABEL) as ResearchRetention[]).map((m) => (
+                  <option key={m} value={m}>
+                    {RESEARCH_RETENTION_LABEL[m]}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {opts.research_retention !== "standard" ? (
+              <div className="space-y-3">
+                <p className="text-[12.5px] leading-relaxed text-white/50">
+                  One training trajectory; multiple selection criteria. Primary saved model still follows{" "}
+                  {SELECTION_LABEL[opts.selection_metric]}. Research weights are NPZ-only (not full .keras per epoch).
+                  Research findings on validation are not independent out-of-sample evidence.
+                </p>
+                <p className={hint}>
+                  Recommended research defaults applied when enabling research: early stopping off. Learning-rate schedule
+                  remains independent (default validation BCE if reduce-on-plateau). Seed {effSeed}; deterministic ops follow
+                  protocol 2.
+                </p>
+                <fieldset>
+                  <legend className={smallLabel}>Additional research criteria</legend>
+                  <p className="mb-2 text-[12px] text-white/40">
+                    Primary criterion ({RESEARCH_CRITERION_LABEL[opts.selection_metric]}) is always retained.
+                  </p>
+                  <div className="grid gap-1.5 sm:grid-cols-2">
+                    {([...ML_SELECTION_METRICS, ...ECONOMIC_SELECTION_METRICS] as SelectionMetric[])
+                      .filter((m) => m !== opts.selection_metric)
+                      .map((m) => {
+                        const checked = opts.research_criteria.includes(m);
+                        const econBlocked =
+                          ECONOMIC_SELECTION.has(m) &&
+                          !(
+                            (m === "val_asv" && asvSelectionAllowed) ||
+                            (m === "val_vtr" && vtrSelectionAllowed) ||
+                            (opts.validation_source === "external_dataset" && opts.validation_dataset_id)
+                          );
+                        return (
+                          <label key={m} className="flex items-start gap-2 text-[12.5px] text-white/75">
+                            <input
+                              type="checkbox"
+                              className="mt-0.5"
+                              checked={checked}
+                              disabled={econBlocked && !checked}
+                              onChange={(e) => {
+                                const next = e.target.checked
+                                  ? [...opts.research_criteria, m]
+                                  : opts.research_criteria.filter((x) => x !== m);
+                                patchOpts({ research_criteria: next });
+                              }}
+                            />
+                            <span>
+                              {RESEARCH_CRITERION_LABEL[m]}
+                              {ECONOMIC_SELECTION.has(m) ? " · economic" : ""}
+                            </span>
+                          </label>
+                        );
+                      })}
+                  </div>
+                </fieldset>
+                {(opts.research_criteria.some((m) => ECONOMIC_SELECTION.has(m)) || ECONOMIC_SELECTION.has(opts.selection_metric)) &&
+                !isEconomic ? (
+                  <div className="grid grid-cols-1 gap-3 rounded-lg border border-white/[0.08] px-3 py-3 sm:grid-cols-2">
+                    <NumField
+                      label="Commission (% per side)"
+                      min={0}
+                      max={10}
+                      value={opts.economic_costs.commission_pct}
+                      onChange={(v) => {
+                        if (v == null) return;
+                        patchOpts({ economic_costs: { ...opts.economic_costs, commission_pct: v } });
+                      }}
+                    />
+                    <NumField
+                      label="Slippage (% per side)"
+                      min={0}
+                      max={10}
+                      value={opts.economic_costs.slippage_pct}
+                      onChange={(v) => {
+                        if (v == null) return;
+                        patchOpts({ economic_costs: { ...opts.economic_costs, slippage_pct: v } });
+                      }}
+                    />
+                    {opts.research_criteria.includes("val_vtr") || opts.selection_metric === "val_vtr" ? (
+                      <>
+                        <NumField
+                          label="Initial capital"
+                          min={1}
+                          max={1e9}
+                          value={opts.execution.starting_capital}
+                          onChange={(v) => {
+                            if (v == null) return;
+                            patchOpts({ execution: { ...opts.execution, starting_capital: v } });
+                          }}
+                        />
+                        <NumField
+                          label="Position size (% equity)"
+                          min={0.1}
+                          max={100}
+                          value={opts.execution.position_size_pct}
+                          onChange={(v) => {
+                            if (v == null) return;
+                            patchOpts({ execution: { ...opts.execution, position_size_pct: v } });
+                          }}
+                        />
+                      </>
+                    ) : null}
+                  </div>
+                ) : null}
+                <p className={hint}>
+                  Storage scales with architecture ×{" "}
+                  {opts.research_retention === "research_full"
+                    ? `up to ${effEpochs} epochs`
+                    : `up to ${1 + opts.research_criteria.filter((m) => m !== opts.selection_metric).length} distinct best checkpoints`}{" "}
+                  plus validation predictions each epoch. Exact size depends on completed epochs and shared references.
+                </p>
+              </div>
+            ) : (
+              <p className={hint}>Standard retention keeps only the primary selected checkpoint (existing behaviour).</p>
+            )}
           </AdvancedSection>
         </div>
       ) : null}
@@ -1045,6 +1037,9 @@ export default function Trainer() {
       <dl className="grid grid-cols-1 gap-x-6 gap-y-2 text-[13px] sm:grid-cols-2">
         {(
           [
+            ["Methodology", isEconomic ? "Economic Training" : "ML Training"],
+            ["Training objective", "Binary cross-entropy"],
+            ["Checkpoint selection", SELECTION_LABEL[opts.selection_metric] ?? opts.selection_metric],
             ["Dataset", trainingDataset ? `${datasetsById[trainingDataset.dataset_id]?.name || trainingDataset.dataset_id.slice(-8)} · ${fmtInt(trainingDataset.summary.total_images)} charts` : config.folder_name],
             ["Model file", config.model_name],
             [
@@ -1057,8 +1052,38 @@ export default function Trainer() {
             ],
             [
               "Validation",
-              `${opts.validation_method === "chronological" ? "Most recent period" : "Random sample"} · ${Math.round(effValSplit * 100)}% of charts`,
+              opts.validation_source === "external_dataset"
+                ? `Separate dataset · ${opts.validation_dataset_id ?? "not selected"}`
+                : `${opts.validation_method === "chronological" ? "Most recent period" : "Random sample"} · ${Math.round(effValSplit * 100)}% of training charts`,
             ],
+            [
+              "Early stopping",
+              opts.early_stopping.enabled
+                ? `${SELECTION_LABEL[opts.early_stopping.monitor] ?? opts.early_stopping.monitor} · patience ${opts.early_stopping.patience}`
+                : "Disabled",
+            ],
+            ["LR schedule", SCHEDULE_LABEL[opts.lr_schedule.name] ?? opts.lr_schedule.name],
+            ...(isEconomic
+              ? ([
+                  ["Prediction threshold", String(opts.prediction_threshold)],
+                  [
+                    "Transaction costs",
+                    `${opts.economic_costs.commission_pct}% + ${opts.economic_costs.slippage_pct}% / side`,
+                  ],
+                  [
+                    "Economic eligibility",
+                    economicBlockedReason ? `Blocked — ${economicBlockedReason}` : "Ready",
+                  ],
+                  ...(opts.selection_metric === "val_vtr"
+                    ? ([
+                        [
+                          "VTR execution",
+                          `capital ${opts.execution.starting_capital} · ${opts.execution.position_size_pct}% · max ${opts.execution.max_concurrent_positions} pos`,
+                        ],
+                      ] as const)
+                    : []),
+                ] as const)
+              : []),
             ["Hardware", config.accelerator === "gpu" ? "GPU" : "CPU"],
           ] as const
         ).map(([k, v]) => (
@@ -1106,18 +1131,18 @@ export default function Trainer() {
     </section>
   );
 
-  const runSummary = [
-    trainingDataset ? `${fmtInt(trainingDataset.summary.total_images)} charts` : config.folder_name ? "server folder" : "no dataset",
-    selectedArch?.label ?? "Original (v1)",
-    previewArch.totalParams != null ? `${fmtInt(previewArch.totalParams)} parameters` : null,
-    `${previewArch.input[0]} × ${previewArch.input[1]} px`,
-    `up to ${effEpochs} epochs`,
-  ]
-    .filter(Boolean)
-    .join(" · ");
-
   const ActionBar = (
     <div className="sticky bottom-0 z-20 -mb-px border-t border-white/[0.08] bg-[#0a0a0a] pb-1 pt-3" data-tour="train-run">
+      <div className="mb-3 max-w-md">
+        <ExperimentSelector
+          value={experimentFolderId}
+          onChange={setExperimentFolderId}
+          sourceRefs={[
+            trainingDataset?.dataset_id ? { kind: "dataset", asset_id: trainingDataset.dataset_id } : null,
+            lineageGeneratorRunId ? { kind: "run", asset_id: lineageGeneratorRunId } : null,
+          ].filter(Boolean) as { kind: string; asset_id: string }[]}
+        />
+      </div>
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
         <p className="min-w-0 flex-1 truncate text-[12.5px] text-white/55" title={runSummary}>
           {runSummary}
@@ -1173,9 +1198,45 @@ export default function Trainer() {
         </Link>
       ) : null}
 
-      <div data-tour="train-dataset" data-help="train-dataset">
+      <div data-tour="train-methodology" data-help="train-methodology">
         <StepHeading
           step={1}
+          title="Training methodology"
+          status="done"
+          description="Checkpoint selection objective. Training still minimises binary cross-entropy."
+        />
+        <div className="grid gap-3 sm:grid-cols-2">
+          {(["ml", "economic"] as TrainingMethodology[]).map((id) => {
+            const copy = METHODOLOGY_COPY[id];
+            const active = opts.training_methodology === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setMethodology(id)}
+                aria-pressed={active}
+                className={cx(
+                  "rounded-xl border px-4 py-3.5 text-left transition",
+                  active
+                    ? "border-white/35 bg-white/[0.06]"
+                    : "border-white/[0.1] bg-white/[0.02] hover:border-white/20",
+                )}
+              >
+                <p className="text-[14px] font-medium text-white">{copy.title}</p>
+                <p className="mt-0.5 text-[12.5px] text-white/65">{copy.subtitle}</p>
+                <p className="mt-2 text-[12px] leading-relaxed text-white/45">{copy.description}</p>
+              </button>
+            );
+          })}
+        </div>
+        {isEconomic && economicBlockedReason ? (
+          <p className="mt-2 text-[12.5px] text-amber-100/80">{economicBlockedReason}</p>
+        ) : null}
+      </div>
+
+      <div data-tour="train-dataset" data-help="train-dataset">
+        <StepHeading
+          step={2}
           title="Training dataset"
           status={trainingDataset ? "done" : "todo"}
           description="A Convolve chart-generator dataset is selected by default. Upload an external ZIP only if you are not using one from Convolve."
@@ -1264,7 +1325,7 @@ export default function Trainer() {
                     setPreferredGeneratorRunId(v === "" ? null : v);
                     if (libraryDataset) {
                       setLibraryDataset(null);
-                      navigate("/tools/trainer?new=1", { replace: true });
+                      navigate("/archive/tools/trainer?new=1", { replace: true });
                     }
                   }}
                   className={`${fieldClass} min-w-0`}
@@ -1294,7 +1355,7 @@ export default function Trainer() {
                   className="shrink-0 text-[12.5px] text-white/50 hover:text-white"
                   onClick={() => {
                     setLibraryDataset(null);
-                    navigate("/tools/trainer?new=1", { replace: true });
+                    navigate("/archive/tools/trainer?new=1", { replace: true });
                   }}
                 >
                   Clear library dataset
@@ -1407,7 +1468,7 @@ export default function Trainer() {
 
       <div className="border-t border-white/[0.07] pt-5">
         <StepHeading
-          step={2}
+          step={3}
           title="Model"
           status={config.model_name ? "done" : "todo"}
           description="Name the saved model and choose the network it trains."
@@ -1488,7 +1549,7 @@ export default function Trainer() {
       </div>
 
       <div className="space-y-4 border-t border-white/[0.07] pt-5">
-        <StepHeading step={3} title="Training setup" description="Image size, batch, epochs and how validation images are held out." className="mb-0" />
+        <StepHeading step={4} title="Training setup" description="Image size, batch, epochs and how validation images are held out." className="mb-0" />
       <div data-tour="train-config" data-help="train-standard">
         <label className="flex cursor-pointer items-center gap-3">
           <input
@@ -1497,7 +1558,10 @@ export default function Trainer() {
             onChange={(e) => setConfig({ ...config, use_standard_config: e.target.checked })}
             className="h-4 w-4 rounded border-white/30 bg-[#0a0a0a] text-white focus:ring-2 focus:ring-white"
           />
-          <span className="text-sm text-[#F5F5F5]/80">Standard configuration (224 × 224 px, batch 16, up to 30 epochs, 20% validation)</span>
+          <span className="text-sm text-[#F5F5F5]/80">
+            Standard configuration (224 × 224 px, batch 16, up to 30 epochs
+            {opts.validation_source === "external_dataset" ? "" : ", 20% validation"})
+          </span>
         </label>
       </div>
 
@@ -1507,20 +1571,27 @@ export default function Trainer() {
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
             {(
               [
-                ["Image height (px)", "image_height", { min: 32, max: 1024 }, (v: string) => parseInt(v, 10) || 224],
-                ["Image width (px)", "image_width", { min: 32, max: 1024 }, (v: string) => parseInt(v, 10) || 224],
-                ["Batch size", "batch_size", { min: 1 }, (v: string) => parseInt(v, 10) || 16],
-                ["Maximum epochs", "epochs", { min: 1 }, (v: string) => parseInt(v, 10) || 30],
-                ["Validation split", "val_split", { min: 0.05, max: 0.45, step: 0.05 }, (v: string) => parseFloat(v) || 0.2],
-              ] as const
-            ).map(([label, key, attrs, parse]) => (
+                ["Image height (px)", "image_height", { min: 32, max: 1024, integer: true }] as const,
+                ["Image width (px)", "image_width", { min: 32, max: 1024, integer: true }] as const,
+                ["Batch size", "batch_size", { min: 1, integer: true }] as const,
+                ["Maximum epochs", "epochs", { min: 1, integer: true }] as const,
+                ...(opts.validation_source === "external_dataset"
+                  ? []
+                  : [["Validation split", "val_split", { min: 0.05, max: 0.45 }] as const]),
+              ]
+            ).map(([label, key, attrs]) => (
               <div key={key} data-help={`train-${key}`}>
                 <label className={smallLabel}>{label}</label>
-                <input
-                  type="number"
-                  {...attrs}
+                <NumericInput
                   value={config[key]}
-                  onChange={(e) => setConfig({ ...config, [key]: parse(e.target.value) })}
+                  min={attrs.min}
+                  max={"max" in attrs ? attrs.max : undefined}
+                  integer={"integer" in attrs && attrs.integer}
+                  emptyAs="restore"
+                  onChange={(v) => {
+                    if (v == null) return;
+                    setConfig({ ...config, [key]: v });
+                  }}
                   className={`mt-1 ${fieldClass} font-digits text-sm tabular-nums`}
                 />
               </div>
@@ -1530,40 +1601,154 @@ export default function Trainer() {
       )}
 
             <div data-help="train-validation-method">
-              <span className={smallLabel}>Validation images</span>
-              <div className="mt-1.5 grid gap-2 xl:grid-cols-2">
-                {(
-                  [
-                    [
-                      "chronological",
-                      "Most recent period (recommended)",
-                      "The latest charts are held out, and training charts whose window or outcome overlaps them are left out. Needs dated charts, as the chart generator writes them.",
-                    ],
-                    [
-                      "random",
-                      "Random sample",
-                      "A random share of all charts. Neighbouring charts share almost the same candles, so validation images are near-copies of training images and the score reads higher than on a later period.",
-                    ],
-                  ] as const
-                ).map(([value, title, text]) => (
-                  <label key={value} className="flex cursor-pointer gap-3 rounded-lg border border-white/[0.07] px-3 py-2.5">
-                    <input
-                      type="radio"
-                      name="validation_method"
-                      checked={opts.validation_method === value}
-                      onChange={() => patchOpts({ validation_method: value })}
-                      className="mt-1"
-                    />
-                    <span>
-                      <span className="block text-[13.5px] text-white/80">{title}</span>
-                      <span className="block text-[12.5px] leading-relaxed text-white/45">{text}</span>
-                    </span>
+              <span className={smallLabel}>
+                {isEconomic ? "Economic validation dataset" : "Validation source"}
+              </span>
+              {isEconomic ? (
+                <div className="mt-1.5 space-y-3">
+                  <p className="text-[12.5px] leading-relaxed text-white/50">
+                    Economic Training requires a verified natural chronological validation stream. Internal random and
+                    internal percentage splits are not available for this methodology.
+                  </p>
+                  <label className="block">
+                    <span className={smallLabel}>Natural chronological validation dataset</span>
+                    <select
+                      className={smallField}
+                      value={opts.validation_dataset_id ?? ""}
+                      onChange={(e) =>
+                        patchOpts({
+                          validation_source: "external_dataset",
+                          validation_method: "chronological",
+                          validation_dataset_id: e.target.value ? e.target.value : null,
+                        })
+                      }
+                    >
+                      <option value="">Select a dataset…</option>
+                      {validationDatasetChoices.map((d) => (
+                        <option key={d.dataset_id} value={d.dataset_id}>
+                          {datasetListLabel(d)}
+                          {d.kind === "test" ? " · test" : d.kind === "training" ? " · training" : ""}
+                          {d.total_images != null ? ` · ${fmtInt(d.total_images)} charts` : ""}
+                        </option>
+                      ))}
+                    </select>
                   </label>
-                ))}
-              </div>
-              <p className={hint}>
-                Test period, purging and the resulting image counts: Advanced training › Validation and purging.
-              </p>
+                  <div className="mt-3">{ValidationDatasetCreateControls}</div>
+                  {econCompatSummary ? (
+                    <dl className="grid grid-cols-1 gap-1.5 rounded-lg border border-white/[0.08] px-3 py-3 text-[12.5px] text-white/55 sm:grid-cols-2">
+                      {econCompatSummary.map(([k, v]) => (
+                        <div key={k}>
+                          <dt className="text-[10.5px] uppercase tracking-wide text-white/35">{k}</dt>
+                          <dd className="text-white/75">{v}</dd>
+                        </div>
+                      ))}
+                    </dl>
+                  ) : null}
+                  {economicBlockedReason ? (
+                    <p className="text-[12.5px] text-amber-100/80">{economicBlockedReason}</p>
+                  ) : (
+                    <p className={hint}>
+                      Neither ASV nor VTR is independent out-of-sample evidence. Use the Backtester for later market tests.
+                    </p>
+                  )}
+                </div>
+              ) : (
+                <>
+                  <div className="mt-1.5 grid gap-2">
+                    <label className="flex cursor-pointer gap-3 rounded-lg border border-white/[0.07] px-3 py-2.5">
+                      <input
+                        type="radio"
+                        name="validation_source"
+                        checked={opts.validation_source === "internal" && opts.validation_method === "chronological"}
+                        onChange={() =>
+                          patchOpts({
+                            validation_source: "internal",
+                            validation_method: "chronological",
+                            validation_dataset_id: null,
+                          })
+                        }
+                        className="mt-1"
+                      />
+                      <span>
+                        <span className="block text-[13.5px] text-white/80">Internal · most recent period (recommended)</span>
+                        <span className="block text-[12.5px] leading-relaxed text-white/45">
+                          Hold out the latest share of the training dataset. Prefer this over random splitting.
+                        </span>
+                      </span>
+                    </label>
+                    <label className="flex cursor-pointer gap-3 rounded-lg border border-white/[0.07] px-3 py-2.5">
+                      <input
+                        type="radio"
+                        name="validation_source"
+                        checked={opts.validation_source === "internal" && opts.validation_method === "random"}
+                        onChange={() =>
+                          patchOpts({
+                            validation_source: "internal",
+                            validation_method: "random",
+                            validation_dataset_id: null,
+                          })
+                        }
+                        className="mt-1"
+                      />
+                      <span>
+                        <span className="block text-[13.5px] text-white/80">Internal · random sample</span>
+                        <span className="block text-[12.5px] leading-relaxed text-white/45">
+                          Neighbouring charts overlap, so scores read higher than on a later period. Prefer chronological
+                          validation when possible.
+                        </span>
+                      </span>
+                    </label>
+                    <label className="flex cursor-pointer gap-3 rounded-lg border border-white/[0.07] px-3 py-2.5">
+                      <input
+                        type="radio"
+                        name="validation_source"
+                        checked={opts.validation_source === "external_dataset"}
+                        onChange={() =>
+                          patchOpts({
+                            validation_source: "external_dataset",
+                            validation_method: "chronological",
+                          })
+                        }
+                        className="mt-1"
+                      />
+                      <span>
+                        <span className="block text-[13.5px] text-white/80">Separate chronological validation dataset</span>
+                        <span className="block text-[12.5px] leading-relaxed text-white/45">
+                          Use an existing dataset only for validation and checkpoint selection — never for gradient updates.
+                        </span>
+                      </span>
+                    </label>
+                  </div>
+                  {opts.validation_source === "external_dataset" ? (
+                    <div className="mt-3 space-y-3">
+                      <label className="block">
+                        <span className={smallLabel}>Validation dataset</span>
+                        <select
+                          className={smallField}
+                          value={opts.validation_dataset_id ?? ""}
+                          onChange={(e) =>
+                            patchOpts({ validation_dataset_id: e.target.value ? e.target.value : null })
+                          }
+                        >
+                          <option value="">Select a dataset…</option>
+                          {validationDatasetChoices.map((d) => (
+                            <option key={d.dataset_id} value={d.dataset_id}>
+                              {datasetListLabel(d)}
+                              {d.kind === "test" ? " · test" : d.kind === "training" ? " · training" : ""}
+                              {d.total_images != null ? ` · ${fmtInt(d.total_images)} charts` : ""}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      {ValidationDatasetCreateControls}
+                    </div>
+                  ) : (
+                    <p className={hint}>
+                      Test period, purging and the resulting image counts: Advanced training › Validation and purging.
+                    </p>
+                  )}
+                </>
+              )}
             </div>
 
 
@@ -1571,7 +1756,7 @@ export default function Trainer() {
       </div>
 
       <div className="space-y-4 border-t border-white/[0.07] pt-5">
-        <StepHeading step={4} title="Review and train" description="Check the plan, then start. Training continues on the server if you leave this page." className="mb-0" />
+        <StepHeading step={5} title="Review and train" description="Check the plan, then start. Training continues on the server if you leave this page." className="mb-0" />
       {error && (
         <div className="rounded-xl border border-red-400/25 bg-red-400/[0.06] px-4 py-3 text-[13.5px] text-red-100/90" role="alert">
           {error}
@@ -1669,8 +1854,14 @@ export default function Trainer() {
         <PanelTitle>When you start</PanelTitle>
         <ol className="mt-3 space-y-2 text-[13px] leading-relaxed text-white/60">
           {[
-            `${opts.validation_method === "chronological" ? "The most recent charts are held out for validation, with overlapping windows purged" : "A random share of charts is held out for validation"}${
-              opts.test_fraction > 0 ? `; the latest ${Math.round(opts.test_fraction * 100)}% form a test period` : ""
+            `${
+              opts.validation_source === "external_dataset"
+                ? "A separate chronological validation dataset is used for validation and checkpoint selection (not an independent test set)"
+                : opts.validation_method === "chronological"
+                  ? "The most recent charts are held out for validation, with overlapping windows purged"
+                  : "A random share of charts is held out for validation"
+            }${
+              opts.test_fraction > 0 ? `; the latest ${Math.round(opts.test_fraction * 100)}% of the training dataset form a test period` : ""
             }.`,
             opts.early_stopping.enabled
               ? `Training runs epoch by epoch and stops after ${opts.early_stopping.patience} epochs without a better ${SELECTION_LABEL[opts.selection_metric].replace(/ \(.*\)$/, "").toLowerCase()}; the best epoch is kept.`
@@ -1720,6 +1911,16 @@ export default function Trainer() {
         integratedOutputWide
         inputPanel={InputPanel}
         outputPanel={OutputPanel}
+      />
+      <TestDataGeneratorModal
+        isOpen={validationGenOpen}
+        onClose={() => setValidationGenOpen(false)}
+        purpose="validation"
+        defaultSourceKey={validationFittingSourceKey}
+        onGenerationStarted={(runId) => {
+          setValidationGenRunId(runId);
+          setValidationGenMessage("Generating validation dataset…");
+        }}
       />
     </div>
   );

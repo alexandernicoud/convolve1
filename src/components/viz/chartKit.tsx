@@ -3,6 +3,7 @@ import { Download } from "lucide-react";
 import { VIZ } from "@/lib/viz/tokens";
 import { downloadText, isFiniteNum, MISSING, toCsv } from "@/lib/viz/format";
 import { Bone, LoadingRegion } from "@/components/skeleton/Skeleton";
+import { ChartInfo } from "@/components/viz/ChartInfo";
 
 /** Recharts axis props: quiet axis line, readable ticks, no tick marks. */
 export const axisProps = {
@@ -84,16 +85,18 @@ export function SeriesLegend({ items, className }: { items: LegendItem[]; classN
 }
 
 /**
- * Chart block: title, one-line reading note, legend, optional CSV export, then the plot.
+ * Chart block: title + optional info popover, legend, CSV export, then the plot.
  * The plot area has an explicit height so ResponsiveContainer never collapses.
  */
 export function ChartFrame({
   title,
   note,
   legend,
-  height = 240,
+  height = 280,
   csv,
   aside,
+  header,
+  fill = false,
   children,
   className,
   ariaLabel,
@@ -104,36 +107,54 @@ export function ChartFrame({
   height?: number | string;
   csv?: { filename: string; rows: Record<string, unknown>[]; columns: { key: string; label?: string }[] };
   aside?: ReactNode;
+  /** Controls that share the legend row. Used by the Trainer results overview. */
+  header?: ReactNode;
+  /** The plot grows to the figure's remaining height instead of a fixed pixel box. */
+  fill?: boolean;
   children: ReactNode;
   className?: string;
   ariaLabel?: string;
 }) {
+  const csvButton = csv ? (
+    <button
+      type="button"
+      onClick={() => downloadText(csv.filename, toCsv(csv.rows, csv.columns))}
+      className="inline-flex h-7 items-center gap-1.5 rounded-md border border-white/[0.12] px-2 text-[12px] text-white/60 transition hover:border-white/30 hover:text-white"
+      title="Download the plotted values as CSV"
+    >
+      <Download className="h-3.5 w-3.5" />
+      CSV
+    </button>
+  ) : null;
   return (
-    <figure className={`min-w-0 ${className ?? ""}`} aria-label={ariaLabel ?? (typeof title === "string" ? title : undefined)}>
-      {title || legend || csv || aside ? (
-        <figcaption className="mb-3 flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
-          <div className="min-w-0">
-            {title ? <p className="text-[14px] font-medium text-[#F5F5F5]">{title}</p> : null}
-            {note ? <p className="mt-0.5 text-[12.5px] leading-relaxed text-white/45">{note}</p> : null}
-          </div>
-          <div className="flex items-center gap-3">
-            {legend ? <SeriesLegend items={legend} /> : null}
-            {aside}
-            {csv ? (
-              <button
-                type="button"
-                onClick={() => downloadText(csv.filename, toCsv(csv.rows, csv.columns))}
-                className="inline-flex h-7 items-center gap-1.5 rounded-md border border-white/[0.12] px-2 text-[12px] text-white/60 transition hover:border-white/30 hover:text-white"
-                title="Download the plotted values as CSV"
-              >
-                <Download className="h-3.5 w-3.5" />
-                CSV
-              </button>
-            ) : null}
-          </div>
+    <figure className={`${fill ? "flex h-full min-h-0 flex-col " : ""}min-w-0 ${className ?? ""}`} aria-label={ariaLabel ?? (typeof title === "string" ? title : undefined)}>
+      {title || legend || csv || aside || note || header ? (
+        <figcaption className={fill ? "mb-1 flex flex-wrap items-center gap-x-3 gap-y-1" : "mb-2 flex flex-wrap items-center justify-between gap-x-4 gap-y-2"}>
+          {fill ? (
+            <>
+              {header}
+              <div className="ml-auto flex flex-wrap items-center gap-x-3 gap-y-1">
+                {legend ? <SeriesLegend items={legend} /> : null}
+                {aside}
+                {csvButton}
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="flex min-w-0 items-center gap-1.5">
+                {title ? <p className="text-[14px] font-medium text-[#F5F5F5]">{title}</p> : null}
+                {note ? <ChartInfo>{note}</ChartInfo> : null}
+              </div>
+              <div className="flex items-center gap-3">
+                {legend ? <SeriesLegend items={legend} /> : null}
+                {aside}
+                {csvButton}
+              </div>
+            </>
+          )}
         </figcaption>
       ) : null}
-      <div style={{ height }} className="min-w-0">
+      <div style={fill ? undefined : { height }} className={fill ? "min-h-0 min-w-0 flex-1" : "min-w-0"} data-chart-plot={fill ? "" : undefined}>
         {children}
       </div>
     </figure>

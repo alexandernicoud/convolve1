@@ -1,11 +1,14 @@
 import { useState, type CSSProperties } from "react";
 import { Link } from "react-router-dom";
-import { Plus, FlaskConical, Gift, User } from "lucide-react";
+import { Plus, FlaskConical, Gift, Menu, User } from "lucide-react";
+import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { ExplainToggle } from "@/features/help/ExplainMode";
+import { useAssistance } from "@/features/assistance/store";
 import { EARN_HREF } from "@/features/beta/model";
 import { ConvolveMark } from "@/components/brand/ConvolveMark";
 import { ResizeHandle } from "@/components/layout/ResizeHandle";
 import { HEADER_HEIGHT, headerMetrics, setHeaderHeight, useWorkspaceSize } from "@/components/layout/workspaceSize";
+import { useWideLayout } from "@/features/workspace/responsive";
 import { cn } from "@/lib/utils";
 
 type Props = {
@@ -13,12 +16,18 @@ type Props = {
   title?: string;
   /** Extra class on the outer shell (e.g. dashboard spacing) */
   className?: string;
+  /** Canonical workspaces put Assistance beside Explain. Archive keeps the previous bar. */
+  assistance?: boolean;
 };
 
-export function DashboardTopBar({ title = "Overview", className }: Props) {
-  const { headerHeight, desktop } = useWorkspaceSize();
+export function DashboardTopBar({ title = "Overview", className, assistance = false }: Props) {
+  const { headerHeight } = useWorkspaceSize();
+  const wide = useWideLayout();
+  const open = useAssistance((s) => s.open);
+  const toggle = useAssistance((s) => s.toggle);
   const m = headerMetrics(headerHeight);
   const [resizing, setResizing] = useState(false);
+  const [menu, setMenu] = useState(false);
   const btn: CSSProperties = { height: m.button, fontSize: m.buttonFont };
   const icon: CSSProperties = { width: m.icon, height: m.icon };
 
@@ -51,7 +60,20 @@ export function DashboardTopBar({ title = "Overview", className }: Props) {
           {title}
         </h1>
       </div>
-      <div className="flex shrink-0 items-center" style={{ gap: m.gap }}>
+      <div className="hidden shrink-0 items-center xl:flex" style={{ gap: m.gap }}>
+        {assistance ? (
+          <button
+            type="button"
+            data-explain-ui
+            data-assistance-trigger
+            aria-expanded={open}
+            onClick={toggle}
+            style={btn}
+            className="convolve-btn-glow inline-flex items-center rounded-lg border border-white/25 bg-white/[0.04] px-3 font-sans font-semibold text-white transition hover:border-white/40 hover:bg-white/[0.08]"
+          >
+            {open ? "Close" : "Assistance"}
+          </button>
+        ) : null}
         <ExplainToggle style={{ height: m.button, fontSize: Math.max(11, m.buttonFont - 2) }} iconSize={m.icon - 2} />
         <Link
           to="/account"
@@ -92,7 +114,54 @@ export function DashboardTopBar({ title = "Overview", className }: Props) {
           <span className="hidden sm:inline">Start Research</span>
         </Link>
       </div>
-      {desktop ? (
+      <div className="xl:hidden">
+        <button
+          type="button"
+          aria-label="Header actions"
+          aria-expanded={menu}
+          onClick={() => setMenu(true)}
+          className="inline-flex h-11 w-11 items-center justify-center rounded-lg border border-white/25 text-white"
+        >
+          <Menu className="h-5 w-5" aria-hidden />
+        </button>
+        <Sheet open={menu} onOpenChange={setMenu}>
+          <SheetContent side="bottom" className="max-h-[85dvh] overflow-y-auto rounded-t-2xl border-white/15 bg-[#0a0a0a] px-3 pb-[calc(1rem+env(safe-area-inset-bottom))] pt-14 text-white">
+            <SheetTitle className="px-3 pb-2 text-[14px] font-semibold text-white">Actions</SheetTitle>
+            <div className="flex flex-col gap-1">
+              {assistance ? (
+                <button
+                  type="button"
+                  data-explain-ui
+                  data-assistance-trigger
+                  className="flex min-h-11 items-center rounded-xl px-3 text-left text-[15px] text-white"
+                  onClick={() => {
+                    setMenu(false);
+                    toggle();
+                  }}
+                >
+                  {open ? "Close assistance" : "Assistance"}
+                </button>
+              ) : null}
+              <div className="px-1" data-explain-ui>
+                <ExplainToggle className="min-h-11 w-full justify-start px-2 text-[15px]" iconSize={18} />
+              </div>
+              <Link to="/account" className="flex min-h-11 items-center rounded-xl px-3 text-[15px]" onClick={() => setMenu(false)}>
+                Account
+              </Link>
+              <Link to={EARN_HREF} className="flex min-h-11 items-center rounded-xl px-3 text-[15px]" onClick={() => setMenu(false)}>
+                Earn
+              </Link>
+              <Link to="/tools/deploy" className="flex min-h-11 items-center rounded-xl px-3 text-[15px]" onClick={() => setMenu(false)}>
+                Launch Bot
+              </Link>
+              <Link to="/tools/generator" className="flex min-h-11 items-center rounded-xl px-3 text-[15px]" onClick={() => setMenu(false)}>
+                Start Research
+              </Link>
+            </div>
+          </SheetContent>
+        </Sheet>
+      </div>
+      {wide ? (
         <ResizeHandle
           axis="y"
           label="Resize header"

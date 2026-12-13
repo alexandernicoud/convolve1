@@ -6,6 +6,7 @@ import {
   classifyRegion,
   fmtFrac,
   fmtPct,
+  formatScore,
   fmtSlRange,
   horizonEnvelope,
   nearestIndex,
@@ -15,7 +16,7 @@ import {
   type AuditCandidate,
   type Neighbourhood,
 } from "../lib";
-import { axis, baseLayout, Card, horizonAxis, Legend, MethodTag, PLOT_CONFIG, Segmented, T, Unavailable } from "../ui";
+import { axis, baseLayout, Card, horizonAxis, Legend, MethodTag, palette, PLOT_CONFIG, Segmented, Unavailable } from "../ui";
 import { useArtifact, useResults } from "../state";
 
 export default function RobustnessTab() {
@@ -80,13 +81,15 @@ function Neighbourhoods() {
     return g ? neighbourhood2D(g, bestIdx.si, bestIdx.ti) : null;
   }, [surface, bestIdx]);
   const r = audit?.robustness;
+  const regionDetail = REGION_COPY[r ? r.region : classifyRegion(local)].detail;
   return (
     <Card
       title="Stability around the top cell"
       note={
-        r
+        (r
           ? `Scores of the cells adjacent to the top cell in TP, SL and horizon. A plateau suggests the result is not a single lucky cell; ${r.cells_within_10pct_of_best ?? "—"} of ${r.grid_cells.toLocaleString("en-US")} cells score within 10% of the peak.`
-          : "Scores of the eight TP/SL cells adjacent to the top cell, at its horizon."
+          : "Scores of the eight TP/SL cells adjacent to the top cell, at its horizon.") +
+        ` ${regionDetail} Stability is measured on the same data used for selection, so it is necessary but not sufficient evidence.`
       }
     >
       <div className="grid gap-3 sm:grid-cols-2">
@@ -99,10 +102,6 @@ function Neighbourhoods() {
           <NbBlock title="Label payoff (TP × SL neighbours)" nb={local} tag="in-sample" />
         )}
       </div>
-      <p className="mt-3 text-[12.5px] leading-relaxed text-white/45">
-        {REGION_COPY[r ? r.region : classifyRegion(local)].detail} Stability is measured on the same data used for selection, so it is necessary but not sufficient
-        evidence.
-      </p>
     </Card>
   );
 }
@@ -112,7 +111,7 @@ function Neighbourhoods() {
 // ------------------------------------------------------------------
 
 function Holdout() {
-  const { audit } = useResults();
+  const { audit, pilot } = useResults();
   const wf = audit?.walk_forward;
   if (!audit) return <Unavailable>This run predates the methodology audit; no chronological holdout was computed.</Unavailable>;
   if (!wf) return <Unavailable>Chronological holdout not computed for this run.</Unavailable>;
@@ -123,16 +122,21 @@ function Holdout() {
     { name: "Test · market-valued", v: wf.test.mark_to_market_return_pct, kind: "test" },
     { name: "Test · buy & hold", v: wf.test.buy_and_hold_return_pct, kind: "ref" },
   ];
-  const colour = (b: (typeof bars)[number]) =>
-    b.v != null && b.v < 0 ? "rgba(252,165,165,0.75)" : b.kind === "train" ? "rgba(255,255,255,0.28)" : b.kind === "ref" ? "rgba(190,190,190,0.45)" : "rgba(255,255,255,0.88)";
+  const theme = palette(pilot).theme;
+  const colour = (b: (typeof bars)[number]) => {
+    if (b.v != null && b.v < 0) return "rgba(252,165,165,0.75)";
+    if (!pilot) return b.kind === "train" ? "rgba(255,255,255,0.28)" : b.kind === "ref" ? "rgba(190,190,190,0.45)" : "rgba(255,255,255,0.88)";
+    if (b.kind === "train" || b.kind === "ref") return theme.asset;
+    return b.name.includes("market-valued") ? theme.mtm : theme.label;
+  };
   const s = wf.train.selected;
   return (
     <Card
       title="Chronological holdout"
-      note={`Parameters re-selected on the first ${Math.round(wf.train_fraction * 100)}% (${wf.train.start} → ${wf.train.end}, ${wf.train.bars} bars), then applied unchanged to ${wf.test.start} → ${wf.test.end} (${wf.test.bars} bars). Total returns over each window, not annualised.`}
+      note={`The same objective and eligibility rule re-select a cell on the first ${Math.round(wf.train_fraction * 100)}% (${wf.train.start} → ${wf.train.end}, ${wf.train.bars} bars), then that cell is applied unchanged to ${wf.test.start} → ${wf.test.end} (${wf.test.bars} bars). The bars below are total label-payoff returns over each window, not the ranking objective when that objective is not CAGR. Selected on the training window: TP ${fmtFrac(s.tp)} · SL ${fmtFrac(s.sl)} · ${s.h} bars. Test exits: ${wf.test.tp_hits} TP, ${wf.test.sl_hits} SL, ${wf.test.expiries} expired.${wf.test_percentile_label_model != null ? ` Its test-window label-payoff return beats ${fmtPct(wf.test_percentile_label_model, 1)} of all cells over the same window.` : ""}`}
       aside={<MethodTag>out-of-sample</MethodTag>}
     >
-      <div className="h-[220px]">
+      <div className="h-[260px]">
         <Plot
           data={[
             {
@@ -154,10 +158,6 @@ function Holdout() {
           useResizeHandler
         />
       </div>
-      <p className="mt-2 text-[12.5px] leading-relaxed text-white/45">
-        Selected on the training window: TP {fmtFrac(s.tp)} · SL {fmtFrac(s.sl)} · {s.h} d. Test exits: {wf.test.tp_hits} TP, {wf.test.sl_hits} SL, {wf.test.expiries} expired.
-        {wf.test_percentile_label_model != null ? ` Its test-window label-payoff return beats ${fmtPct(wf.test_percentile_label_model, 1)} of all cells over the same window.` : ""}
-      </p>
     </Card>
   );
 }
@@ -169,7 +169,7 @@ function Holdout() {
 type SpreadGroup = { label: string; spread_pct_label?: string; spread_min?: number; spread_max?: number; horizons: number[]; cagr_values: (number | null)[] };
 
 function SpreadCurves() {
-  const { runId, artifacts } = useResults();
+  const { runId, artifacts, pilot } = useResults();
   const art = useArtifact<{ spread_groups?: SpreadGroup[] }>(runId, artifacts, ["cagr_vs_horizon_spread"]);
   const groups = art.data?.spread_groups?.filter((g) => Array.isArray(g.horizons) && g.horizons.length) ?? [];
   const [logX, setLogX] = useState(true);
@@ -185,11 +185,9 @@ function SpreadCurves() {
       else next.add(i);
       return next;
     });
-  const colourOf = (i: number) => {
-    if (focus.size && !focus.has(i)) return "rgba(255,255,255,0.1)";
-    const a = 0.3 + (0.66 * i) / Math.max(1, n - 1);
-    return `rgba(255,255,255,${a.toFixed(2)})`;
-  };
+  const rgb = pilot ? "166,236,200" : "255,255,255";
+  const bandStroke = (i: number) => `rgba(${rgb},${(0.3 + (0.66 * i) / Math.max(1, n - 1)).toFixed(2)})`;
+  const colourOf = (i: number) => (focus.size && !focus.has(i) ? `rgba(${rgb},0.1)` : bandStroke(i));
   const nameOf = (g: SpreadGroup) => `TP − SL ${g.spread_pct_label ?? g.label}`;
   const traces: Data[] = groups.map(
     (g, i) =>
@@ -234,7 +232,7 @@ function SpreadCurves() {
             )}
           >
             <svg width="16" height="6" aria-hidden>
-              <line x1="0" y1="3" x2="16" y2="3" stroke={`rgba(255,255,255,${(0.3 + (0.66 * i) / Math.max(1, n - 1)).toFixed(2)})`} strokeWidth="2" strokeDasharray={i % 2 ? "4 3" : undefined} />
+              <line x1="0" y1="3" x2="16" y2="3" stroke={bandStroke(i)} strokeWidth="2" strokeDasharray={i % 2 ? "4 3" : undefined} />
             </svg>
             {g.spread_pct_label ?? g.label}
           </button>
@@ -251,7 +249,7 @@ function SpreadCurves() {
           layout={baseLayout({
             margin: { l: 64, r: 12, t: 8, b: 48 },
             hovermode: "closest",
-            xaxis: axis("Horizon (days)", logX ? { type: "log", tickvals: [1, 2, 5, 10, 20, 50, 100, 200, 500].filter((t) => t <= maxH) } : {}),
+            xaxis: axis("Horizon (bars)", logX ? { type: "log", tickvals: [1, 2, 5, 10, 20, 50, 100, 200, 500].filter((t) => t <= maxH) } : {}),
             yaxis: axis("Mean label-payoff CAGR in band (%)", { ticksuffix: "%" }),
             shapes: [{ type: "line", xref: "paper", x0: 0, x1: 1, y0: 0, y1: 0, line: { color: "rgba(255,255,255,0.2)", width: 1 } }],
           })}
@@ -269,20 +267,23 @@ function SpreadCurves() {
 // ------------------------------------------------------------------
 
 function Envelope() {
-  const { surface, hIndex, setHIndex } = useResults();
+  const { surface, hIndex, setHIndex, pilot } = useResults();
   if (!surface || surface.horizons.length < 2) return null;
-  const lab = horizonEnvelope(surface, "label");
+  const theme = palette(pilot).theme;
+  const cagrSurface = surface.cagr ? { ...surface, label: surface.cagr } : surface.score?.kind === "cagr" || !surface.score ? surface : null;
+  const lab = cagrSurface ? horizonEnvelope(cagrSurface, "label") : [];
   const mtm = surface.mtm ? horizonEnvelope(surface, "mtm") : null;
+  const labelColor = pilot && !mtm ? theme.mtm : theme.label;
   const traces: Data[] = [
-    { type: "scatter", mode: "lines", x: surface.horizons, y: lab, name: "Label payoff", line: { color: T.label, width: 1.6, dash: "5px,4px" }, hovertemplate: "%{x} d · %{y:,.1f}%<extra>Label payoff</extra>" } as Data,
+    { type: "scatter", mode: "lines", x: surface.horizons, y: lab, name: "Label-payoff CAGR", line: { color: labelColor, width: 1.6, dash: "5px,4px" }, hovertemplate: "%{x} bars · %{y:,.1f}%<extra>Label-payoff CAGR</extra>" } as Data,
   ];
-  if (mtm) traces.push({ type: "scatter", mode: "lines", x: surface.horizons, y: mtm, name: "Market-valued", line: { color: T.mtm, width: 2 }, hovertemplate: "%{x} d · %{y:,.1f}%<extra>Market-valued</extra>" } as Data);
+  if (mtm) traces.push({ type: "scatter", mode: "lines", x: surface.horizons, y: mtm, name: "Market-valued CAGR", line: { color: theme.mtm, width: 2 }, hovertemplate: "%{x} bars · %{y:,.1f}%<extra>Market-valued CAGR</extra>" } as Data);
   const h = surface.horizons[hIndex]!;
   return (
     <Card
-      title="Best score at each horizon"
-      note={`Highest CAGR in each horizon's TP × SL slice. Different horizons may peak at different TP/SL cells. Click to open that horizon in the heatmap (currently ${h} d).`}
-      aside={<Legend items={[{ label: "Label payoff", color: T.label, dash: "dash" }, ...(mtm ? [{ label: "Market-valued", color: T.mtm }] : [])]} />}
+      title="Highest label-payoff CAGR at each horizon"
+      note={`Highest label-payoff CAGR in each horizon's take-profit × stop-loss slice. This diagnostic stays a CAGR even when another objective selected the cell. Click to open that horizon in the heatmap (currently ${h} bars).`}
+      aside={<Legend items={[{ label: "Label-payoff CAGR", color: labelColor, dash: "dash" }, ...(mtm ? [{ label: "Market-valued CAGR", color: theme.mtm }] : [])]} />}
     >
       <div className="h-[260px]">
         <Plot
@@ -290,11 +291,11 @@ function Envelope() {
           layout={baseLayout({
             margin: { l: 64, r: 12, t: 8, b: 48 },
             hovermode: "x unified",
-            xaxis: axis("Horizon (days)", horizonAxis(surface.horizons)),
+            xaxis: axis("Horizon (bars)", horizonAxis(surface.horizons)),
             yaxis: axis("Best CAGR in slice (%)", { ticksuffix: "%" }),
             shapes: [
               { type: "line", xref: "paper", x0: 0, x1: 1, y0: 0, y1: 0, line: { color: "rgba(255,255,255,0.2)", width: 1 } },
-              { type: "line", yref: "paper", x0: h, x1: h, y0: 0, y1: 1, line: { color: T.select, width: 1, dash: "dot" } },
+              { type: "line", yref: "paper", x0: h, x1: h, y0: 0, y1: 1, line: { color: theme.select, width: 1, dash: "dot" } },
             ],
           })}
           config={PLOT_CONFIG}
@@ -315,7 +316,7 @@ function Envelope() {
 // ------------------------------------------------------------------
 
 function Candidates() {
-  const { audit, surface, select } = useResults();
+  const { audit, surface, select, pilot } = useResults();
   if (!audit?.candidates?.length) return null;
   const open = (c: AuditCandidate) => {
     if (!surface) return;
@@ -324,17 +325,22 @@ function Candidates() {
     const ti = nearestIndex(surface.tp, c.tp);
     if (hi >= 0) select({ hi, si, ti }, true);
   };
+  const kind = audit.objective.kind;
+  const rankingScore = audit.engine_version && kind && kind !== "cagr"
+    ? { label: audit.objective.label, unit: kind === "sharpe" ? "ratio" as const : "fraction" as const, kind, lower_is_better: kind === "drawdown", definition: audit.objective.definition }
+    : null;
+  const heads = ["#", "TP", "SL", "Horizon", ...(rankingScore ? [rankingScore.label] : []), "Label CAGR", "Market-valued CAGR", "Trades", "TP-hit share", "Realised max DD", "Neighbours", "Region"];
   return (
     <Card
       title="Ranked candidates"
-      note="Top distinct cells by the optimizer's label-payoff score. Cells with tied scores across stop-loss values are collapsed into one row with their SL range. Click a row to open it in the heatmap."
+      note="Top distinct eligible cells by the run's ranking objective. Label CAGR remains the label-payoff CAGR of that cell. Cells with tied scores at the same take-profit and horizon are collapsed. Click a row to open it in the heatmap. Realised drawdown counts closed trades only."
     >
       <div className="-mx-4 overflow-x-auto sm:-mx-5">
         <table className="w-full min-w-[820px] text-[12.5px]">
           <thead>
             <tr className="border-b border-white/[0.08] text-left text-white/45">
-              {["#", "TP", "SL", "Horizon", "Label CAGR", "Market-valued CAGR", "Trades", "TP-hit share", "Realised max DD", "Neighbours", "Region"].map((h, i) => (
-                <th key={h} className={cx("whitespace-nowrap py-2 font-normal", i === 0 ? "pl-4 sm:pl-5" : "pl-3", i >= 4 && i <= 9 ? "text-right" : "", i === 10 ? "pr-4 sm:pr-5" : "")}>
+              {heads.map((h, i) => (
+                <th key={h} className={cx("whitespace-nowrap py-2 font-normal", i === 0 ? "pl-4 sm:pl-5" : "pl-3", i >= 4 && i < heads.length - 1 ? "text-right" : "", i === heads.length - 1 ? "pr-4 sm:pr-5" : "")}>
                   {h}
                 </th>
               ))}
@@ -346,9 +352,10 @@ function Candidates() {
                 <td className="py-2 pl-4 text-white/45 sm:pl-5">{c.rank}</td>
                 <td className="py-2 pl-3 text-white/85">{fmtFrac(c.tp)}</td>
                 <td className="py-2 pl-3 text-white/85">{fmtSlRange(c)}</td>
-                <td className="py-2 pl-3 text-white/85">{c.h} d</td>
+                <td className="py-2 pl-3 text-white/85">{c.h} bars</td>
+                {rankingScore ? <td className="py-2 pl-3 text-right text-white/85">{formatScore(rankingScore, c.objective_value)}</td> : null}
                 <td className="py-2 pl-3 text-right text-white/70">{fmtPct(c.cagr_pct, 1)}</td>
-                <td className={cx("py-2 pl-3 text-right", c.mtm_cagr_pct == null ? "text-white/30" : c.mtm_cagr_pct < 0 ? "text-red-300/90" : "text-emerald-300/90")}>{fmtPct(c.mtm_cagr_pct, 1, true)}</td>
+                <td className={cx("py-2 pl-3 text-right", c.mtm_cagr_pct == null ? "text-white/30" : c.mtm_cagr_pct < 0 ? "text-[#FCA5A5]" : "text-[#6EE7B7]")}>{fmtPct(c.mtm_cagr_pct, 1, true)}</td>
                 <td className="py-2 pl-3 text-right text-white/70">{c.trades}</td>
                 <td className="py-2 pl-3 text-right text-white/70">{c.tp_share == null ? "—" : `${(c.tp_share * 100).toFixed(0)}%`}</td>
                 <td className="py-2 pl-3 text-right text-white/70">{fmtPct(c.max_dd_pct, 1)}</td>
@@ -359,7 +366,6 @@ function Candidates() {
           </tbody>
         </table>
       </div>
-      <p className="mt-3 text-[12.5px] text-white/45">“Neighbours” is the median neighbouring label score as a share of the cell's own score. Realised drawdown counts closed trades only.</p>
     </Card>
   );
 }

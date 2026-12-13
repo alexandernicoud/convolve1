@@ -58,13 +58,13 @@ test("the cookie notice lists every key the app writes to browser storage", () =
   const notice = readFileSync(join(process.cwd(), "src/features/legal/CookiesPage.tsx"), "utf8");
   for (const key of [
     "convolve-auth",
-    "convolve_runs",
-    "convolve_paper_wallet_usd",
-    "convolve_profile_name",
-    "convolve_profile_email",
-    "convolve-pending-terms",
-    "convolve_dismissed_runs",
-    "convolve:tour-spot",
+    "convolve.account.",
+    "paper-wallet",
+    "profile-name",
+    "profile-email",
+    "convolve.handoff.terms",
+    "dismissed-runs",
+    "tour-spot",
   ]) {
     assert.ok(notice.includes(key), `${key} is missing from the cookie notice`);
   }

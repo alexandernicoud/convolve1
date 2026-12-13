@@ -99,6 +99,7 @@ export const NOINDEX_PREFIXES = [
   "/vision",
   "/home3",
   "/homepage-v2",
+  "/archive",
   "/docs",
 ];
 

@@ -93,7 +93,7 @@ export function CellDiagnostics({ at }: { at: CellIdx }) {
 
 /** Opens the Generator prefilled with this cell; it never starts a generation. */
 export function GenerateDatasetLink({ at, className }: { at: CellIdx; className?: string }) {
-  const { surface, runId, symbol, rankMode, candidates, audit, metrics } = useResults();
+  const { surface, runId, symbol, rankMode, candidates, audit, metrics, pilot } = useResults();
   if (!surface || !symbol) return null;
   const research = candidates?.periods.research;
   const href = generatorTransferHref({
@@ -107,7 +107,7 @@ export function GenerateDatasetLink({ at, className }: { at: CellIdx; className?
     researchStart: research?.start ?? audit?.start ?? metrics?.start,
     researchEnd: research?.end ?? audit?.end ?? metrics?.end,
     methodologyVersion: candidates?.version,
-  });
+  }, pilot ? "pilot" : "classic");
   return (
     <Link to={href} className={cx(btnSm, className)} title="Opens the Generator with these values filled in. Nothing is generated until you start it.">
       <Database className="h-3.5 w-3.5" /> Generate dataset with these settings
@@ -132,7 +132,7 @@ const COLUMNS: { key: SortKey; label: string; title: string; render: (c: Candida
 ];
 
 export function CandidateTable() {
-  const { candidates, rankMode, surface, select, cell, hIndex } = useResults();
+  const { candidates, rankMode, surface, select, cell, hIndex, pilot } = useResults();
   const [sort, setSort] = useState<{ key: SortKey; desc: boolean }>({ key: "rank", desc: true });
   const hasEval = Boolean(candidates?.periods.evaluation);
   const rows = useMemo(() => {

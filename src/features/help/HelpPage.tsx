@@ -222,7 +222,7 @@ export default function HelpPage() {
           </nav>
           {session ? (
             <Link to="/dashboard" className="mt-8 hidden text-[13px] text-white/50 hover:text-white lg:block">
-              ← Back to workspace
+              ← Back to Overview
             </Link>
           ) : null}
         </aside>

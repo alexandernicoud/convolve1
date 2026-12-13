@@ -3,14 +3,15 @@ import Plot from "react-plotly.js";
 import type { Data } from "plotly.js";
 import { cx } from "@/features/review/components/primitives";
 import { fmtFrac, fmtPct, yearlyReturns, type Cell } from "../lib";
-import { axis, baseLayout, Card, Legend, PLOT_CONFIG, Segmented, T, Unavailable } from "../ui";
+import { axis, baseLayout, Card, Legend, palette, PLOT_CONFIG, Segmented, Unavailable } from "../ui";
 import { useArtifact, useResults } from "../state";
 
 type Line = { key: "label" | "mtm" | "asset"; name: string; values: Cell[]; color: string; dash?: "dash" | "dashdot"; width: number };
 
 /** Prefer the audit's three aligned series; older runs only have the optimizer's label-payoff curve and the asset. */
 function useSeries(): { dates: string[]; lines: Line[]; audited: boolean } | null {
-  const { audit, timeseries } = useResults();
+  const { audit, timeseries, pilot } = useResults();
+  const theme = palette(pilot).theme;
   return useMemo(() => {
     if (audit?.series?.dates?.length) {
       const s = audit.series;
@@ -18,9 +19,9 @@ function useSeries(): { dates: string[]; lines: Line[]; audited: boolean } | nul
         dates: s.dates,
         audited: true,
         lines: [
-          { key: "mtm", name: "Market-valued", values: s.mark_to_market_pct, color: T.mtm, width: 2 },
-          { key: "label", name: "Label payoff (optimizer)", values: s.label_model_pct, color: T.label, dash: "dash", width: 1.6 },
-          { key: "asset", name: "Buy & hold", values: s.asset_pct, color: T.asset, dash: "dashdot", width: 1.4 },
+          { key: "mtm", name: "Market-valued", values: s.mark_to_market_pct, color: theme.mtm, width: 2 },
+          { key: "label", name: "Selected cell, label payoff", values: s.label_model_pct, color: theme.label, dash: "dash", width: 1.6 },
+          { key: "asset", name: "Buy & hold", values: s.asset_pct, color: theme.asset, dash: "dashdot", width: 1.4 },
         ],
       };
     }
@@ -29,13 +30,13 @@ function useSeries(): { dates: string[]; lines: Line[]; audited: boolean } | nul
         dates: timeseries.dates,
         audited: false,
         lines: [
-          { key: "label", name: "Label payoff (optimizer)", values: timeseries.strategy_compounded_pct, color: T.mtm, width: 2 },
-          ...(timeseries.asset_normalized_pct ? [{ key: "asset" as const, name: "Buy & hold", values: timeseries.asset_normalized_pct, color: T.asset, dash: "dashdot" as const, width: 1.4 }] : []),
+          { key: "label", name: "Selected cell, label payoff", values: timeseries.strategy_compounded_pct, color: theme.mtm, width: 2 },
+          ...(timeseries.asset_normalized_pct ? [{ key: "asset" as const, name: "Buy & hold", values: timeseries.asset_normalized_pct, color: theme.asset, dash: "dashdot" as const, width: 1.4 }] : []),
         ],
       };
     }
     return null;
-  }, [audit, timeseries]);
+  }, [audit, timeseries, theme]);
 }
 
 const toGrowth = (v: Cell) => (v == null || !Number.isFinite(v) ? null : 100 * (1 + v / 100));
@@ -99,10 +100,10 @@ function Equity({ dates, lines, audited }: { dates: string[]; lines: Line[]; aud
       title="Equity of the selected labels"
       note={
         <>
-          Daily compounded equity of the highest-scoring cell{p ? ` (TP ${fmtFrac(p.tp)} · SL ${fmtFrac(p.sl)} · ${p.h} d)` : ""}, in-sample.{" "}
+          Daily compounded label-payoff equity of the selected cell{p ? ` (TP ${fmtFrac(p.tp)} · SL ${fmtFrac(p.sl)} · ${p.h} bars)` : ""}, in-sample.{" "}
           {audited
-            ? "Label payoff books every expired trade at 0% (cost only); market-valued books it at the actual close-to-entry move."
-            : "This run predates the market-valued audit, so only the optimizer's label payoff is shown."}
+            ? "Expiries are booked at a barrier return of 0 before costs. Market-valued CAGR books those expiries at the close. This chart is that equity, not the ranking objective, unless the run selected compounded CAGR."
+            : "This run predates the market-valued audit, so only the label-payoff equity is shown."}
         </>
       }
       aside={
@@ -133,10 +134,8 @@ function Equity({ dates, lines, audited }: { dates: string[]; lines: Line[]; aud
           useResizeHandler
         />
       </div>
-      <p className="mt-3 text-[12.5px] text-white/45">
-        Drawdown from the running peak of each curve above.
-      </p>
-      <div className="h-[150px]">
+      <p className="mt-3 text-[12.5px] font-medium text-white/70">Drawdown from running peak</p>
+      <div className="mt-1 h-[180px]">
         <Plot
           data={dd}
           layout={baseLayout({
@@ -157,7 +156,7 @@ function Equity({ dates, lines, audited }: { dates: string[]; lines: Line[]; aud
 type YearRow = { year: string; first: string; last: string; sessions: number; values: Record<string, number | null> };
 
 function Yearly({ dates, lines }: { dates: string[]; lines: Line[] }) {
-  const { runId, artifacts, symbol } = useResults();
+  const { runId, artifacts, symbol, pilot } = useResults();
   const derived = useMemo<YearRow[]>(() => {
     const per = lines.map((l) => ({ key: l.key, rows: yearlyReturns(dates, l.values) }));
     const base = per[0]?.rows ?? [];
@@ -182,7 +181,12 @@ function Yearly({ dates, lines }: { dates: string[]; lines: Line[] }) {
   if (!rows.length) return <Unavailable>No calendar-year breakdown is available for this run.</Unavailable>;
 
   const shown = lines.filter((l) => rows.some((r) => r.values[l.key] != null));
-  const barColour: Record<string, string> = { mtm: "rgba(255,255,255,0.92)", label: "rgba(255,255,255,0.42)", asset: "rgba(190,190,190,0.22)" };
+  const theme = palette(pilot).theme;
+  const labelIsPrimary = !shown.some((l) => l.key === "mtm");
+  const barColour: Record<string, string> = pilot
+    ? { mtm: theme.mtm, label: labelIsPrimary ? theme.mtm : theme.label, asset: theme.asset }
+    : { mtm: "rgba(255,255,255,0.92)", label: "rgba(255,255,255,0.42)", asset: "rgba(190,190,190,0.22)" };
+  const assetEdge = pilot ? "rgba(250,250,250,0.55)" : "rgba(190,190,190,0.7)";
   const traces: Data[] = shown.map(
     (l) =>
       ({
@@ -190,7 +194,7 @@ function Yearly({ dates, lines }: { dates: string[]; lines: Line[] }) {
         name: l.name,
         x: rows.map((r) => r.year),
         y: rows.map((r) => r.values[l.key]),
-        marker: { color: barColour[l.key], line: l.key === "asset" ? { color: "rgba(190,190,190,0.7)", width: 1 } : { width: 0 } },
+        marker: { color: barColour[l.key], line: l.key === "asset" ? { color: assetEdge, width: 1 } : { width: 0 } },
         hovertemplate: `%{x}: %{y:+,.1f}%<extra>${l.name}</extra>`,
       }) as Data,
   );
@@ -229,7 +233,7 @@ function Yearly({ dates, lines }: { dates: string[]; lines: Line[] }) {
                 <th className="py-2 pr-3 font-normal">Year</th>
                 {shown.map((l) => (
                   <th key={l.key} className="py-2 pl-3 text-right font-normal">
-                    {l.name.replace(" (optimizer)", "")}
+                    {l.name.replace("Selected cell, ", "")}
                   </th>
                 ))}
               </tr>
@@ -244,7 +248,7 @@ function Yearly({ dates, lines }: { dates: string[]; lines: Line[] }) {
                   {shown.map((l) => {
                     const v = r.values[l.key];
                     return (
-                      <td key={l.key} className={cx("py-2 pl-3 text-right", v == null ? "text-white/30" : v < 0 ? "text-red-300/90" : "text-emerald-300/90")}>
+                      <td key={l.key} className={cx("py-2 pl-3 text-right", v == null ? "text-white/30" : v < 0 ? "text-[#FCA5A5]" : "text-[#6EE7B7]")}>
                         {fmtPct(v, 1, true)}
                       </td>
                     );

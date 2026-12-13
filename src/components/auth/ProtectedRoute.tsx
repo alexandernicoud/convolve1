@@ -4,6 +4,7 @@ import { parseOAuthCallbackError, urlHasAuthCallbackParams } from "@/lib/authRed
 import { TermsGate } from "./TermsConsent";
 
 export function isProtectedAppPath(pathname: string): boolean {
+  if (pathname.startsWith("/archive")) return true;
   if (pathname.startsWith("/tools/")) return true;
   if (pathname.startsWith("/products/labeling-optimizer/")) return true;
   if (pathname.startsWith("/products/trainer/")) return true;

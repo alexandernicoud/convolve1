@@ -1,7 +1,8 @@
 import { Info } from "lucide-react";
-import type { ReactNode } from "react";
+import { isValidElement, type ReactNode } from "react";
+import { ChartInfo } from "@/components/viz/ChartInfo";
 import { dashboardCard } from "@/components/dashboard/dashboardCard";
-import { MISSING } from "../lib/format";
+import { formatValue, MISSING } from "../lib/format";
 
 export const cx = (...c: (string | false | null | undefined)[]) => c.filter(Boolean).join(" ");
 
@@ -33,6 +34,7 @@ export function Panel({
   help,
 }: {
   title?: ReactNode;
+  /** Supplementary panel explanation — shown via ChartInfo next to the title. */
   description?: ReactNode;
   aside?: ReactNode;
   children: ReactNode;
@@ -43,16 +45,25 @@ export function Panel({
 }) {
   return (
     <section className={cx(surface, "flex min-w-0 flex-col", className)} data-help={help}>
-      {title || aside ? (
-        <header className="flex items-start justify-between gap-4 px-5 pb-3 pt-4">
+      {title || aside || description ? (
+        <header className="flex items-center justify-between gap-4 px-5 pb-2 pt-3.5">
           <div className="min-w-0">
-            {typeof title === "string" ? <PanelTitle>{title}</PanelTitle> : title}
-            {description ? <p className="mt-1 pl-4 text-[13px] leading-relaxed text-white/45">{description}</p> : null}
+            {typeof title === "string" ? (
+              <PanelTitle>
+                {title}
+                {description ? <ChartInfo>{description}</ChartInfo> : null}
+              </PanelTitle>
+            ) : (
+              <div className="flex items-center gap-2">
+                {title}
+                {description ? <ChartInfo>{description}</ChartInfo> : null}
+              </div>
+            )}
           </div>
-          {aside ? <div className="flex shrink-0 items-center gap-2 pt-0.5">{aside}</div> : null}
+          {aside ? <div className="flex shrink-0 items-center gap-2">{aside}</div> : null}
         </header>
       ) : null}
-      <div className={cx("min-w-0 px-5 pb-5", !(title || aside) && "pt-5", bodyClassName)}>{children}</div>
+      <div className={cx("min-w-0 px-5 pb-4", !(title || aside || description) && "pt-5", bodyClassName)}>{children}</div>
     </section>
   );
 }
@@ -110,6 +121,13 @@ export function Stat({
   );
 }
 
+/** A plain object is not a React child. Stringify it instead of unmounting the app. */
+function cellValue(v: ReactNode): ReactNode {
+  if (v == null || v === "" || v === MISSING) return <Missing />;
+  if (typeof v === "object" && !Array.isArray(v) && !isValidElement(v)) return formatValue(v);
+  return v;
+}
+
 /** Two-column key/value grid. Values of null/undefined/"" render as a muted em dash. */
 export function KV({ rows, cols = 2 }: { rows: [ReactNode, ReactNode, string?][]; cols?: 1 | 2 | 3 }) {
   return (
@@ -121,7 +139,7 @@ export function KV({ rows, cols = 2 }: { rows: [ReactNode, ReactNode, string?][]
             {hint ? <Hint text={hint} /> : null}
           </dt>
           <dd className="min-w-0 truncate text-right font-digits text-[13.5px] tabular-nums text-white/90">
-            {v == null || v === "" || v === MISSING ? <Missing /> : v}
+            {cellValue(v)}
           </dd>
         </div>
       ))}

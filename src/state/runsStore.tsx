@@ -9,6 +9,8 @@ import {
   backtesterApi,
   testDataGeneratorApi
 } from '@/lib/api';
+import { adoptOwnedValue, readAccountValue, writeAccountValue } from '@/session/accountStorage';
+import { captureSession, registerSessionActivate, registerSessionReset, sessionOwns } from '@/session/lifecycle';
 
 interface RunsState {
   runsById: Record<string, GlobalRun>;
@@ -39,16 +41,23 @@ function sanitizeRunRoute(run: GlobalRun): GlobalRun {
   if (!route.includes("/labeling-optimizer/runs/")) return run;
   const fixed =
     run.status === "succeeded" || run.status === "failed"
-      ? `/products/labeling-optimizer/results/${run.id}`
-      : `/products/labeling-optimizer/run/${run.id}`;
+      ? `/tools/optimizer/results/${run.id}`
+      : `/tools/optimizer/run/${run.id}`;
   return { ...run, route: fixed };
 }
 
-// Load persisted runs from localStorage
-const loadPersistedRuns = () => {
+const EMPTY_RUNS = { runsById: {} as Record<string, GlobalRun>, activeRunIds: [] as string[] };
+
+/** Unscoped historical key. It has no owner, so it is never loaded into an account. */
+export const LEGACY_RUNS_KEY = "convolve_runs";
+
+const RUNS_NAME = "runs";
+
+function readScopedRuns(userId: string) {
   try {
-    const persisted = localStorage.getItem('convolve_runs');
-    const parsed = persisted ? JSON.parse(persisted) : { runsById: {}, activeRunIds: [] };
+    adoptOwnedValue(userId, RUNS_NAME, `convolve_runs:${userId}`);
+    const persisted = readAccountValue(userId, RUNS_NAME);
+    const parsed = persisted ? JSON.parse(persisted) : EMPTY_RUNS;
     const raw = parsed?.runsById || {};
     const runsById: Record<string, GlobalRun> = {};
     for (const [id, run] of Object.entries(raw)) {
@@ -57,24 +66,37 @@ const loadPersistedRuns = () => {
     const activeRunIds = Array.isArray(parsed?.activeRunIds) ? parsed.activeRunIds : [];
     const cleanedActiveRunIds = activeRunIds.filter((id: string) => {
       const run = runsById[id];
-      return run && (run.status === 'running' || run.status === 'queued');
+      return run && (run.status === "running" || run.status === "queued");
     });
     return { runsById, activeRunIds: cleanedActiveRunIds };
   } catch {
-    return { runsById: {}, activeRunIds: [] };
+    return { ...EMPTY_RUNS };
   }
-};
+}
 
-// Save runs to localStorage
-const savePersistedRuns = (runsById: Record<string, GlobalRun>, activeRunIds: string[]) => {
+function writeScopedRuns(userId: string | null, runsById: Record<string, GlobalRun>, activeRunIds: string[]) {
+  if (!userId) return;
   try {
-    localStorage.setItem('convolve_runs', JSON.stringify({ runsById, activeRunIds }));
+    writeAccountValue(userId, RUNS_NAME, JSON.stringify({ runsById, activeRunIds }));
   } catch (error) {
-    console.warn('Failed to save runs to localStorage:', error);
+    console.warn("Failed to save runs:", error);
   }
-};
+}
 
-const FINAL_STATUSES = new Set(['succeeded', 'failed', 'cancelled']);
+let ownerId: string | null = null;
+let ownerGeneration = 0;
+
+function canWriteRuns(): boolean {
+  if (!ownerId) return false;
+  const stamp = captureSession();
+  return stamp.userId === ownerId && stamp.generation === ownerGeneration;
+}
+
+function persistCurrent(runsById: Record<string, GlobalRun>, activeRunIds: string[]) {
+  writeScopedRuns(ownerId, runsById, activeRunIds);
+}
+
+const FINAL_STATUSES = new Set(['succeeded', 'failed', 'cancelled', 'interrupted']);
 
 const normalizeProgress = (value: number | undefined) => {
   if (value === undefined || value === null || Number.isNaN(value)) return 0;
@@ -86,24 +108,23 @@ const mapPhaseToStatus = (phase: string | undefined) => {
   if (['done', 'completed', 'succeeded', 'success'].includes(normalized)) return 'succeeded';
   if (['error', 'failed'].includes(normalized)) return 'failed';
   if (['cancelled', 'canceled'].includes(normalized)) return 'cancelled';
+  if (['interrupted', 'stale'].includes(normalized)) return 'interrupted';
   return 'running';
 };
 
 export const useRunsStore = create<RunsStore>((set, get) => ({
-  ...loadPersistedRuns(),
+  ...EMPTY_RUNS,
   isPolling: false,
 
   getRunRoute: (run: GlobalRun): string => {
     switch (run.tool) {
       case 'labeling-optimizer':
         // Never use run.route here — older backends stored plural `/runs/` which 404s.
-        if (run.status === 'succeeded' || run.status === 'failed') {
-          return `/products/labeling-optimizer/results/${run.id}`;
-        }
         if (run.status === 'running' || run.status === 'queued') {
-          return `/products/labeling-optimizer/run/${run.id}`;
+          return `/tools/optimizer/run/${run.id}`;
         }
-        return `/products/labeling-optimizer/results/${run.id}`;
+        // Succeeded, failed, interrupted, cancelled → results (immutable id).
+        return `/tools/optimizer/results/${run.id}`;
       case 'training-chart-generator':
         return run.id ? `/tools/generator/runs/${encodeURIComponent(run.id)}` : '/tools/generator';
       case 'trainer':
@@ -130,30 +151,43 @@ export const useRunsStore = create<RunsStore>((set, get) => ({
   },
 
   mergeRunsFromBackendList: async (limit?: number) => {
+    const stamp = captureSession();
+    const owner = ownerId;
+    if (!owner || stamp.userId !== owner) return;
     try {
       const { runs } = await runsApi.listRuns(limit ?? 200);
+      if (!sessionOwns(stamp) || ownerId !== owner) return;
       set((state) => {
-        const mergedRunsById = { ...state.runsById };
-        for (const r of runs) {
-          mergedRunsById[r.id] = sanitizeRunRoute(r);
+        if (ownerId !== owner) return state;
+        const mergedRunsById: Record<string, GlobalRun> = {};
+        for (const r of runs) mergedRunsById[r.id] = sanitizeRunRoute(r);
+        for (const [id, local] of Object.entries(state.runsById)) {
+          if (mergedRunsById[id]) continue;
+          if (local.status === "running" || local.status === "queued") mergedRunsById[id] = local;
         }
-        const active = new Set<string>();
-        for (const r of Object.values(mergedRunsById)) {
-          if (r.status === 'running' || r.status === 'queued') active.add(r.id);
-        }
-        const activeRunIds = [...active];
-        savePersistedRuns(mergedRunsById, activeRunIds);
+        const activeRunIds = Object.values(mergedRunsById)
+          .filter((r) => r.status === "running" || r.status === "queued")
+          .map((r) => r.id);
+        persistCurrent(mergedRunsById, activeRunIds);
         return { runsById: mergedRunsById, activeRunIds };
       });
     } catch (error) {
+      if (!sessionOwns(stamp)) return;
       console.error('Failed to merge runs from backend:', error);
     }
   },
 
   refreshActiveRuns: async () => {
+    const stamp = captureSession();
+    const owner = ownerId;
+    if (!owner || stamp.userId !== owner) return;
     try {
       set({ isPolling: true });
       const response = await runsApi.getActiveRuns();
+      if (!sessionOwns(stamp) || ownerId !== owner) {
+        set({ isPolling: false });
+        return;
+      }
       const newRunsById: Record<string, GlobalRun> = {};
       const newActiveRunIds: string[] = [];
 
@@ -162,13 +196,12 @@ export const useRunsStore = create<RunsStore>((set, get) => ({
         newActiveRunIds.push(run.id);
       });
 
-      // Merge with existing persisted runs
       set(state => {
+        if (ownerId !== owner) return { isPolling: false };
         const mergedRunsById = { ...state.runsById, ...newRunsById };
-        const mergedActiveRunIds = [...state.activeRunIds.filter(id => !newActiveRunIds.includes(id)), ...newActiveRunIds];
+        const mergedActiveRunIds = [...state.activeRunIds.filter(id => !newActiveRunIds.includes(id) && mergedRunsById[id]), ...newActiveRunIds];
 
-        // Save to localStorage
-        savePersistedRuns(mergedRunsById, mergedActiveRunIds);
+        persistCurrent(mergedRunsById, mergedActiveRunIds);
 
         return {
           runsById: mergedRunsById,
@@ -177,15 +210,21 @@ export const useRunsStore = create<RunsStore>((set, get) => ({
         };
       });
     } catch (error) {
+      if (!sessionOwns(stamp) || ownerId !== owner) return;
       console.error('Failed to fetch active runs:', error);
       set({ isPolling: false });
     }
   },
 
   refreshRun: async (runId: string) => {
+    const stamp = captureSession();
+    const owner = ownerId;
+    if (!owner || stamp.userId !== owner) return;
     try {
       const run = await runsApi.getRun(runId);
+      if (!sessionOwns(stamp) || ownerId !== owner) return;
       set(state => {
+        if (ownerId !== owner) return state;
         const newRunsById = {
           ...state.runsById,
           [runId]: run,
@@ -194,8 +233,7 @@ export const useRunsStore = create<RunsStore>((set, get) => ({
           ? [...state.activeRunIds.filter(id => id !== runId), runId]
           : state.activeRunIds.filter(id => id !== runId);
 
-        // Save to localStorage
-        savePersistedRuns(newRunsById, newActiveRunIds);
+        persistCurrent(newRunsById, newActiveRunIds);
 
         return {
           runsById: newRunsById,
@@ -203,11 +241,13 @@ export const useRunsStore = create<RunsStore>((set, get) => ({
         };
       });
     } catch (error) {
+      if (!sessionOwns(stamp)) return;
       console.error(`Failed to fetch run ${runId}:`, error);
     }
   },
 
   registerRun: (runData: Omit<GlobalRun, 'created_at' | 'updated_at'>) => {
+    if (!canWriteRuns()) return;
     const now = Date.now() / 1000; // Unix timestamp
     const run: GlobalRun = {
       ...runData,
@@ -224,8 +264,7 @@ export const useRunsStore = create<RunsStore>((set, get) => ({
         ? [...state.activeRunIds.filter(id => id !== run.id), run.id]
         : state.activeRunIds.filter(id => id !== run.id);
 
-      // Save to localStorage
-      savePersistedRuns(newRunsById, newActiveRunIds);
+      persistCurrent(newRunsById, newActiveRunIds);
 
       return {
         runsById: newRunsById,
@@ -235,6 +274,7 @@ export const useRunsStore = create<RunsStore>((set, get) => ({
   },
 
   updateRun: (runId: string, updates: Partial<GlobalRun>) => {
+    if (!canWriteRuns()) return;
     set(state => {
       const existing = state.runsById[runId];
       if (!existing) return state;
@@ -266,45 +306,53 @@ export const useRunsStore = create<RunsStore>((set, get) => ({
         ? [...state.activeRunIds.filter(id => id !== runId), runId]
         : state.activeRunIds.filter(id => id !== runId);
 
-      savePersistedRuns(newRunsById, newActiveRunIds);
+      persistCurrent(newRunsById, newActiveRunIds);
       return { runsById: newRunsById, activeRunIds: newActiveRunIds };
     });
   },
 
   removeRun: (runId: string) => {
+    if (!canWriteRuns()) return;
     set(state => {
       if (!state.runsById[runId]) return state;
       const newRunsById = { ...state.runsById };
       delete newRunsById[runId];
       const newActiveRunIds = state.activeRunIds.filter(id => id !== runId);
-      savePersistedRuns(newRunsById, newActiveRunIds);
+      persistCurrent(newRunsById, newActiveRunIds);
       return { runsById: newRunsById, activeRunIds: newActiveRunIds };
     });
   },
 
   clearRunHistory: () => {
+    if (!canWriteRuns()) return;
     set({ runsById: {}, activeRunIds: [] });
-    savePersistedRuns({}, []);
+    persistCurrent({}, []);
   },
 
   clearStaleRuns: async () => {
+    if (!canWriteRuns()) return;
     await get().reconcileRunsWithBackend();
+    if (!canWriteRuns()) return;
     set(state => {
       const newActiveRunIds = state.activeRunIds.filter(id => {
         const run = state.runsById[id];
         return run && (run.status === 'running' || run.status === 'queued');
       });
-      savePersistedRuns(state.runsById, newActiveRunIds);
+      persistCurrent(state.runsById, newActiveRunIds);
       return { activeRunIds: newActiveRunIds };
     });
   },
 
   clearAllRuns: () => {
+    if (!canWriteRuns()) return;
     set({ runsById: {}, activeRunIds: [] });
-    savePersistedRuns({}, []);
+    persistCurrent({}, []);
   },
 
   reconcileRunsWithBackend: async (options) => {
+    const stamp = captureSession();
+    const owner = ownerId;
+    if (!owner || stamp.userId !== owner) return;
     const concurrency = options?.concurrency ?? 4;
     const { runsById, activeRunIds } = get();
     const candidateIds = new Set<string>(
@@ -442,3 +490,18 @@ export const useRunsStore = create<RunsStore>((set, get) => ({
     await Promise.all(workers);
   }
 }));
+
+registerSessionReset("runs", ({ previousUserId }) => {
+  const state = useRunsStore.getState();
+  writeScopedRuns(previousUserId, state.runsById, state.activeRunIds);
+  ownerId = null;
+  ownerGeneration = 0;
+  useRunsStore.setState({ ...EMPTY_RUNS, isPolling: false });
+});
+
+registerSessionActivate("runs", ({ userId, generation }) => {
+  ownerId = userId;
+  ownerGeneration = generation;
+  useRunsStore.setState({ ...readScopedRuns(userId), isPolling: false });
+  void useRunsStore.getState().mergeRunsFromBackendList(200);
+});

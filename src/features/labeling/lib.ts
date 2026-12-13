@@ -5,15 +5,44 @@ export type Grid2 = Cell[][]; // [slIndex][tpIndex]
 
 export type Model = "label" | "mtm";
 
+export type ScoreMeta = {
+  label: string;
+  unit: "percent" | "ratio" | "fraction";
+  kind: "cagr" | "sharpe" | "win_rate" | "drawdown";
+  lower_is_better: boolean;
+  definition?: string;
+};
+
+/** Historical runs coloured the label-payoff CAGR and did not record a separate score. */
+export const LEGACY_SCORE: ScoreMeta = {
+  label: "Label payoff",
+  unit: "percent",
+  kind: "cagr",
+  lower_is_better: false,
+  definition: "Compounded CAGR of the label-payoff simulation. Expiries contribute a barrier return of 0.",
+};
+
 export type Surface = {
   tp: number[];
   sl: number[];
   horizons: number[];
+  /** Ranking score. Null cells were not eligible or not finite. They are not measured zeros. */
   label: Grid2[]; // [hIndex][sl][tp]
+  /** Label-payoff CAGR when `label` is a different objective. Null when `label` already is that CAGR. */
+  cagr: Grid2[] | null;
   mtm: Grid2[] | null;
-  best: { tp: number; sl: number; h: number };
+  best: { tp: number; sl: number; h: number } | null;
+  score: ScoreMeta;
   source: "audit" | "heatmaps";
 };
+
+export function formatScore(score: ScoreMeta, v: number | null | undefined, digits = 2): string {
+  if (v == null || !Number.isFinite(v)) return "—";
+  if (score.kind === "cagr" || score.unit === "percent") return fmtPct(v, 1, true);
+  if (score.kind === "win_rate") return `${(v * 100).toFixed(1)}% of TP and SL exits`;
+  if (score.kind === "drawdown") return `${(v * 100).toFixed(1)}% of linear equity`;
+  return v.toFixed(digits);
+}
 
 export type Neighbourhood = {
   best: number;
@@ -43,6 +72,7 @@ export type AuditCandidate = {
   max_dd_pct: number | null;
   neighbour_median_ratio: number | null;
   region: Region;
+  objective_value?: number | null;
 };
 
 export type AuditDefect = {
@@ -59,7 +89,11 @@ export type Audit = {
   end: string;
   bars: number;
   years: number | null;
-  objective: { key: string; label: string };
+  outcome?: "selected" | "no_eligible" | "blocked";
+  engine_version?: string | null;
+  counts?: { requested?: number; simulated?: number; finite?: number; eligible?: number };
+  eligibility?: { applied: boolean; min_trades: number | null; counted?: string; rule?: string } | null;
+  objective: { key: string; label: string; short?: string; menu_key?: string; kind?: ScoreMeta["kind"]; direction?: string; unit?: string; definition?: string };
   evaluation: "in_sample" | "out_of_sample";
   payoff_model: {
     name: string;
@@ -80,11 +114,13 @@ export type Audit = {
     tp_share: number | null;
     max_dd_realized_pct: number | null;
     reproduced: boolean;
+    objective_value?: number | null;
+    tie_break?: string | null;
     ties: number;
     tie_sl_values: number[];
     tie_tp_values: number[];
     tie_horizons: number[];
-  };
+  } | null;
   exits: {
     tp_hits: number;
     sl_hits: number;
@@ -204,15 +240,49 @@ export function surfaceFromAudit(raw: unknown): Surface | null {
     }
     if (tmp.length === hs.length) mtm = tmp;
   }
-  const b = (r.best ?? {}) as Record<string, unknown>;
+  const b = (r.best ?? null) as Record<string, unknown> | null;
+  const score = parseScore(r.score);
+  let ranking = label;
+  let cagr: Grid2[] | null = null;
+  if (Array.isArray(r.objective_model) && r.objective_model.length === hs.length) {
+    const tmp: Grid2[] = [];
+    for (const g of r.objective_model) {
+      const grid = asGrid(g, (sl as unknown[]).length, (tp as unknown[]).length);
+      if (!grid) break;
+      tmp.push(grid);
+    }
+    if (tmp.length === hs.length) {
+      cagr = label;
+      ranking = tmp;
+    }
+  }
+  const best = b && isNum(b.tp) && isNum(b.sl) && isNum(b.h) ? { tp: b.tp, sl: b.sl, h: b.h } : null;
   return {
     tp: tp as number[],
     sl: sl as number[],
     horizons: hs as number[],
-    label,
+    label: ranking,
+    cagr,
     mtm,
-    best: { tp: Number(b.tp), sl: Number(b.sl), h: Number(b.h) },
+    best,
+    score,
     source: "audit",
+  };
+}
+
+function parseScore(raw: unknown): ScoreMeta {
+  if (!raw || typeof raw !== "object") return LEGACY_SCORE;
+  const s = raw as Record<string, unknown>;
+  const kind = s.kind;
+  const unit = s.unit;
+  if (kind !== "cagr" && kind !== "sharpe" && kind !== "win_rate" && kind !== "drawdown") return LEGACY_SCORE;
+  if (unit !== "percent" && unit !== "ratio" && unit !== "fraction") return LEGACY_SCORE;
+  return {
+    label: typeof s.label === "string" ? s.label : LEGACY_SCORE.label,
+    unit,
+    kind,
+    lower_is_better: s.lower_is_better === true,
+    definition: typeof s.definition === "string" ? s.definition : undefined,
   };
 }
 
@@ -241,8 +311,10 @@ export function surfaceFromHeatmaps(
     sl: sl as number[],
     horizons,
     label,
+    cagr: null,
     mtm: null,
-    best: best ?? { tp: NaN, sl: NaN, h: horizons[0]! },
+    best,
+    score: LEGACY_SCORE,
     source: "heatmaps",
   };
 }
@@ -504,11 +576,48 @@ function paramsText(tp: number, sl: number, h: number, ties?: number, slVals?: n
     ties && ties > 1 && slVals && slVals.length > 1
       ? `SL ${fmtFrac(Math.min(...slVals), 1)}–${fmtFrac(Math.max(...slVals), 1)} (${ties} tied)`
       : `SL ${fmtFrac(sl)}`;
-  return `TP ${fmtFrac(tp)} · ${slText} · ${h} day${h === 1 ? "" : "s"}`;
+  return `TP ${fmtFrac(tp)} · ${slText} · ${h} bar${h === 1 ? "" : "s"}`;
+}
+
+function scoreMeta(a: Audit): ScoreMeta {
+  const kind = a.objective.kind;
+  const unit = a.objective.unit;
+  if ((kind === "cagr" || kind === "sharpe" || kind === "win_rate" || kind === "drawdown") && (unit === "percent" || unit === "ratio" || unit === "fraction")) {
+    return {
+      label: a.objective.short ?? a.objective.label,
+      unit,
+      kind,
+      lower_is_better: a.objective.direction === "ascending",
+      definition: a.objective.definition,
+    };
+  }
+  return LEGACY_SCORE;
+}
+
+function noEligibleConclusion(a: Audit): Conclusion {
+  const min = a.eligibility?.min_trades;
+  return {
+    status: { label: "No eligible configuration", tone: "warn" },
+    headline: "No cell met the ranking rule",
+    summary: `The search simulated ${a.counts?.simulated?.toLocaleString("en-US") ?? "the requested"} cells. ${a.counts?.finite?.toLocaleString("en-US") ?? "Some"} had a finite objective. None were eligible${min != null ? ` at a minimum of ${min} counted trades` : ""}. Counted trades are take-profit and stop exits. Expiries are not counted. The minimum was not relaxed.`,
+    items: [
+      { key: "objective", label: "Objective", value: a.objective.short ?? a.objective.label, detail: a.objective.definition, tone: "neutral" },
+      { key: "params", label: "Selected parameters", value: "None", detail: "Ineligible cells stay in the recorded grid. They are not shown as zeros and they are not a recommendation.", tone: "warn" },
+      { key: "evaluation", label: "Evaluation", value: "No selection", tone: "warn" },
+      { key: "stability", label: "Neighbouring parameters", value: "Not computed", tone: "neutral" },
+      { key: "assumptions", label: "Counted trades", value: "TP and SL exits", detail: "A horizon expiry is not a counted trade.", tone: "neutral" },
+      { key: "recommendation", label: "Recommendation", value: "Not recommended", detail: "There is no configuration to carry forward.", tone: "bad" },
+    ],
+    nextSteps: ["Lower the minimum only if that is the experiment you intend to run. The completed run will not be re-ranked."],
+  };
 }
 
 function auditedConclusion(a: Audit): Conclusion {
-  const score = a.best.cagr_pct;
+  if (a.outcome === "no_eligible" || !a.best) return noEligibleConclusion(a);
+  const best = a.best;
+  const legacy = !a.engine_version;
+  const isCagr = legacy || a.objective.kind === "cagr" || a.objective.key === "compounded_cagr_pct";
+  const score = best.cagr_pct;
   const mtm = a.mark_to_market.cagr_pct;
   const asset = a.asset.cagr_pct;
   const region = a.robustness.region;
@@ -519,21 +628,31 @@ function auditedConclusion(a: Audit): Conclusion {
   const totalPositions = a.exits.tp_hits + a.exits.sl_hits + a.exits.expiries;
 
   const mtmFails = mtm != null && (mtm < 0 || (asset != null && mtm < asset));
-  const headline = mtmFails
-    ? `The ${fmtPct(score, 0)} score does not hold up once expired trades are valued at market`
-    : region === "isolated"
-      ? "The highest score sits on an isolated peak of an in-sample search"
-      : "A promising in-sample region that still needs independent validation";
+  const headline = !isCagr
+    ? region === "isolated"
+      ? "The selected cell sits on an isolated peak of an in-sample search"
+      : "The selected cell still needs independent validation"
+    : mtmFails
+      ? `The ${fmtPct(score, 0)} score does not hold up once expired trades are valued at market`
+      : region === "isolated"
+        ? "The highest score sits on an isolated peak of an in-sample search"
+        : "A promising in-sample region that still needs independent validation";
 
   const parts: string[] = [];
   parts.push(
-    `Maximising the ${a.objective.label.charAt(0).toLowerCase()}${a.objective.label.slice(1)} over ${a.robustness.grid_cells.toLocaleString()} combinations selected ${paramsText(
-      a.best.tp, a.best.sl, a.best.h, a.best.ties, a.best.tie_sl_values,
-    )}, scored on the same ${a.bars} bars it was chosen from.`,
+    isCagr
+      ? `Maximising the ${a.objective.label.charAt(0).toLowerCase()}${a.objective.label.slice(1)} over ${(a.counts?.eligible ?? a.robustness.grid_cells).toLocaleString()} eligible combinations selected ${paramsText(
+          best.tp, best.sl, best.h, best.ties, best.tie_sl_values,
+        )}, scored on the same ${a.bars} bars it was chosen from.`
+      : `${a.objective.direction === "ascending" ? "Minimising" : "Maximising"} ${a.objective.label} over ${(a.counts?.eligible ?? a.robustness.grid_cells).toLocaleString()} eligible combinations selected ${paramsText(
+          best.tp, best.sl, best.h, best.ties, best.tie_sl_values,
+        )}. The ranking score is ${formatScore(scoreMeta(a), best.objective_value)}. Label-payoff CAGR of this cell is ${fmtPct(best.cagr_pct, 1, true)} and did not select it.`,
   );
   if (mtm != null) {
     parts.push(
-      `Re-valuing the same trades at the actual expiry price gives ${fmtPct(mtm, 1, true)} CAGR, against ${fmtPct(asset, 1, true)} for buy-and-hold.`,
+      isCagr
+        ? `Re-valuing the same trades at the actual expiry price gives ${fmtPct(mtm, 1, true)} CAGR, against ${fmtPct(asset, 1, true)} for buy-and-hold.`
+        : `Separately, market-valued CAGR of the selected cell is ${fmtPct(mtm, 1, true)}, against ${fmtPct(asset, 1, true)} for buy-and-hold. That CAGR was not the ranking objective.`,
     );
   }
   if (wf.available) {
@@ -548,7 +667,7 @@ function auditedConclusion(a: Audit): Conclusion {
   nextSteps.push("Backtest any candidate with a realistic simulator (market-valued exits, one position budget) before acting on it.");
   if (region === "isolated" && ridge) {
     nextSteps.push(
-      `If exploring further, start from the broader region around candidate #${ridge.rank} (TP ${fmtFrac(ridge.tp)}, ${ridge.h} d), not the single peak.`,
+      `If exploring further, start from the broader region around candidate #${ridge.rank} (TP ${fmtFrac(ridge.tp)}, ${ridge.h} bars), not the single peak.`,
     );
   }
   nextSteps.push("Confirm on a later period that was not used for selection (walk-forward or a fresh holdout).");
@@ -557,19 +676,23 @@ function auditedConclusion(a: Audit): Conclusion {
   const items: ConclusionItem[] = [
     {
       key: "objective",
-      label: "Objective maximised",
-      value: "Compounded CAGR",
-      detail: "Single objective of the label-payoff simulation; no risk or trade-count constraint at selection.",
+      label: legacy ? "Objective maximised" : a.objective.direction === "ascending" ? "Objective minimised" : "Objective maximised",
+      value: legacy ? "Compounded CAGR" : a.objective.short ?? a.objective.label,
+      detail: legacy
+        ? "Single objective of the label-payoff simulation. No minimum-trade filter was applied."
+        : a.objective.definition,
       tone: "neutral",
     },
     {
       key: "params",
       label: "Highest-scoring parameters",
-      value: paramsText(a.best.tp, a.best.sl, a.best.h, a.best.ties, a.best.tie_sl_values),
+      value: paramsText(best.tp, best.sl, best.h, best.ties, best.tie_sl_values),
       detail:
-        a.best.ties > 1
-          ? `${a.best.ties} cells share the identical score; the stop-loss never triggered, so its value is arbitrary.`
-          : undefined,
+        best.tie_break
+          ? best.tie_break
+          : best.ties > 1
+            ? `${best.ties} cells share the identical score; the stop-loss never triggered, so its value is arbitrary.`
+            : undefined,
       tone: a.best.ties > 1 ? "warn" : "neutral",
     },
     {
@@ -649,7 +772,7 @@ function unauditedConclusion(m: MetricsLike | null, nb: Neighbourhood | null): C
         detail: nb ? `Median neighbour ${Math.round(nb.median_ratio * 100)}% of the peak (same horizon).` : undefined,
         tone: region === "plateau" ? "good" : region === "ridge" ? "warn" : "bad",
       },
-      { key: "assumptions", label: "Limiting assumptions", value: "Expiries booked at 0%", tone: "bad" },
+      { key: "assumptions", label: "Limiting assumptions", value: "Expiries booked at 0%", detail: "No minimum-trade filter was applied.", tone: "bad" },
       { key: "recommendation", label: "Recommendation", value: "Not recommended", detail: "No independent evaluation.", tone: "bad" },
     ],
     nextSteps: [

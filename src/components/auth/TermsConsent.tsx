@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { useAuth } from "@/context/AuthContext";
 import { fetchApi } from "@/lib/api";
+import { bindHandoff, clearHandoff, readHandoff, writeHandoff } from "@/session/handoff";
 import {
   acceptanceRecord,
   PRIVACY_VERSION,
@@ -10,32 +11,37 @@ import {
   type TermsAcceptance,
 } from "@/features/legal/meta";
 
-const PENDING_KEY = "convolve-pending-terms";
+const TERMS_HANDOFF = "terms";
+const TERMS_TTL_MS = 30 * 60 * 1000;
 
 /** Google sign-up leaves the page, so the explicit acceptance is carried across the redirect. */
 export function rememberPendingAcceptance() {
-  try {
-    sessionStorage.setItem(PENDING_KEY, JSON.stringify(acceptanceRecord()));
-  } catch {
-    /* storage unavailable: the gate will ask again after sign-in */
-  }
+  const record = acceptanceRecord();
+  const at = Date.parse(record.terms_accepted_at);
+  writeHandoff(TERMS_HANDOFF, record, { storage: "session", accountId: null, at: Number.isFinite(at) ? at : Date.now() });
 }
 
-function peekPendingAcceptance(): boolean {
-  try {
-    const raw = sessionStorage.getItem(PENDING_KEY);
-    return raw ? (JSON.parse(raw) as TermsAcceptance)?.terms_version === TERMS_VERSION : false;
-  } catch {
-    return false;
-  }
+/**
+ * The checkbox belongs to the account created with this sign-up.
+ * An existing account does not consume it, and another account's bound acceptance is ignored.
+ */
+export function pendingTermsFor(user: { id: string; created_at?: string | null } | null): boolean {
+  if (!user?.id) return false;
+  const record = readHandoff<TermsAcceptance>(TERMS_HANDOFF, {
+    storage: "session",
+    accountId: user.id,
+    ttlMs: TERMS_TTL_MS,
+    allowUnbound: true,
+  });
+  if (!record || record.payload.terms_version !== TERMS_VERSION) return false;
+  const created = Date.parse(user.created_at ?? "");
+  if (!Number.isFinite(created) || Math.abs(created - record.at) > TERMS_TTL_MS) return false;
+  if (!record.accountId) bindHandoff(TERMS_HANDOFF, user.id, { storage: "session", ttlMs: TERMS_TTL_MS });
+  return true;
 }
 
 function clearPendingAcceptance() {
-  try {
-    sessionStorage.removeItem(PENDING_KEY);
-  } catch {
-    /* storage unavailable */
-  }
+  clearHandoff(TERMS_HANDOFF, "session");
 }
 
 type ServerTerms = { terms_version: string | null } | null | undefined;
@@ -111,7 +117,7 @@ export function TermsGate({ children }: { children: ReactNode }) {
     };
   }, [userId]);
 
-  const state = termsGateState(server, user?.user_metadata as TermsAcceptance | undefined, peekPendingAcceptance());
+  const state = termsGateState(server, user?.user_metadata as TermsAcceptance | undefined, pendingTermsFor(user));
 
   const accept = useCallback(async () => {
     setBusy(true);

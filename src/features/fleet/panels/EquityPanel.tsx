@@ -1,6 +1,8 @@
 import { useMemo } from "react";
 import { Area, CartesianGrid, ComposedChart, Line, ReferenceArea, ReferenceDot, ReferenceLine, ResponsiveContainer, Scatter, Tooltip, XAxis, YAxis } from "recharts";
 import { useAccentHex } from "@/features/accent/AccentProvider";
+import { FLEET_LOSS, FLEET_MINT, useFleetWorkspaceSkin } from "../skin";
+import { useFleetDestinations } from "../destinations";
 import { FLEET_LINE_COLORS } from "@/components/dashboard/fleetPalette";
 import { axisProps, gridProps } from "@/components/viz/chartKit";
 import { SEMANTIC, VIZ } from "@/lib/viz/tokens";
@@ -18,7 +20,6 @@ import {
   isInactive,
   isNum,
   ms,
-  PORTFOLIO_HREF,
   tickLabel,
   timeTicks,
   type ChartMode,
@@ -58,11 +59,11 @@ function MainTooltip({ active, payload, mode, ccy, names, hovered, accent }: { a
   );
 }
 
-function DdTooltip({ active, payload }: { active?: boolean; payload?: { payload: ChartRow }[] }) {
+function DdTooltip({ active, payload, color = SEMANTIC.negative }: { active?: boolean; payload?: { payload: ChartRow }[]; color?: string }) {
   if (!active || !payload?.length || payload[0].payload.drawdown == null) return null;
   return (
     <TooltipBox>
-      <TipRow label="Drawdown (worst in bucket)" value={fmtPct(payload[0].payload.drawdown, 2)} color={SEMANTIC.negative} />
+      <TipRow label="Drawdown (worst in bucket)" value={fmtPct(payload[0].payload.drawdown, 2)} color={color} />
     </TooltipBox>
   );
 }
@@ -90,7 +91,12 @@ export function EquityPanel({
   showUnderwater: boolean;
   loadingRange: boolean;
 }) {
-  const accent = useAccentHex();
+  const skin = useFleetWorkspaceSkin();
+  const userAccent = useAccentHex();
+  const accent = skin ? FLEET_MINT : userAccent;
+  const loss = skin ? FLEET_LOSS : SEMANTIC.negative;
+  const gain = skin ? FLEET_MINT : SEMANTIC.positive;
+  const to = useFleetDestinations();
   const ccy = p.currency.base;
   const rows = useMemo(() => buildChartRows(p, mode), [p, mode]);
   const [plotRef, plot] = useElementSize<HTMLDivElement>();
@@ -134,7 +140,7 @@ export function EquityPanel({
     <Panel
       id="equity"
       title="Fleet performance"
-      link={{ to: PORTFOLIO_HREF, label: "Portfolio" }}
+      link={{ to: to.portfolio, label: "Portfolio" }}
       aside={
         <>
           <Segmented
@@ -162,10 +168,10 @@ export function EquityPanel({
       }
       bodyClassName="flex flex-col"
     >
-      <div className="flex h-[18px] shrink-0 items-center gap-3 overflow-hidden whitespace-nowrap text-[11px] text-white/45">
+      <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-x-3 gap-y-1 text-[12px] leading-snug text-white/55">
         <span>
           Window Δ{" "}
-          <span className="font-digits tabular-nums" style={{ color: !isNum(delta) || delta === 0 ? "#E5E5E5" : delta > 0 ? SEMANTIC.positive : SEMANTIC.negative }}>
+          <span className="font-digits tabular-nums" style={{ color: !isNum(delta) || delta === 0 ? "#E5E5E5" : delta > 0 ? gain : loss }}>
             {mode === "twr" ? fmtPct(delta) : fmtMoney(delta, ccy, { signed: true })}
           </span>
         </span>
@@ -173,7 +179,7 @@ export function EquityPanel({
           <>
             <span className="flex items-center gap-1.5"><span className="h-0.5 w-3 rounded-full" style={{ background: accent }} />Fleet</span>
             {mode === "equity" ? <span className="flex items-center gap-1.5"><svg width="14" height="4"><line x1="0" y1="2" x2="14" y2="2" stroke="rgba(255,255,255,0.45)" strokeDasharray="3 2" /></svg>Contributed</span> : null}
-            <span className="flex items-center gap-1.5"><span className="h-2 w-2 rounded-full" style={{ background: SEMANTIC.positive }} />close</span>
+            <span className="flex items-center gap-1.5"><span className="h-2 w-2 rounded-full" style={{ background: gain }} />close</span>
           </>
         ) : (
           <>
@@ -267,8 +273,8 @@ export function EquityPanel({
                   })
                 : null}
               <Line dataKey="value" type="stepAfter" stroke={accent} strokeWidth={VIZ.stroke.primary} dot={false} isAnimationActive={false} connectNulls={false} />
-              <Scatter dataKey="closeUp" fill={SEMANTIC.positive} shape="circle" isAnimationActive={false} legendType="none" />
-              <Scatter dataKey="closeDown" fill={SEMANTIC.negative} shape="circle" isAnimationActive={false} legendType="none" />
+              <Scatter dataKey="closeUp" fill={gain} shape="circle" isAnimationActive={false} legendType="none" />
+              <Scatter dataKey="closeDown" fill={loss} shape="circle" isAnimationActive={false} legendType="none" />
               <Tooltip content={<MainTooltip mode={mode} ccy={ccy} names={names} hovered={hovered} accent={accent} />} cursor={{ stroke: "rgba(255,255,255,0.3)" }} isAnimationActive={false} />
             </ComposedChart>
           </ResponsiveContainer>
@@ -299,8 +305,8 @@ export function EquityPanel({
               {xAxis(false)}
               <YAxis {...axisProps} width={Y_AXIS_W} domain={[Math.min(ddMin * 1.1, -0.001), 0]} tickCount={3} tickFormatter={(v: number) => fmtPct(v, Math.abs(ddMin) < 0.01 ? 2 : 1)} />
               <ReferenceLine y={0} stroke="rgba(255,255,255,0.22)" />
-              <Area dataKey="drawdown" type="stepAfter" stroke={SEMANTIC.negative} strokeWidth={1.2} fill={SEMANTIC.negative} fillOpacity={0.16} isAnimationActive={false} connectNulls={false} />
-              <Tooltip content={<DdTooltip />} cursor={{ stroke: "rgba(255,255,255,0.3)" }} isAnimationActive={false} />
+              <Area dataKey="drawdown" type="stepAfter" stroke={loss} strokeWidth={1.2} fill={loss} fillOpacity={0.16} isAnimationActive={false} connectNulls={false} />
+              <Tooltip content={<DdTooltip color={loss} />} cursor={{ stroke: "rgba(255,255,255,0.3)" }} isAnimationActive={false} />
             </ComposedChart>
           </ResponsiveContainer>
         </div>

@@ -15,6 +15,14 @@ import { ToolIntro, toolUI } from "@/components/workspace/ToolUI";
 import SymbolBasket from "@/components/generator/SymbolBasket";
 import TestPeriodTimeline from "@/components/generator/TestPeriodTimeline";
 import { isoDateString, parseIsoDate, startOfLocalDay } from "@/lib/generatorDates";
+import { DateIsoInput } from "@/components/forms/DateIsoInput";
+import { ConfigSide, KeyValueGrid, WarningNote, configGridClass, configMainClass, configPageClass, useConfigViewport, workspaceSurface } from "@/features/workspace";
+import { WorkspaceInfo } from "@/features/workspace/info";
+import { OptimizerConfigAssist } from "@/features/labeling/pilot/optimizerAssistance";
+import { useWorkflowPage } from "@/features/workflow/provider";
+import { WorkflowCue } from "@/features/workflow/navigator";
+import { OBJECTIVE_COPY, axisIsDistinct, combinationCount, roundTripPct, searchSizeMessage, type ObjectiveKey } from "@/features/labeling/searchPlan";
+import { scopedPath } from "@/features/research/pilotRoutes";
 
 const formSchema = z
   .object({
@@ -22,10 +30,10 @@ const formSchema = z
     start: z.string().min(1, "Start date is required"),
     end: z.string().min(1, "End date is required"),
     timeframe: z.enum(["1d", "1wk", "1mo"]),
-    tp_min_pct: z.coerce.number().min(0).max(50),
-    tp_max_pct: z.coerce.number().min(0).max(50),
-    sl_min_pct: z.coerce.number().min(0).max(50),
-    sl_max_pct: z.coerce.number().min(0).max(50),
+    tp_min_pct: z.coerce.number().gt(0).max(50),
+    tp_max_pct: z.coerce.number().gt(0).max(50),
+    sl_min_pct: z.coerce.number().gt(0).max(50),
+    sl_max_pct: z.coerce.number().gt(0).max(50),
     horizon_min: z.coerce.number().int().min(1).max(500),
     horizon_max: z.coerce.number().int().min(1).max(500),
     min_trades: z.coerce.number().int().min(1).max(5000),
@@ -36,11 +44,19 @@ const formSchema = z
     reserve_eval: z.boolean(),
     selection_end: z.string(),
   })
+  .refine((data) => parseIsoDate(data.start) != null, {
+    message: "Start date must be a valid calendar date",
+    path: ["start"],
+  })
+  .refine((data) => parseIsoDate(data.end) != null, {
+    message: "End date must be a valid calendar date",
+    path: ["end"],
+  })
   .refine(
     (data) => {
-      const startDate = new Date(data.start);
-      const endDate = new Date(data.end);
-      return startDate < endDate;
+      const startDate = parseIsoDate(data.start);
+      const endDate = parseIsoDate(data.end);
+      return !startDate || !endDate || startDate < endDate;
     },
     { message: "Start date must be before end date", path: ["end"] },
   )
@@ -59,7 +75,26 @@ const formSchema = z
   .refine((data) => !data.reserve_eval || researchEndProblem(data.start, data.end, data.selection_end) == null, (data) => ({
     message: researchEndProblem(data.start, data.end, data.selection_end) ?? "",
     path: ["selection_end"],
-  }));
+  }))
+  .refine((data) => data.timeframe === "1d", {
+    message: "Weekly and monthly optimisation is not available. Daily bars are the only supported timeframe.",
+    path: ["timeframe"],
+  })
+  .refine((data) => axisIsDistinct(data.tp_min_pct, data.tp_max_pct, data.grid_tp_steps), {
+    message: "These take-profit bounds and the step count produce duplicate levels. Widen the range or use fewer steps.",
+    path: ["grid_tp_steps"],
+  })
+  .refine((data) => axisIsDistinct(data.sl_min_pct, data.sl_max_pct, data.grid_sl_steps), {
+    message: "These stop-loss bounds and the step count produce duplicate levels. Widen the range or use fewer steps.",
+    path: ["grid_sl_steps"],
+  })
+  .refine(
+    (data) => searchSizeMessage(combinationCount(data.grid_tp_steps, data.grid_sl_steps, data.horizon_min, data.horizon_max)) == null,
+    (data) => ({
+      message: searchSizeMessage(combinationCount(data.grid_tp_steps, data.grid_sl_steps, data.horizon_min, data.horizon_max)) ?? "",
+      path: ["grid_tp_steps"],
+    }),
+  );
 
 /** Same limits as the API (LO_MIN_RESEARCH_DAYS / LO_MIN_EVALUATION_DAYS). */
 const MIN_RESEARCH_DAYS = 365;
@@ -100,11 +135,103 @@ function defaultFiveYearsAgoIso(): string {
   return isoDateString(d);
 }
 
-export default function LabelingOptimizerTechnical() {
+function SearchPlan({
+  symbol,
+  start,
+  end,
+  reserve,
+  selectionEnd,
+  tpMin,
+  tpMax,
+  tpSteps,
+  slMin,
+  slMax,
+  slSteps,
+  horizonMin,
+  horizonMax,
+  objective,
+  minTrades,
+  feePct,
+  blocker,
+}: {
+  symbol: string;
+  start: string;
+  end: string;
+  reserve: boolean;
+  selectionEnd: string;
+  tpMin: number;
+  tpMax: number;
+  tpSteps: number;
+  slMin: number;
+  slMax: number;
+  slSteps: number;
+  horizonMin: number;
+  horizonMax: number;
+  objective: ObjectiveKey;
+  minTrades: number;
+  feePct: number;
+  blocker: string | null;
+}) {
+  const horizons = Number.isInteger(horizonMin) && Number.isInteger(horizonMax) && horizonMax >= horizonMin ? horizonMax - horizonMin + 1 : 0;
+  const requested = combinationCount(tpSteps, slSteps, horizonMin, horizonMax);
+  const tooLarge = searchSizeMessage(requested);
+  const objectiveCopy = OBJECTIVE_COPY[objective];
+  return (
+    <section className={`${workspaceSurface} space-y-3 p-3.5`} aria-label="Search plan">
+      <div className="flex items-start justify-between gap-2">
+        <h2 className="text-[15px] font-semibold leading-5 text-[#FAFAFA]">Search plan</h2>
+        <WorkspaceInfo label="What this plan counts">
+          <p>Requested cells are take-profit steps × stop-loss steps × the number of integer horizons from the minimum through the maximum.</p>
+          <p>The engine simulates that grid on daily bars. A cell is ranked only when the selected objective is finite and counted trades meet the minimum. Counted trades are take-profit and stop exits. Expiries are not counted.</p>
+          <p>The credit quote uses the date window and the historical 125,000-cell grid. It does not change when this count changes, and a search above 125,000 cells is refused.</p>
+        </WorkspaceInfo>
+      </div>
+      <div className="grid grid-cols-2 gap-x-4 gap-y-2">
+        <div className="min-w-0">
+          <p className="text-[12px] text-[#FAFAFA]/45">Symbol</p>
+          <p className="text-[13.5px] text-[#FAFAFA]/85">{symbol || "—"}</p>
+        </div>
+        <div className="min-w-0">
+          <p className="text-[12px] text-[#FAFAFA]/45">Research end</p>
+          <p className="text-[13.5px] text-[#FAFAFA]/85">{reserve ? selectionEnd || "—" : "Not reserved"}</p>
+        </div>
+        <div className="col-span-2 min-w-0">
+          <p className="text-[12px] text-[#FAFAFA]/45">Window</p>
+          <p className="font-digits text-[13.5px] tabular-nums text-[#FAFAFA]/85">{start && end ? `Daily bars · ${start} → ${end}` : "—"}</p>
+        </div>
+      </div>
+      <KeyValueGrid
+        cols={2}
+        rows={[
+          ["Requested cells", requested ? requested.toLocaleString("en-US") : "—"],
+          ["Take-profit", `${tpMin}%–${tpMax}% · ${tpSteps}`],
+          ["Stop-loss", `${slMin}%–${slMax}% · ${slSteps}`],
+          ["Horizon", horizons ? `${horizonMin}–${horizonMax} bars · ${horizons}` : "—"],
+          ["Objective", objectiveCopy ? `${objectiveCopy.direction} ${objectiveCopy.label}` : "—"],
+          ["Same-bar rule", "Stop-loss first"],
+          ["Minimum trades", Number.isFinite(minTrades) ? String(minTrades) : "—"],
+          ["Costs", Number.isFinite(feePct) ? `${feePct}% per side · ${roundTripPct(feePct).toFixed(2)}% round trip` : "—"],
+        ]}
+      />
+      {tooLarge ? <WarningNote>{tooLarge}</WarningNote> : null}
+      <p className="text-[12.5px] leading-snug text-[#FAFAFA]/55">Weekly and monthly bars are not available. Horizon is a count of daily bars. The spread stays 0.01% per round trip.</p>
+      {blocker || tooLarge ? <p className="text-[13px] text-red-300">{blocker || tooLarge}</p> : <p className="text-[13px] text-[#FAFAFA]/70">Ready to confirm. The search starts only after you choose Optimize labels.</p>}
+    </section>
+  );
+}
+
+export default function LabelingOptimizerTechnical({ pilot = false }: { pilot?: boolean }) {
+  useConfigViewport(pilot);
   const navigate = useNavigate();
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [selectedSymbols, setSelectedSymbols] = useState<string[]>(["INTC"]);
+  useWorkflowPage({
+    instrument: "define",
+    formAsset: null,
+    requirement: selectedSymbols.length ? null : { label: "Choose a market instrument.", to: "/tools/optimizer" },
+    evidence: null,
+  });
 
   const {
     register,
@@ -139,6 +266,13 @@ export default function LabelingOptimizerTechnical() {
   const tpMax = watch("tp_max_pct");
   const slMin = watch("sl_min_pct");
   const slMax = watch("sl_max_pct");
+  const tpSteps = watch("grid_tp_steps");
+  const slSteps = watch("grid_sl_steps");
+  const horizonMin = watch("horizon_min");
+  const horizonMax = watch("horizon_max");
+  const minTrades = watch("min_trades");
+  const feePct = watch("fee_rate_pct");
+  const objective = watch("objective");
   const startIso = watch("start");
   const endIso = watch("end");
   const reserveEval = watch("reserve_eval");
@@ -146,6 +280,26 @@ export default function LabelingOptimizerTechnical() {
   const todayIsoMax = useMemo(() => isoDateString(startOfLocalDay(new Date())), []);
 
   const pricingParams = useMemo(() => ({ start: startIso, end: endIso }), [startIso, endIso]);
+  const blocker =
+    selectedSymbols.length === 0
+      ? "Add a symbol."
+      : errors.symbol?.message ||
+        errors.start?.message ||
+        errors.end?.message ||
+        errors.selection_end?.message ||
+        errors.timeframe?.message ||
+        errors.tp_min_pct?.message ||
+        errors.tp_max_pct?.message ||
+        errors.sl_min_pct?.message ||
+        errors.sl_max_pct?.message ||
+        errors.grid_tp_steps?.message ||
+        errors.grid_sl_steps?.message ||
+        errors.horizon_min?.message ||
+        errors.horizon_max?.message ||
+        errors.min_trades?.message ||
+        errors.fee_rate_pct?.message ||
+        errors.objective?.message ||
+        null;
 
   const onSubmit = async (data: FormData) => {
     if (!(await confirmRun("labeling-optimizer", { start: data.start, end: data.end }))) return;
@@ -180,10 +334,10 @@ export default function LabelingOptimizerTechnical() {
         progress: 0,
         stage: "starting",
         message: "Initializing labeling optimizer...",
-        route: `/products/labeling-optimizer/run/${response.run_id}`,
+        route: `/tools/optimizer/run/${response.run_id}`,
       });
 
-      navigate(`/products/labeling-optimizer/run/${response.run_id}`);
+      navigate(scopedPath(pilot, `/tools/optimizer/run/${response.run_id}`));
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to start optimization");
     } finally {
@@ -196,9 +350,10 @@ export default function LabelingOptimizerTechnical() {
   const labelClass = toolUI.label;
 
   return (
-    <div className="relative pb-8 text-white">
-      <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
-            <ToolIntro>Pick a symbol, set the calendar window, tune the TP/SL and horizon search grid, then run.</ToolIntro>
+    <div className={pilot ? `cv-workspace ${configPageClass} text-[#FAFAFA]` : "relative pb-8 text-white"}>
+      <form onSubmit={handleSubmit(onSubmit)} className={pilot ? configGridClass : "space-y-4"}>
+          <div className={pilot ? configMainClass : "contents"}>
+            {pilot ? null : <ToolIntro>Pick a symbol, set the calendar window, tune the TP/SL and horizon search grid, then run.</ToolIntro>}
 
             <StepSection
               step={1}
@@ -206,6 +361,7 @@ export default function LabelingOptimizerTechnical() {
               status={selectedSymbols.length ? "done" : "todo"}
               description="Search Yahoo Finance the same way as the chart generator. This run uses a single ticker."
             >
+              {pilot ? <WorkflowCue active={selectedSymbols.length === 0}>Choose a market instrument.</WorkflowCue> : null}
               <SymbolBasket
                 selectedSymbols={selectedSymbols}
                 maxSymbols={1}
@@ -235,13 +391,23 @@ export default function LabelingOptimizerTechnical() {
                 onTestEndChange={(iso) => setValue("end", iso, { shouldValidate: true, shouldDirty: true })}
                 heading="Analysis period — drag handles"
                 bandLabel="Analysis period"
+                accent={pilot ? "mint" : "sky"}
                 helperText={
-                  <>
-                    The <span className="text-sky-200/90">blue band</span> is the calendar span the optimizer
-                    loads for{" "}
-                    <strong className="text-white/85">{selectedSymbols[0] || "your symbol"}</strong>. Drag either
-                    handle or edit the date fields below.
-                  </>
+                  pilot ? (
+                    <>
+                      The <span className="text-[#A6ECC8]">mint band</span> is the calendar span the optimizer
+                      loads for{" "}
+                      <strong className="text-white/85">{selectedSymbols[0] || "your symbol"}</strong>. Drag either
+                      handle or edit the date fields below.
+                    </>
+                  ) : (
+                    <>
+                      The <span className="text-sky-200/90">blue band</span> is the calendar span the optimizer
+                      loads for{" "}
+                      <strong className="text-white/85">{selectedSymbols[0] || "your symbol"}</strong>. Drag either
+                      handle or edit the date fields below.
+                    </>
+                  )
                 }
               />
 
@@ -251,20 +417,10 @@ export default function LabelingOptimizerTechnical() {
                     Start date <span className="text-[#e5e5e5]">*</span>
                     <FieldTip text="Same as the left timeline handle. Edit here or drag — both stay in sync." />
                   </label>
-                  <input
-                    type="date"
+                  <DateIsoInput
                     value={startIso}
-                    max={endIso}
-                    onChange={(e) => {
-                      const v = e.target.value;
-                      if (!/^\d{4}-\d{2}-\d{2}$/.test(v)) return;
-                      setValue("start", v, { shouldValidate: true, shouldDirty: true });
-                      const s = parseIsoDate(v);
-                      const en = parseIsoDate(endIso);
-                      if (s && en && s > en) {
-                        setValue("end", v, { shouldValidate: true, shouldDirty: true });
-                      }
-                    }}
+                    max={todayIsoMax}
+                    onChange={(v) => setValue("start", v, { shouldValidate: true, shouldDirty: true })}
                     className={`${inputClass} font-mono`}
                   />
                   {errors.start && <p className="mt-1 text-xs text-red-400">{errors.start.message}</p>}
@@ -274,21 +430,10 @@ export default function LabelingOptimizerTechnical() {
                     End date <span className="text-[#e5e5e5]">*</span>
                     <FieldTip text="Same as the right timeline handle. Cannot be after today." />
                   </label>
-                  <input
-                    type="date"
+                  <DateIsoInput
                     value={endIso}
-                    min={startIso}
                     max={todayIsoMax}
-                    onChange={(e) => {
-                      const v = e.target.value;
-                      if (!/^\d{4}-\d{2}-\d{2}$/.test(v)) return;
-                      setValue("end", v, { shouldValidate: true, shouldDirty: true });
-                      const s = parseIsoDate(startIso);
-                      const en = parseIsoDate(v);
-                      if (s && en && s > en) {
-                        setValue("start", v, { shouldValidate: true, shouldDirty: true });
-                      }
-                    }}
+                    onChange={(v) => setValue("end", v, { shouldValidate: true, shouldDirty: true })}
                     className={`${inputClass} font-mono`}
                   />
                   {errors.end && <p className="mt-1 text-xs text-red-400">{errors.end.message}</p>}
@@ -296,13 +441,14 @@ export default function LabelingOptimizerTechnical() {
                 <div className="sm:col-span-2 lg:col-span-1">
                   <label className={labelClass}>
                     Bar timeframe
-                    <FieldTip text="Candle size for the price series the optimizer sweeps over (daily, weekly, or monthly)." />
+                    <FieldTip text="Daily bars are the only timeframe this optimizer runs. Weekly and monthly are listed as unavailable and are rejected if submitted. Horizon is a count of daily bars." />
                   </label>
                   <select {...register("timeframe")} className={inputClass}>
                     <option value="1d">1 day</option>
-                    <option value="1wk">1 week</option>
-                    <option value="1mo">1 month</option>
+                    <option value="1wk" disabled>1 week — not available</option>
+                    <option value="1mo" disabled>1 month — not available</option>
                   </select>
+                  <p className="mt-1 text-[11.5px] leading-snug text-white/45">Weekly and monthly optimisation is not available. This search uses daily bars.</p>
                 </div>
                 <div className="sm:col-span-2 lg:col-span-3">
                   <label className="flex items-center gap-2 text-[13px] text-white/75">
@@ -321,12 +467,10 @@ export default function LabelingOptimizerTechnical() {
                   {reserveEval ? (
                     <div className="mt-3 max-w-xs">
                       <label className={labelClass}>Research period ends</label>
-                      <input
-                        type="date"
+                      <DateIsoInput
                         value={selectionEnd}
-                        min={startIso}
-                        max={endIso}
-                        onChange={(e) => setValue("selection_end", e.target.value, { shouldValidate: true, shouldDirty: true })}
+                        max={todayIsoMax}
+                        onChange={(v) => setValue("selection_end", v, { shouldValidate: true, shouldDirty: true })}
                         className={`${inputClass} font-mono`}
                       />
                       {errors.selection_end ? (
@@ -345,25 +489,25 @@ export default function LabelingOptimizerTechnical() {
             <StepSection
               step={3}
               title="Search grid & constraints"
-              description="Define the TP/SL and horizon ranges to sweep, plus filters that discard thin strategies."
+              description="These bounds, steps, the fee, the minimum-trade rule and the objective are the search the engine runs."
             >
               <div className="space-y-5" data-help="opt-grid">
-                <p className="rounded-xl border border-amber-300/25 bg-amber-300/[0.06] px-3.5 py-2.5 text-[12.5px] leading-relaxed text-amber-100/85">
-                  The current engine searches a fixed grid on daily bars: take-profit 0.5–40% and stop-loss 0.5–20% (25 steps
-                  each), horizons 1–200 bars, at least 50 trades, 0.1% fee per side. The fields below are saved with the run
-                  for reference but do not change the search yet; only the symbol and date window do.
+                <p className="rounded-xl border border-white/10 bg-white/[0.03] px-3.5 py-2.5 text-[12.5px] leading-relaxed text-white/70">
+                  Daily bars only. The grid is every take-profit step × every stop-loss step × every integer horizon in the
+                  ranges below. A cell is ranked when the chosen objective is finite and counted trades meet the minimum.
+                  Counted trades are take-profit and stop exits. Expiries are not counted. Searches above 125,000 cells are refused.
                 </p>
                 <div>
                   <div className="mb-2 flex items-center text-[12px] font-medium text-white/70">
                     Take-profit &amp; stop-loss ranges
-                    <FieldTip text="Percent move from entry. The optimizer samples a grid between min and max for each side." />
+                    <FieldTip text="Percent move from entry. The engine samples an inclusive grid between these bounds." />
                   </div>
                   <div className="grid gap-x-6 gap-y-4 lg:grid-cols-2">
                     <div>
                       <div className="mb-1 flex items-center justify-between gap-2">
                         <span className="flex items-center text-[11px] text-[rgba(255,255,255,0.65)]">
                           Take-profit sweep
-                          <FieldTip text="Upper profit target band (%). Wider ranges explore more labeling regimes but take longer." />
+                          <FieldTip text="Inclusive take-profit levels, in percent. Duplicate levels are rejected rather than collapsed." />
                         </span>
                         <span className="font-mono text-[11px] text-[#a3a3a3]">
                           {tpMin.toFixed(1)}% — {tpMax.toFixed(1)}%
@@ -391,7 +535,7 @@ export default function LabelingOptimizerTechnical() {
                       <div className="mb-1 flex items-center justify-between gap-2">
                         <span className="flex items-center text-[11px] text-[rgba(255,255,255,0.65)]">
                           Stop-loss sweep
-                          <FieldTip text="Lower loss threshold band (%). Paired with TP to score each labeling combination." />
+                          <FieldTip text="Inclusive stop-loss levels, in percent. Duplicate levels are rejected rather than collapsed." />
                         </span>
                         <span className="font-mono text-[11px] text-[#a3a3a3]">
                           {slMin.toFixed(1)}% — {slMax.toFixed(1)}%
@@ -422,7 +566,7 @@ export default function LabelingOptimizerTechnical() {
                   <div>
                     <label className={labelClass}>
                       Horizon min (bars)
-                      <FieldTip text="Shortest forward window (in bars) allowed when scoring a TP/SL pair." />
+                      <FieldTip text="Shortest horizon, in daily bars. Every integer from here through the maximum is searched." />
                     </label>
                     <input {...register("horizon_min")} type="number" className={inputClass} />
                     {errors.horizon_min && (
@@ -432,7 +576,7 @@ export default function LabelingOptimizerTechnical() {
                   <div>
                     <label className={labelClass}>
                       Horizon max (bars)
-                      <FieldTip text="Longest forward window (in bars). Larger maxs explore slower labels." />
+                      <FieldTip text="Longest horizon, in daily bars. There is no separate horizon step." />
                     </label>
                     <input {...register("horizon_max")} type="number" className={inputClass} />
                     {errors.horizon_max && (
@@ -442,54 +586,108 @@ export default function LabelingOptimizerTechnical() {
                   <div>
                     <label className={labelClass}>
                       TP grid steps
-                      <FieldTip text="How many evenly spaced take-profit values to evaluate between TP min and max." />
+                      <FieldTip text="How many inclusive take-profit levels to evaluate between the minimum and the maximum." />
                     </label>
                     <input {...register("grid_tp_steps")} type="number" className={inputClass} />
                   </div>
                   <div>
                     <label className={labelClass}>
                       SL grid steps
-                      <FieldTip text="How many evenly spaced stop-loss values to evaluate between SL min and max." />
+                      <FieldTip text="How many inclusive stop-loss levels to evaluate between the minimum and the maximum." />
                     </label>
                     <input {...register("grid_sl_steps")} type="number" className={inputClass} />
                   </div>
                   <div>
                     <label className={labelClass}>
                       Minimum trades
-                      <FieldTip text="Discard labeling configs that produce fewer closed trades than this floor — reduces noisy winners." />
+                      <FieldTip text="A cell is eligible only when counted trades reach this number. Counted trades are take-profit and stop exits. Expiries are not counted. The CNN suitability flag is a separate 800-trade rule and is not this minimum." />
                     </label>
                     <input {...register("min_trades")} type="number" className={inputClass} />
                   </div>
                   <div>
                     <label className={labelClass}>
                       Fee rate (% per side)
-                      <FieldTip text="Round-trip friction applied per trade side when ranking results (e.g. 0.1 = 0.1%)." />
+                      <FieldTip text="Percent per side. The round trip is twice this fee plus a fixed 0.01% spread. 0.1 means 0.1% per side, which is 0.21% round trip." />
                     </label>
                     <input {...register("fee_rate_pct")} type="number" step="0.01" className={inputClass} />
                   </div>
                   <div>
                     <label className={labelClass}>
                       Objective
-                      <FieldTip text="Primary metric used to rank labeling configs after the sweep completes." />
+                      <FieldTip text="The column that ranks eligible cells. Sharpe here is a trade-level ratio, not a daily portfolio Sharpe. Take-profit share excludes expiries. Drawdown is realised linear equity." />
                     </label>
                     <select {...register("objective")} className={inputClass}>
-                      <option value="max_cagr">Maximize CAGR</option>
-                      <option value="max_sharpe">Maximize Sharpe</option>
-                      <option value="max_winrate">Maximize win rate</option>
-                      <option value="min_drawdown">Minimize max drawdown</option>
+                      <option value="max_cagr">Maximise compounded CAGR</option>
+                      <option value="max_sharpe">Maximise trade-level Sharpe</option>
+                      <option value="max_winrate">Maximise take-profit share</option>
+                      <option value="min_drawdown">Minimise realised linear drawdown</option>
                     </select>
                   </div>
                 </div>
               </div>
             </StepSection>
+          </div>
 
-            {error && (
-              <div className="rounded-lg border border-red-500/30 bg-red-500/10 p-3">
-                <p className="text-xs text-red-300">{error}</p>
+          {pilot ? (
+            <ConfigSide
+              action={
+                <div className="space-y-2">
+                  <button
+                    type="submit"
+                    data-help="opt-run"
+                    disabled={isSubmitting || selectedSymbols.length === 0}
+                    className={`${toolUI.primaryBtn} w-full border border-white/25`}
+                  >
+                    {isSubmitting ? (
+                      <>
+                        <div className="h-4 w-4 animate-spin rounded-full border-2 border-[#0a0a0a]/30 border-t-[#0a0a0a]" />
+                        Starting…
+                      </>
+                    ) : (
+                      <>
+                        Optimize labels <RunCost tool="labeling-optimizer" params={pricingParams} />
+                        <ArrowRight className="h-4 w-4" />
+                      </>
+                    )}
+                  </button>
+                  <RunCostHint tool="labeling-optimizer" params={pricingParams} className="text-center" />
+                </div>
+              }
+            >
+              <div className="space-y-3">
+                <SearchPlan
+                  symbol={selectedSymbols[0] || ""}
+                  start={startIso}
+                  end={endIso}
+                  reserve={reserveEval}
+                  selectionEnd={selectionEnd}
+                  tpMin={tpMin}
+                  tpMax={tpMax}
+                  tpSteps={tpSteps}
+                  slMin={slMin}
+                  slMax={slMax}
+                  slSteps={slSteps}
+                  horizonMin={horizonMin}
+                  horizonMax={horizonMax}
+                  objective={objective}
+                  minTrades={minTrades}
+                  feePct={feePct}
+                  blocker={blocker}
+                />
+                {error ? (
+                  <div className="rounded-lg border border-red-500/30 bg-red-500/10 p-3">
+                    <p className="text-xs text-red-300">{error}</p>
+                  </div>
+                ) : null}
               </div>
-            )}
-
+            </ConfigSide>
+          ) : (
             <div className="space-y-2">
+              {error ? (
+                <div className="rounded-lg border border-red-500/30 bg-red-500/10 p-3">
+                  <p className="text-xs text-red-300">{error}</p>
+                </div>
+              ) : null}
               <button
                 type="submit"
                 data-help="opt-run"
@@ -510,7 +708,9 @@ export default function LabelingOptimizerTechnical() {
               </button>
               <RunCostHint tool="labeling-optimizer" params={pricingParams} className="text-center" />
             </div>
+          )}
       </form>
+      {pilot ? <OptimizerConfigAssist /> : null}
     </div>
   );
 }

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { HIDE_RESEARCH_START_KEY, readHideResearchStart, writeHideResearchStart } from "./researchStartPrefs";
+import { hideResearchStartKey, readHideResearchStart, writeHideResearchStart } from "./researchStartPrefs";
 
 test("hide research start prefs round-trip", () => {
   const store = new Map<string, string>();
@@ -15,10 +15,12 @@ test("hide research start prefs round-trip", () => {
   };
   Object.defineProperty(globalThis, "localStorage", { value: ls, configurable: true });
 
-  writeHideResearchStart(true);
-  assert.equal(readHideResearchStart(), true);
-  assert.equal(store.get(HIDE_RESEARCH_START_KEY), "1");
-  writeHideResearchStart(false);
-  assert.equal(readHideResearchStart(), false);
-  assert.equal(store.get(HIDE_RESEARCH_START_KEY), "0");
+  writeHideResearchStart("account-a", true);
+  assert.equal(readHideResearchStart("account-a"), true);
+  assert.equal(readHideResearchStart("account-b"), false);
+  assert.equal(store.get(hideResearchStartKey("account-a")), "1");
+  assert.equal(store.has("convolve:hide-research-start"), false);
+  writeHideResearchStart("account-a", false);
+  assert.equal(readHideResearchStart("account-a"), false);
+  assert.equal(store.get(hideResearchStartKey("account-a")), "0");
 });

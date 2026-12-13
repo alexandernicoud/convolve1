@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
+import { useAuth } from "@/context/AuthContext";
 import { cn } from "@/lib/utils";
 import { dashboardCard } from "@/components/dashboard/dashboardCard";
 import { Bone, LoadingRegion, SkeletonRows, SkeletonStatGrid } from "@/components/skeleton/Skeleton";
@@ -52,11 +53,12 @@ function StatusBar({ children, tone }: { children: ReactNode; tone: "warn" | "er
 const SECONDARY_COLS: Record<number, string> = { 2: "repeat(2, minmax(0,1fr))", 3: "repeat(3, minmax(0,1fr))", 4: "minmax(0,1.15fr) minmax(0,1fr) minmax(0,0.9fr) minmax(0,1.15fr)" };
 
 export function FleetOverview() {
+  const accountId = useAuth().user?.id ?? null;
   const [range, setRange] = useState<FleetRange>("1W");
   const [mode, setMode] = useState<ChartMode>("pnl");
   const [breakdown, setBreakdown] = useState(false);
   const [hovered, setHovered] = useState<string | null>(null);
-  const [showFleet, setShowFleet] = useState(() => readHideResearchStart());
+  const [showFleet, setShowFleet] = useState(() => readHideResearchStart(accountId));
   const fleet = useFleet(range);
   const now = useNow(5000);
   const [rootRef, size] = useElementSize<HTMLDivElement>();

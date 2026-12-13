@@ -1,17 +1,21 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { ArrowRight, Loader2, Play, RotateCcw, Search } from "lucide-react";
+import { BalancedRows, ComparisonMeter, ReferenceScale, WarningNote, WorkspaceInfo, fieldSubtle, workspaceSurface } from "@/features/workspace";
 import { improveApi, internalModelsApi, type ImproveExperiment, type ImproveSession, type InternalModel } from "@/lib/api";
 import { RunCost } from "@/components/RunCostHint";
 import { btn, btnSm, cx, EmptyState, surface } from "@/features/review/components/primitives";
+import { labelingTag, modelListLabel } from "@/features/review/lib/naming";
 import { fmtInt, fmtNum, fmtPct, MISSING } from "@/lib/viz/format";
 import { ToolIntro } from "@/components/workspace/ToolUI";
-import { VARIANT_COPY, type Variant } from "./variants";
+import { VARIANT_COPY, type Variant, type VariantKey } from "./variants";
+import { useImproveNav } from "./improveNav";
+import { scopedPath } from "@/features/research/pilotRoutes";
 import { changeLines, experimentTitle, VERDICT_COPY } from "./workspace";
 
-export function Shell({ children, intro }: { children: React.ReactNode; intro?: React.ReactNode }) {
+export function Shell({ children, intro, className }: { children: React.ReactNode; intro?: React.ReactNode; className?: string }) {
   return (
-    <div className="mx-auto w-full max-w-[90rem] space-y-4 pb-12">
+    <div className={cx("mx-auto w-full max-w-[90rem] space-y-4 pb-12", className)}>
       {intro ?? (
         <div data-help="improve-why">
           <ToolIntro>Diagnose a model, test one controlled change at a time against it, and keep only what clearly helps.</ToolIntro>
@@ -33,8 +37,22 @@ export function Fact({ k, v }: { k: string; v: React.ReactNode }) {
 
 // ---------------------------------------------------------------- model selection
 
-export function modelName(m: Pick<InternalModel, "display_name" | "auto_name" | "name" | "model_id">): string {
-  return (m.display_name || m.auto_name || m.name || m.model_id).replace(/\.keras$/i, "");
+export function modelName(
+  m: Pick<
+    InternalModel,
+    | "display_name"
+    | "auto_name"
+    | "name"
+    | "model_id"
+    | "symbols"
+    | "timeframe"
+    | "kind"
+    | "take_profit_fraction"
+    | "stop_loss_fraction"
+    | "horizon_bars"
+  >,
+): string {
+  return modelListLabel(m);
 }
 
 function stocks(symbols?: string | null): string | null {
@@ -60,7 +78,7 @@ function quickHealth(m: InternalModel): { text: string; tone: "ok" | "warn" | "m
   return { text: `Validation accuracy ${fmtPct(va, 1)}`, tone: "ok" };
 }
 
-export function ModelPicker({ onPick }: { onPick: (runId: string) => void }) {
+export function ModelPicker({ onPick, pilot = false }: { onPick: (runId: string) => void; pilot?: boolean }) {
   const [models, setModels] = useState<InternalModel[] | null>(null);
   const [q, setQ] = useState("");
   const [limit, setLimit] = useState(9);
@@ -83,8 +101,27 @@ export function ModelPicker({ onPick }: { onPick: (runId: string) => void }) {
   const originals = trained.filter((m) => m.lifecycle !== "candidate" && match(m));
   const candidates = trained.filter((m) => m.lifecycle === "candidate" && match(m));
 
+  if (pilot) {
+    return (
+      <PilotLibrary
+        models={models}
+        trained={trained}
+        originals={originals}
+        candidates={candidates}
+        q={q}
+        setQ={setQ}
+        limit={limit}
+        setLimit={setLimit}
+        technical={technical}
+        setTechnical={setTechnical}
+        onPick={onPick}
+      />
+    );
+  }
+
   return (
     <Shell
+      className={pilot ? "cv-workspace" : undefined}
       intro={
         <div data-help="improve-why">
           <ToolIntro>
@@ -101,7 +138,7 @@ export function ModelPicker({ onPick }: { onPick: (runId: string) => void }) {
         <EmptyState
           title="No trained models yet"
           body="Train a model first. Improve then diagnoses it and runs controlled experiments against it."
-          action={<Link to="/tools/trainer" className={btn}>Open the Trainer</Link>}
+          action={<Link to={scopedPath(pilot, "/tools/trainer")} className={btn}>Open the Trainer</Link>}
         />
       ) : (
         <>
@@ -183,6 +220,304 @@ function ModelCard({ m, technical, cta, onPick }: { m: InternalModel; technical:
   );
 }
 
+const ARCHITECTURE_NAME: Record<string, string> = {
+  "convolve-cnn-v1": "Convolve standard CNN",
+  "convolve-cnn-compact-v1": "Compact",
+  "convolve-cnn-balanced-v1": "Balanced (experimental)",
+  "convolve-cnn-deep-v1": "Higher capacity (experimental)",
+  "convolve-cnn-dense32-v1": "v1 with a 32-unit dense layer (experimental)",
+  "convolve-cnn-gap-v1": "Regularized GAP CNN (experimental)",
+  "convolve-resnet18-v1": "ResNet18-style (experimental)",
+  "convolve-efficientnet-b0-v1": "EfficientNet-B0 (experimental)",
+};
+
+const MONITOR_NAME: Record<string, string> = {
+  val_loss: "validation loss",
+  val_accuracy: "validation accuracy",
+  val_auc: "validation ROC-AUC",
+  loss: "training loss",
+  accuracy: "training accuracy",
+};
+
+function finite(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function unitInterval(value: unknown): number | null {
+  const n = finite(value);
+  return n != null && n >= 0 && n <= 1 ? n : null;
+}
+
+function architectureName(id?: string | null): string | null {
+  if (!id) return null;
+  return ARCHITECTURE_NAME[id] ?? id;
+}
+
+function variantLabel(key?: string | null): string | null {
+  if (!key) return null;
+  return key in VARIANT_COPY ? VARIANT_COPY[key as VariantKey].label : key;
+}
+
+function PilotLibrary({
+  models,
+  trained,
+  originals,
+  candidates,
+  q,
+  setQ,
+  limit,
+  setLimit,
+  technical,
+  setTechnical,
+  onPick,
+}: {
+  models: InternalModel[] | null;
+  trained: InternalModel[];
+  originals: InternalModel[];
+  candidates: InternalModel[];
+  q: string;
+  setQ: (q: string) => void;
+  limit: number;
+  setLimit: (fn: (n: number) => number) => void;
+  technical: boolean;
+  setTechnical: (v: boolean) => void;
+  onPick: (runId: string) => void;
+}) {
+  return (
+    <Shell className="cv-workspace" intro={<></>}>
+      {!models ? (
+        <p className="flex items-center gap-2 text-[13px] text-[#FAFAFA]/55">
+          <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> Loading models
+        </p>
+      ) : !trained.length ? (
+        <div className={cx(workspaceSurface, "flex flex-wrap items-center justify-between gap-3 px-4 py-3")}>
+          <p className="text-[13px] text-[#FAFAFA]/70">No trained models yet. Train a model, then improve it here.</p>
+          <Link to={scopedPath(true, "/tools/trainer")} className={fieldSubtle}>
+            Open the Trainer
+          </Link>
+        </div>
+      ) : (
+        <>
+          <div className="flex flex-wrap items-center gap-3">
+            <label className="relative min-w-[16rem] flex-1">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#FAFAFA]/35" aria-hidden />
+              <input
+                value={q}
+                onChange={(e) => setQ(e.target.value)}
+                placeholder="Search by name, stock or tag"
+                aria-label="Search models"
+                className="h-10 w-full rounded-lg border border-[#2E2E2E] bg-[#141414] pl-9 pr-3 text-[14px] text-[#FAFAFA] placeholder:text-[#FAFAFA]/35 focus:border-[#FAFAFA]/45 focus:outline-none focus:ring-1 focus:ring-[#FAFAFA]/25"
+              />
+            </label>
+            <label className="flex items-center gap-2 text-[13px] text-[#FAFAFA]/70">
+              <input type="checkbox" checked={technical} onChange={(e) => setTechnical(e.target.checked)} /> Show technical details
+            </label>
+            <span className="inline-flex items-center gap-1.5 text-[13px] text-[#FAFAFA]/55">
+              {q ? `${originals.length} matching` : `${originals.length} models`}
+              <WorkspaceInfo label="How to read these measurements">
+                Validation accuracy is the share of validation charts classified correctly. It is not a model quality score. ROC-AUC is drawn against the 0.5 chance reference only when that value was recorded. Precision has no universal reference, so it is shown as the recorded number. The saved epoch follows the recorded monitor, often validation loss.
+              </WorkspaceInfo>
+            </span>
+          </div>
+
+          <section aria-label="Your models">
+            {originals.length ? (
+              <BalancedRows min={320} max={3} gap={12}>
+                {originals.slice(0, limit).map((m) => (
+                  <LibraryCard key={m.model_id} m={m} library={trained} technical={technical} cta="Improve" onPick={onPick} />
+                ))}
+              </BalancedRows>
+            ) : (
+              <p className="text-[13px] text-[#FAFAFA]/55">No models match “{q}”.</p>
+            )}
+            {originals.length > limit ? (
+              <button type="button" className={cx(fieldSubtle, "mt-3")} onClick={() => setLimit((n) => n + 12)}>
+                Show more ({originals.length - limit})
+              </button>
+            ) : null}
+          </section>
+
+          {candidates.length ? (
+            <section aria-label="Undecided experiments">
+              <p className="mb-3 text-[13px] text-[#FAFAFA]/70">Undecided experiments. Opening one returns to its original model.</p>
+              <BalancedRows min={320} max={3} gap={12}>
+                {candidates.slice(0, 12).map((m) => (
+                  <LibraryCard key={m.model_id} m={m} library={trained} technical={technical} cta="Open workspace" onPick={onPick} />
+                ))}
+              </BalancedRows>
+            </section>
+          ) : null}
+        </>
+      )}
+    </Shell>
+  );
+}
+
+function LibraryCard({
+  m,
+  library,
+  technical,
+  cta,
+  onPick,
+}: {
+  m: InternalModel;
+  library: InternalModel[];
+  technical: boolean;
+  cta: string;
+  onPick: (id: string) => void;
+}) {
+  const { train } = useImproveNav();
+  const title = modelName(m);
+  const opaqueTitle = /^lab_\d{8}_\d{6}_[a-f0-9]+$/i.test(title) || /^\d{8}_\d{6}_[a-f0-9]+$/i.test(title);
+  const metrics = m.metrics ?? {};
+  const trainAcc = unitInterval(metrics.accuracy);
+  const valAcc = unitInterval(metrics.val_accuracy);
+  const gap = trainAcc != null && valAcc != null ? trainAcc - valAcc : null;
+  const valAuc = unitInterval(metrics.val_auc);
+  const trainAuc = unitInterval(metrics.auc);
+  const auc = valAuc ?? trainAuc;
+  const aucLabel = valAuc != null ? "Validation ROC-AUC" : "Training ROC-AUC";
+  const valBalanced = unitInterval(metrics.val_balanced_accuracy);
+  const trainBalanced = unitInterval(metrics.balanced_accuracy);
+  const balanced = valBalanced ?? trainBalanced;
+  const balancedLabel = valBalanced != null ? "Validation balanced accuracy" : "Training balanced accuracy";
+  const precision = finite(metrics.val_precision) ?? finite(metrics.precision);
+  const precisionLabel = finite(metrics.val_precision) != null ? "Validation precision" : "Training precision";
+  const prAuc = finite(metrics.val_pr_auc) ?? finite(metrics.pr_auc);
+  const prLabel = finite(metrics.val_pr_auc) != null ? "Validation PR-AUC" : "Training PR-AUC";
+  const valRecall = finite(metrics.val_recall);
+  const labelRecall = finite(metrics.val_label_1_recall) ?? finite(metrics.label_1_recall);
+  const labelRecallName = finite(metrics.val_label_1_recall) != null ? "Validation label-1 recall" : "Label-1 recall";
+  const f1 = finite(metrics.val_f1);
+  const valLoss = finite(metrics.val_loss);
+  const trainLoss = finite(metrics.loss);
+  const hasValidation = [metrics.val_accuracy, metrics.val_auc, metrics.val_pr_auc, metrics.val_balanced_accuracy, metrics.val_precision, metrics.val_loss, metrics.val_recall, metrics.val_f1].some(
+    (v) => typeof v === "number",
+  );
+  const parentId = m.improve?.parent_run_id;
+  const parent = parentId ? library.find((item) => item.training_run_id === parentId || item.model_id === parentId) : undefined;
+  const change = variantLabel(m.improve?.variant_key);
+  const monitor = m.setup?.selection_monitor;
+  const split = finite(m.setup?.val_split);
+  const method = typeof m.setup?.validation_method === "string" ? m.setup.validation_method : null;
+  const config = [
+    stocks(m.symbols),
+    m.timeframe ? TIMEFRAME[m.timeframe] ?? m.timeframe : null,
+    labelingTag(m.take_profit_fraction, m.stop_loss_fraction, m.horizon_bars),
+    architectureName(m.setup?.architecture),
+    m.image_dimension ? `${m.image_dimension} px` : null,
+    finite(metrics.epochs_trained) != null ? `${finite(metrics.epochs_trained)} epochs` : null,
+    split != null || method ? [split != null ? `${fmtPct(split, 0)} held out` : null, method].filter(Boolean).join(" ") : null,
+    monitor ? `saved on ${MONITOR_NAME[monitor] ?? monitor}` : null,
+  ].filter(Boolean);
+  const recorded = (value: number) => (unitInterval(value) != null ? fmtPct(value, 1) : fmtNum(value, 3));
+  const numbers: [string, string][] = [];
+  if (precision != null) numbers.push([precisionLabel, recorded(precision)]);
+  if (prAuc != null) numbers.push([prLabel, fmtNum(prAuc, 3)]);
+  if (valRecall != null) numbers.push(["Validation recall", recorded(valRecall)]);
+  if (labelRecall != null) numbers.push([labelRecallName, recorded(labelRecall)]);
+  if (f1 != null) numbers.push(["Validation F1", recorded(f1)]);
+  if (valLoss != null) numbers.push(["Validation loss", fmtNum(valLoss, 3)]);
+  if (trainLoss != null) numbers.push(["Training loss", fmtNum(trainLoss, 3)]);
+
+  return (
+    <article className={cx(workspaceSurface, "flex h-full flex-col p-4")}>
+      <div className="flex items-start justify-between gap-2">
+        <p className="text-[13px] text-[#FAFAFA]/55">Trainer</p>
+        {m.lifecycle === "kept" ? (
+          <span className="shrink-0 text-[13px] text-[#FAFAFA]/80">Kept{m.improve?.preferred ? " · preferred" : ""}</span>
+        ) : m.lifecycle === "candidate" ? (
+          <span className="shrink-0 text-[13px] text-[#FCD34D]">Undecided</span>
+        ) : null}
+      </div>
+      <h2 className="mt-1 line-clamp-2 text-[16px] font-medium leading-snug text-[#FAFAFA]" title={title}>
+        {opaqueTitle ? "Trainer model" : title}
+      </h2>
+      <p className="mt-1 text-[13px] leading-relaxed text-[#FAFAFA]/70">{config.length ? config.join(" · ") : "Instrument and configuration were not recorded with this model."}</p>
+      {created(m.created_at) ? <p className="mt-1 text-[13px] text-[#FAFAFA]/45">{created(m.created_at)}</p> : null}
+      {technical ? <p className="mt-1 font-digits text-[13px] text-[#FAFAFA]/45">{m.training_run_id}</p> : null}
+
+      {parentId ? (
+        <div className="mt-3 flex items-start gap-2 text-[13px] leading-snug text-[#FAFAFA]/75" aria-label="Experiment lineage">
+          <span className="min-w-0 flex-1 rounded-md border border-[#2E2E2E] bg-[#141414] px-2 py-1" title={technical ? parentId : undefined}>
+            {parent ? modelName(parent) : "Original model"}
+          </span>
+          <ArrowRight className="mt-1.5 h-3.5 w-3.5 shrink-0 text-[#FAFAFA]/55" aria-hidden />
+          <span className="min-w-0 flex-1 rounded-md border border-[#2E2E2E] px-2 py-1">{change ?? "Experiment"}</span>
+        </div>
+      ) : null}
+
+      <div className="mt-3 space-y-3">
+        {trainAcc != null && valAcc != null ? (
+          <div className="space-y-2">
+            <ComparisonMeter label="Training accuracy" value={trainAcc} />
+            <ComparisonMeter label="Validation accuracy" value={valAcc} tone="mint" />
+            <p className={cx("text-[13px]", gap != null && gap > 0.1 ? "text-[#FCD34D]" : "text-[#FAFAFA]/70")}>
+              Train − validation {fmtPct(gap ?? 0, 1)}
+            </p>
+          </div>
+        ) : valAcc != null ? (
+          <div className="space-y-2">
+            <ComparisonMeter label="Validation accuracy" value={valAcc} tone="mint" />
+            <p className="text-[13px] text-[#FAFAFA]/70">Training accuracy was not recorded.</p>
+          </div>
+        ) : trainAcc != null ? (
+          <p className="text-[13px] text-[#FAFAFA]/70">Training accuracy {fmtPct(trainAcc, 1)}. Validation accuracy was not recorded.</p>
+        ) : null}
+
+        {auc != null ? (
+          <div>
+            <div className="mb-1 flex items-baseline justify-between gap-2 text-[13px]">
+              <span className="text-[#FAFAFA]/70">{aucLabel}</span>
+              <span className="font-digits tabular-nums text-[#FAFAFA]">{fmtNum(auc, 3)}</span>
+            </div>
+            <ReferenceScale value={auc} referenceLabel="Chance 0.5" referenceTitle="A ranking with no information scores 0.5" />
+          </div>
+        ) : null}
+
+        {balanced != null ? (
+          <div>
+            <div className="mb-1 flex items-baseline justify-between gap-2 text-[13px]">
+              <span className="text-[#FAFAFA]/70">{balancedLabel}</span>
+              <span className="font-digits tabular-nums text-[#FAFAFA]">{fmtPct(balanced, 1)}</span>
+            </div>
+            <ReferenceScale value={balanced} referenceLabel="Chance 0.5" referenceTitle="Balanced accuracy of a chance classifier is 0.5" />
+          </div>
+        ) : null}
+
+        {numbers.length ? (
+          <p className="text-[13px] leading-relaxed text-[#FAFAFA]/70">
+            {numbers.map(([label, value], index) => (
+              <span key={label}>
+                {index ? " · " : null}
+                {label} <span className="font-digits tabular-nums text-[#FAFAFA]">{value}</span>
+              </span>
+            ))}
+          </p>
+        ) : null}
+
+        {gap != null && gap > 0.1 ? (
+          <WarningNote>Training accuracy exceeds validation by {fmtPct(gap, 1)}.</WarningNote>
+        ) : null}
+        {!hasValidation ? <WarningNote>No validation metrics were recorded for this model.</WarningNote> : null}
+      </div>
+
+      <div className="mt-auto flex flex-wrap items-center gap-2 pt-4">
+        <Link to={train(m.training_run_id!)} className={fieldSubtle}>
+          Inspect
+        </Link>
+        <button
+          type="button"
+          onClick={() => onPick(m.training_run_id!)}
+          className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#FAFAFA] px-3 text-[13px] font-medium text-[#08090b] transition hover:bg-white"
+        >
+          {cta} <ArrowRight className="h-3.5 w-3.5" aria-hidden />
+        </button>
+      </div>
+    </article>
+  );
+}
+
 // ---------------------------------------------------------------- evidence
 
 export function NoiseStrip({
@@ -192,6 +527,7 @@ export function NoiseStrip({
   launching,
   blocked,
   onConfigure,
+  pilot = false,
 }: {
   ws: ImproveSession;
   seed: Variant | null;
@@ -199,10 +535,11 @@ export function NoiseStrip({
   launching: boolean;
   blocked: boolean;
   onConfigure: (v: Variant) => void;
+  pilot?: boolean;
 }) {
   const n = ws.noise;
   return (
-    <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/[0.08] bg-white/[0.02] px-4 py-3" data-help="improve-noise">
+    <div className={cx("flex flex-wrap items-center justify-between gap-3 rounded-xl px-4 py-3", pilot ? "border border-[#2E2E2E] bg-[#141414]" : "border border-white/[0.08] bg-white/[0.02]")} data-help="improve-noise">
       <div className="flex min-w-0 items-center gap-3">
         <div className="flex gap-1" aria-hidden>
           {Array.from({ length: Math.max(n.required, n.baseline_runs) }, (_, i) => (
@@ -292,6 +629,7 @@ export function RestoreButton({ runId, onDone }: { runId: string; onDone: () => 
 // ---------------------------------------------------------------- advanced
 
 export function ResultsTable({ ws }: { ws: ImproveSession }) {
+  const { train } = useImproveNav();
   const done = ws.experiments.filter((e) => e.metrics && e.group !== "failed");
   const a = ws.anchor.metrics;
   return (
@@ -329,7 +667,7 @@ export function ResultsTable({ ws }: { ws: ImproveSession }) {
               {done.map((e) => (
                 <tr key={e.run_id} className={cx("border-b border-white/[0.05] align-top", e.lifecycle === "archived" && "opacity-55")}>
                   <td className="max-w-[300px] py-2.5 pr-3">
-                    <Link className="text-white/85 hover:underline" to={`/tools/trainer/runs/${e.run_id}`}>
+                    <Link className="text-white/85 hover:underline" to={train(e.run_id)}>
                       {experimentTitle(e, VARIANT_COPY)}
                     </Link>
                     <p className="truncate text-[11.5px] text-white/40">{changeLines(e).join("; ") || "—"}</p>

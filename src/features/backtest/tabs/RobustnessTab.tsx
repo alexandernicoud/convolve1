@@ -91,9 +91,9 @@ export default function RobustnessTab() {
           <ChartFrame
             title="Calibration"
             note="Observed label-1 rate against mean predicted probability, per probability decile with ≥1 chart. On the diagonal = calibrated."
-            height={260}
+            height={300}
           >
-            {!calib.length ? <ChartPlaceholder height={260}>No populated probability bins.</ChartPlaceholder> : (
+            {!calib.length ? <ChartPlaceholder height={300}>No populated probability bins.</ChartPlaceholder> : (
               <ResponsiveContainer width="100%" height="100%">
                 <ScatterChart margin={{ top: 6, right: 12, bottom: 16, left: 4 }}>
                   <CartesianGrid {...gridProps} />

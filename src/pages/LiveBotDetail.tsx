@@ -9,6 +9,7 @@ import { formatConfidence, formatSignal } from "@/components/dashboard/dashboard
 import { cn } from "@/lib/utils";
 import { LoadingRegion, SkeletonChart, SkeletonPanel, SkeletonStatGrid } from "@/components/skeleton/Skeleton";
 import Button from "@/components/ui/button";
+import { BotMonitorPilot } from "@/features/deploy/pilot/BotMonitorPilot";
 
 function fmtMoney(n: number) {
   const sign = n >= 0 ? "+" : "−";
@@ -42,7 +43,7 @@ function calendarDaysHeld(entryDate: string, exitDate: string | null | undefined
   return Math.max(0, Math.round((b - a) / 86400000));
 }
 
-export default function LiveBotDetail() {
+export default function LiveBotDetail({ pilot = false }: { pilot?: boolean } = {}) {
   const { botId } = useParams<{ botId: string }>();
   const navigate = useNavigate();
   const [data, setData] = useState<BotTradingDetailFull | null>(null);
@@ -104,7 +105,7 @@ export default function LiveBotDetail() {
     setError(null);
     try {
       await botsApi.archiveBot(botId);
-      navigate("/dashboard");
+      navigate(pilot ? "/tools/deploy" : "/archive/dashboard");
     } catch (e) {
       setError(e instanceof Error ? e.message : "Archive failed.");
     } finally {
@@ -116,8 +117,8 @@ export default function LiveBotDetail() {
     return (
       <div className="p-6 text-white">
         <p>Invalid bot.</p>
-        <Link to="/dashboard" className="text-white/80 hover:underline">
-          Back to dashboard
+        <Link to={pilot ? "/tools/deploy" : "/archive/dashboard"} className="text-white/80 hover:underline">
+          {pilot ? "Back to Deploy" : "Back to dashboard"}
         </Link>
       </div>
     );
@@ -136,11 +137,33 @@ export default function LiveBotDetail() {
   const canClose = ls !== "closed" && ls !== "archived";
   const canArchive = ls !== "archived";
 
+  if (pilot) {
+    return (
+      <BotMonitorPilot
+        botId={botId}
+        data={data}
+        loading={loading && !data}
+        error={error}
+        notice={notice}
+        actionLoading={actionLoading}
+        canPause={canPause}
+        canResume={canResume}
+        canClose={canClose}
+        canArchive={canArchive}
+        onRun={() => void runAction("run", () => botsApi.runNow(botId))}
+        onPause={() => void runAction("pause", () => botsApi.pauseBot(botId))}
+        onResume={() => void runAction("resume", () => botsApi.resumeBot(botId))}
+        onClose={() => void runAction("close", () => botsApi.closeBot(botId))}
+        onArchive={() => void runArchive()}
+      />
+    );
+  }
+
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-auto p-4">
       <div className="mb-4 flex shrink-0 items-center gap-3">
         <Link
-          to="/dashboard"
+          to="/archive/dashboard"
           className="inline-flex items-center gap-1.5 rounded-md border border-white/10 px-2 py-1.5 text-[12px] font-medium text-white/80 hover:bg-white/5 hover:text-white"
         >
           <ArrowLeft className="h-3.5 w-3.5" /> Dashboard

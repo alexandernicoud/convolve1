@@ -1,0 +1,48 @@
+/*
+ * Opt-in workspace variables. They apply only under .cv-workspace.
+ * Classic pages do not use this class, so their appearance is unchanged.
+ */
+.cv-workspace {
+  --cv-canvas: #050505;
+  --cv-surface: #0d0d0d;
+  --cv-elevated: #141414;
+  --cv-border: #2e2e2e;
+  --cv-text: #fafafa;
+  --cv-text-secondary: rgb(250 250 250 / 0.7);
+  --cv-text-muted: rgb(250 250 250 / 0.55);
+  --cv-accent: #a6ecc8;
+  --cv-comparison: #c4b5fd;
+  --cv-warning: #fcd34d;
+  --cv-error: #fca5a5;
+  --cv-focus: rgb(166 236 200 / 0.7);
+  --cv-chart-grid: rgb(250 250 250 / 0.08);
+  --cv-chart-axis: rgb(250 250 250 / 0.22);
+  --cv-radius-panel: 0.75rem;
+  --cv-radius-section: 1rem;
+  --cv-space-card: 0.5rem;
+}
+
+/*
+ * Desktop configuration viewport. The shell pane stops scrolling so the left column
+ * and the right overview are separate scrollports. No sticky offset and no transform.
+ */
+@media (min-width: 1024px) {
+  [data-scroll-pane][data-config-scroll="split"] {
+    overflow: hidden;
+  }
+  [data-scroll-pane][data-config-scroll="split"] > div {
+    display: flex;
+    height: 100%;
+    min-height: 0;
+    flex-direction: column;
+    overflow: hidden;
+    padding-bottom: 0;
+  }
+  [data-scroll-pane][data-config-scroll="split"] > div > :last-child {
+    display: flex;
+    min-height: 0;
+    flex: 1 1 auto;
+    flex-direction: column;
+    overflow: hidden;
+  }
+}

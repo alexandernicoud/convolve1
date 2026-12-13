@@ -22,11 +22,11 @@ export const METHOD_GUIDE: Record<Method, { what: string; read: string }> = {
   },
   saliency: {
     what: "For every pixel: how much the prediction would change if that pixel changed slightly. It is very detailed but noisy.",
-    read: "Bright pixels are the ones the prediction is most sensitive to. Look for clusters, not isolated specks; scattered dots are mostly noise.",
+    read: "Stronger attribution (magenta → orange → yellow on the colourbar) marks pixels the prediction is most sensitive to. Look for clusters, not isolated specks; scattered dots are mostly noise.",
   },
   smoothgrad: {
     what: "Saliency averaged over many slightly noisy copies of the chart. Same question as Saliency, with much of the noise removed.",
-    read: "Bright areas are where the model is consistently sensitive. If it agrees with Grad-CAM, you can trust the pattern more.",
+    read: "Stronger attribution (magenta → orange → yellow) marks where the model is consistently sensitive. If it agrees with Grad-CAM, you can trust the pattern more.",
   },
   occlusion: {
     what: "A direct experiment: a white patch is slid over the chart, and the model's confidence is measured each time.",
@@ -300,7 +300,8 @@ function ViewPane({
   const { res, err, loading } = state;
   const m = view.method;
   const map = m !== "activations" ? res?.maps[m] ?? null : null;
-  const palette = m === "occlusion" ? "diverging" : "sequential";
+  // Saliency family uses the shared LO purple→yellow heat scale; Grad-CAM keeps sequential.
+  const palette = m === "occlusion" ? "diverging" : m === "saliency" || m === "smoothgrad" ? "heat" : "sequential";
   const classes = Array.from({ length: context.model.n_classes }, (_, c) => c);
 
   return (

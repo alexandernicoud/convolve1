@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <!--
-      Pre-paint cover for /homepage-v2 BrandIntro: must paint black before React
+      Pre-paint cover for the homepage BrandIntro: must paint black before React
       so the homepage never flashes. Cleared by BrandIntro via useLayoutEffect.
     -->
     <style>
@@ -118,7 +118,7 @@
       (function () {
         try {
           if (
-            location.pathname === "/homepage-v2" &&
+            (location.pathname === "/" || location.pathname === "") &&
             sessionStorage.getItem("convolve-v2-brand-intro-played") !== "1" &&
             !window.matchMedia("(prefers-reduced-motion: reduce)").matches
           ) {
@@ -130,7 +130,7 @@
     <script>
       (function () {
         try {
-          var raw = localStorage.getItem("convolve:accent") || "default";
+          var raw = "default";
           var map = { original: "default", ice: "blue", mint_old: "mint", violet: "lavender", emerald: "mint", orange: "peach" };
           var id = map[raw] || raw;
           var hex = {

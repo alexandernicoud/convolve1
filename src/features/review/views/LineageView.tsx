@@ -7,6 +7,7 @@ import { collapseLeafGroups, lineageOf, NODE_KIND_LABEL, RELATION_LABEL, simplif
 import { edgePath, LAYOUT, layoutGraph } from "../lib/graphLayout";
 import { nodeActions } from "../lib/nodeActions";
 import { useRunRoute } from "../components/assets";
+import { useResearchPilot } from "@/features/research/pilotScope";
 import { DataTable, type Column } from "../components/DataTable";
 import { btn, Chip, cx, EmptyState, ProvenanceBadge, ProvenanceGlyph, surface } from "../components/primitives";
 
@@ -306,6 +307,7 @@ function GraphCanvas({
 }) {
   const { find, modelFor } = useReview();
   const runRoute = useRunRoute();
+  const pilot = useResearchPilot();
   const layout = useMemo(() => layoutGraph(sub, keys), [sub, keys]);
   const wrap = useRef<HTMLDivElement>(null);
   const [view, setView] = useState({ x: 0, y: 0, k: 1 });
@@ -402,9 +404,10 @@ function GraphCanvas({
               return a?.kind === "dataset" ? a.item : null;
             },
             runRoute,
+            pilot,
           })
         : [],
-    [selNode, sub, modelFor, find, runRoute],
+    [selNode, sub, modelFor, find, runRoute, pilot],
   );
 
   // Relation names on the highlighted lineage only, placed at each target's input, stacked per target.

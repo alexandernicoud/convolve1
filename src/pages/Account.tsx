@@ -12,6 +12,8 @@ import { EarnTab } from "@/features/rewards/EarnTab";
 import type { CreditSummary } from "@/features/credits/model";
 import { AccentPicker } from "@/features/accent/AccentPicker";
 import { readHideResearchStart, writeHideResearchStart } from "@/features/onboarding/researchStartPrefs";
+import { removeDeletedAccountStorage } from "@/session/accountStorage";
+import { purgeAccountHandoffs } from "@/session/handoff";
 
 type DeletionStep = { step: string; ok: boolean; detail: string };
 
@@ -118,7 +120,7 @@ export default function Account() {
             {initialsFromName(displayName || "C")}
           </div>
           <div className="min-w-0 flex-1">
-            <h1 className="truncate text-2xl font-normal tracking-tight sm:text-3xl">{displayName || "Your account"}</h1>
+            <h2 className="truncate text-2xl font-normal tracking-tight sm:text-3xl">{displayName || "Your account"}</h2>
             <p className="truncate text-sm text-white/50">{user.email}</p>
           </div>
           {planName && (
@@ -251,7 +253,8 @@ function OverviewSummary({
 }
 
 function AppearanceCard() {
-  const [hideStart, setHideStart] = useState(readHideResearchStart);
+  const accountId = useAuth().user?.id ?? null;
+  const [hideStart, setHideStart] = useState(() => readHideResearchStart(accountId));
   return (
     <Card title="Appearance" description="Optional accent for buttons, charts and branding. Default keeps the original grey look.">
       <AccentPicker label="Accent colour" />
@@ -263,7 +266,7 @@ function AppearanceCard() {
           onChange={(e) => {
             const v = e.target.checked;
             setHideStart(v);
-            writeHideResearchStart(v);
+            writeHideResearchStart(accountId, v);
           }}
         />
         <span>
@@ -562,7 +565,7 @@ function ExportCard() {
 }
 
 function DeleteCard({ hasPassword, onDeleted }: { hasPassword: boolean; onDeleted: () => void }) {
-  const { verifyPassword, signInWithGoogle, signOut } = useAuth();
+  const { user, verifyPassword, signInWithGoogle, signOut } = useAuth();
   const [open, setOpen] = useState(false);
   const [phrase, setPhrase] = useState("");
   const [password, setPassword] = useState("");
@@ -583,8 +586,11 @@ function DeleteCard({ hasPassword, onDeleted }: { hasPassword: boolean; onDelete
         body: JSON.stringify({ confirm: phrase }),
       });
       if (res.status === 200) {
+        removeDeletedAccountStorage(user?.id);
+        purgeAccountHandoffs(user?.id ?? null);
         try {
-          for (const key of Object.keys(localStorage)) if (key.startsWith("convolve")) localStorage.removeItem(key);
+          localStorage.removeItem("convolve-auth");
+          localStorage.removeItem("convolve-auth-code-verifier");
         } catch {
           /* storage unavailable */
         }

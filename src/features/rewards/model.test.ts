@@ -44,6 +44,8 @@ test("a remembered code survives sign-up but expires", () => {
   const s = memory();
   rememberReferral(s, "ABCD2345", 1000);
   assert.equal(pendingReferral(s, 2000), "ABCD2345");
+  assert.equal(pendingReferral(s, 2000, "account-b", true), "ABCD2345");
+  assert.equal(pendingReferral(s, 2000, "account-a", true), null);
   assert.equal(pendingReferral(s, 1000 + REFERRAL_TTL_MS + 1), null);
   assert.equal(s.getItem(REFERRAL_STORAGE_KEY), null);
   s.setItem(REFERRAL_STORAGE_KEY, "not json");

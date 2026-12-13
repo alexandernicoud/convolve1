@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { registerSessionReset } from "@/session/lifecycle";
 
 /**
  * Displayed progress that keeps moving between server updates.
@@ -38,6 +39,14 @@ function clamp01(v: number): number {
 }
 
 const shared = new Map<string, SmoothState>();
+
+export function clearSmoothProgress(): void {
+  shared.clear();
+}
+
+registerSessionReset("run-progress", () => {
+  clearSmoothProgress();
+});
 
 /**
  * `real` as a 0..1 fraction (values above 1 are read as percent). Returns the fraction to draw.

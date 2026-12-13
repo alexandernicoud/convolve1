@@ -1,11 +1,12 @@
-import { Boxes, Database, GitBranch, GitCompare, LayoutGrid, ListTree, RefreshCw } from "lucide-react";
+import { Boxes, Database, FolderKanban, GitBranch, GitCompare, LayoutGrid, ListTree, RefreshCw } from "lucide-react";
 import { useEffect } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { ReviewProvider, TABS, useReview, type TabId } from "./ReviewContext";
 import { clearAssetDetailCache } from "./useAssetDetail";
 import { formatRelative } from "./lib/format";
 import { btn, cx, PanelTitle, surface } from "./components/primitives";
 import { OverviewView } from "./views/OverviewView";
+import { ExperimentsView } from "./views/ExperimentsView";
 import { ModelsView } from "./views/ModelsView";
 import { DatasetsView } from "./views/DatasetsView";
 import { RunsView } from "./views/RunsView";
@@ -14,14 +15,17 @@ import { LineageView } from "./views/LineageView";
 import { CompareView } from "./views/CompareView";
 import { Inspector } from "./inspector/Inspector";
 import { LoadingRegion, SkeletonPanel, SkeletonStatGrid, SkeletonTable } from "@/components/skeleton/Skeleton";
-import { ToolIntro } from "@/components/workspace/ToolUI";
+import { ResearchPilotScope } from "@/features/research/pilotScope";
+import { scopedPath } from "@/features/research/pilotRoutes";
+import { SearchHubAssist } from "./pilot/searchHubAssistance";
 
 const TAB_META: Record<TabId, { label: string; icon: typeof LayoutGrid }> = {
   overview: { label: "Overview", icon: LayoutGrid },
+  experiments: { label: "Experiments", icon: FolderKanban },
+  lineage: { label: "Lineage graph", icon: GitBranch },
   models: { label: "Models", icon: Boxes },
   datasets: { label: "Datasets", icon: Database },
-  runs: { label: "Runs", icon: ListTree },
-  lineage: { label: "Lineage graph", icon: GitBranch },
+  runs: { label: "All runs", icon: ListTree },
   compare: { label: "Compare", icon: GitCompare },
 };
 
@@ -34,8 +38,10 @@ const FAMILIES = [
   { slug: "analysis", title: "CNN analysis" },
 ];
 
-function Workspace() {
+function Workspace({ pilot = false }: { pilot?: boolean }) {
   const { data, loading, error, reload, tab, setTab, inspected, compare } = useReview();
+  const hub = scopedPath(pilot, "/tools/run-log");
+  const [params, setParams] = useSearchParams();
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -48,8 +54,22 @@ function Workspace() {
     return () => window.removeEventListener("keydown", onKey);
   }, [setTab]);
 
+  // Legacy Phase 4 links used ?tab=overview&experiment= — open Experiments detail instead.
+  useEffect(() => {
+    if (params.get("experiment") && tab === "overview") {
+      setParams(
+        (p) => {
+          p.set("tab", "experiments");
+          return p;
+        },
+        { replace: true },
+      );
+    }
+  }, [params, tab, setParams]);
+
   const count: Partial<Record<TabId, number>> = data
     ? {
+        experiments: (data.experiments ?? []).filter((e) => !e.archived).length,
         models: data.models.length,
         datasets: data.datasets.length,
         runs: data.runs.filter((r) => !producedListedAsset(r, data)).length,
@@ -59,12 +79,9 @@ function Workspace() {
     : {};
 
   return (
-    <div className={cx("pb-6 transition-[padding]", inspected && "xl:pr-[min(560px,90vw)]")}>
-      <ToolIntro className="mb-3">
-        Every stock, label search, dataset, model, analysis, test set, backtest and bot you created, connected by the lineage the tools recorded. Click a node to trace it
-        and to analyse, backtest, deploy or improve it.
-      </ToolIntro>
-      <div className="sticky top-0 z-20 mb-5 flex flex-wrap items-end justify-between gap-x-6 gap-y-2 border-b border-white/[0.1] bg-black">
+    <div className={cx(pilot && "cv-workspace", "pb-6 transition-[padding]", inspected && "xl:pr-[min(560px,90vw)]")}>
+      {pilot ? <SearchHubAssist tab={tab} /> : null}
+      <div className={cx(pilot ? "relative z-10" : "sticky top-0 z-20", "mb-4 flex flex-wrap items-end justify-between gap-x-6 gap-y-2 border-b border-white/[0.1] bg-black")}>
         <nav className="-mb-px flex flex-wrap" role="tablist" aria-label="Search Hub sections">
           {TABS.map((t, i) => {
             const M = TAB_META[t];
@@ -78,14 +95,16 @@ function Workspace() {
                 title={`${M.label} (${i + 1})`}
                 onClick={() => setTab(t)}
                 className={cx(
-                  "inline-flex items-center gap-2 border-b-2 px-3.5 pb-3 pt-3 text-[14px] font-medium transition first:pl-1 focus:outline-none focus-visible:text-white",
+                  "inline-flex items-center gap-2 border-b-2 px-3 pb-2.5 pt-2.5 text-[13.5px] font-medium transition first:pl-1 focus:outline-none focus-visible:text-white",
                   active ? "border-white text-white" : "border-transparent text-white/45 hover:text-white/85",
                 )}
               >
-                <M.icon className={cx("h-4 w-4", active ? "text-white" : "text-white/40")} />
+                <M.icon className={cx("h-3.5 w-3.5", active ? "text-white" : "text-white/40")} />
                 {M.label}
                 {count[t] ? (
-                  <span className={cx("font-digits text-[12.5px] tabular-nums", active ? "text-white/60" : "text-white/30")}>{count[t]}</span>
+                  <span className={cx("font-digits text-[12px] tabular-nums", active ? "text-white/60" : "text-white/30")}>
+                    {count[t]}
+                  </span>
                 ) : null}
               </button>
             );
@@ -93,7 +112,7 @@ function Workspace() {
         </nav>
         <div className="flex items-center gap-3 pb-2">
           {data?.generated_at ? (
-            <span className="text-[13px] text-white/40" title={data.sources?.catalog ? "Filesystem + database catalog" : "Filesystem"}>
+            <span className="text-[12.5px] text-white/40" title={data.sources?.catalog ? "Filesystem + database catalog" : "Filesystem"}>
               Updated {formatRelative(data.generated_at)}
               {data.sources?.catalog ? " · incl. catalog" : ""}
             </span>
@@ -133,7 +152,7 @@ function Workspace() {
           </p>
           <div className="mt-5 flex flex-wrap gap-2 pl-4">
             {FAMILIES.map((f) => (
-              <Link key={f.slug} to={`/tools/run-log/${f.slug}`} className={btn}>
+              <Link key={f.slug} to={`${hub}/${f.slug}`} className={btn}>
                 {f.title}
               </Link>
             ))}
@@ -142,6 +161,7 @@ function Workspace() {
       ) : data ? (
         <div role="tabpanel">
           {tab === "overview" && <OverviewView />}
+          {tab === "experiments" && <ExperimentsView />}
           {tab === "models" && <ModelsView />}
           {tab === "datasets" && <DatasetsView />}
           {tab === "runs" && <RunsView />}
@@ -155,10 +175,12 @@ function Workspace() {
   );
 }
 
-export function ReviewWorkspace() {
+export function ReviewWorkspace({ pilot = false }: { pilot?: boolean }) {
   return (
-    <ReviewProvider>
-      <Workspace />
-    </ReviewProvider>
+    <ResearchPilotScope enabled={pilot}>
+      <ReviewProvider>
+        <Workspace pilot={pilot} />
+      </ReviewProvider>
+    </ResearchPilotScope>
   );
 }

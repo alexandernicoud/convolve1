@@ -1,5 +1,6 @@
 import { Bar, BarChart, CartesianGrid, Cell, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { useAccentHex } from "@/features/accent/AccentProvider";
+import { FLEET_LOSS, FLEET_MINT, FLEET_PURPLE, useFleetWorkspaceSkin } from "../skin";
 import { axisProps, gridProps } from "@/components/viz/chartKit";
 import { SEMANTIC } from "@/lib/viz/tokens";
 import type { FleetPayload } from "../api";
@@ -35,8 +36,9 @@ const yTick = { ...axisProps.tick, fontSize: 11 };
 
 export function ContributionPanel({ p, hovered, onHover }: { p: FleetPayload; hovered: string | null; onHover: (id: string | null) => void }) {
   const accent = useAccentHex();
-  const realized = accent;
-  const unrealized = (() => {
+  const skin = useFleetWorkspaceSkin();
+  const realized = skin ? FLEET_MINT : accent;
+  const unrealized = skin ? FLEET_PURPLE : (() => {
     const h = accent.replace("#", "");
     const full = h.length === 3 ? h.split("").map((c) => c + c).join("") : h;
     const n = parseInt(full, 16);
@@ -62,7 +64,7 @@ export function ContributionPanel({ p, hovered, onHover }: { p: FleetPayload; ho
               <ReferenceLine x={0} stroke="rgba(255,255,255,0.25)" />
               <Bar dataKey="value" isAnimationActive={false}>
                 {rows.map((r) => (
-                  <Cell key={r.key} fill={r.value >= 0 ? SEMANTIC.positive : SEMANTIC.negative} fillOpacity={r.kind === "total" ? 0.95 : 0.55} />
+                  <Cell key={r.key} fill={r.value >= 0 ? (skin ? FLEET_MINT : SEMANTIC.positive) : (skin ? FLEET_LOSS : SEMANTIC.negative)} fillOpacity={r.kind === "total" ? 0.95 : 0.55} />
                 ))}
               </Bar>
               <Tooltip content={<DecompTip ccy={ccy} />} cursor={{ fill: "rgba(255,255,255,0.05)" }} isAnimationActive={false} />

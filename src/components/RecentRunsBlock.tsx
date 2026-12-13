@@ -39,9 +39,10 @@ interface RecentRunsBlockProps {
   tool: ToolFilter;
   title?: string;
   maxItems?: number;
+  hrefFor?: (href: string) => string;
 }
 
-export default function RecentRunsBlock({ tool, title = "Recent runs", maxItems = 6 }: RecentRunsBlockProps) {
+export default function RecentRunsBlock({ tool, title = "Recent runs", maxItems = 6, hrefFor }: RecentRunsBlockProps) {
   const runsById = useRunsStore((s) => s.runsById);
   const getRunRoute = useRunsStore((s) => s.getRunRoute);
 
@@ -66,7 +67,7 @@ export default function RecentRunsBlock({ tool, title = "Recent runs", maxItems 
       </div>
       <ul className="space-y-2">
         {rows.map((run) => {
-          const href = getRunRoute(run);
+          const href = hrefFor ? hrefFor(getRunRoute(run)) : getRunRoute(run);
           const canView = run.status === "succeeded" || run.status === "failed" || run.status === "running";
           const dl = run.download_zip_url;
           return (

@@ -2,7 +2,7 @@
  * Human-readable, metadata-derived names. Internal ids are never replaced, only
  * shown as secondary identifiers. User-defined display names always win.
  */
-import type { DatasetListItem, ReviewDataset, ReviewModel, ReviewRun } from "@/lib/api";
+import type { DatasetListItem, InternalModel, ReviewDataset, ReviewModel, ReviewRun } from "@/lib/api";
 import { fracLabel, shortId } from "./format";
 
 export const TOOL_LABELS: Record<string, string> = {
@@ -135,7 +135,34 @@ export function runName(r: ReviewRun, modelTitles?: Map<string, string>): AssetN
     ctx = model ? modelTitles?.get(model) ?? `model ${shortId(model)}` : null;
   }
   const derived = ctx ? `${tool} · ${ctx}` : `${tool} ${shortId(r.id)}`;
-  return { title: r.display_name || derived, derived, opaque: !ctx };
+  const original = r.auto_name && !isOpaqueName(r.auto_name) ? r.auto_name : null;
+  return { title: r.display_name || original || derived, derived, opaque: !ctx && !original };
+}
+
+/**
+ * Picker label for a workspace model: user name, else original/auto name, else market + kind.
+ * Immutable ids stay out of the primary label; callers may append them in titles.
+ */
+export function modelListLabel(
+  m: Pick<
+    InternalModel,
+    | "display_name"
+    | "auto_name"
+    | "name"
+    | "model_id"
+    | "symbols"
+    | "timeframe"
+    | "kind"
+    | "take_profit_fraction"
+    | "stop_loss_fraction"
+    | "horizon_bars"
+  >,
+): string {
+  const named = [m.display_name, m.auto_name, m.name].find((n) => n && !isOpaqueName(stripExt(n)));
+  const head = (m.display_name || named || (m.kind === "uploaded" ? "Uploaded CNN" : "CNN")).replace(/\.keras$/i, "");
+  const market = [formatSymbols(m.symbols), m.timeframe ? m.timeframe.toUpperCase() : null].filter(Boolean).join(" ");
+  const labels = labelingTag(m.take_profit_fraction, m.stop_loss_fraction, m.horizon_bars);
+  return [head, head === market ? null : market || null, labels].filter(Boolean).join(" · ");
 }
 
 /**

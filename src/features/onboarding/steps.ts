@@ -300,7 +300,7 @@ export const TOUR_STEPS: TourStep[] = [
   {
     id: "monitor",
     label: "Monitor",
-    page: "Dashboard",
+    page: "Overview",
     route: "/dashboard",
     nav: {
       target: '[data-tour="nav-monitor"]',

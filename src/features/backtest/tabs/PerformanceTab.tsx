@@ -65,8 +65,8 @@ export default function PerformanceTab() {
   const hold = (tm.holding_bars?.histogram ?? []) as { bars: number; count: number }[];
   const ddScale = series ? niceScale(paddedDomain([0, ...series.map((r) => r.underwater)], { pad: 0.05, clamp: [-1, 0] }), 5, [-1, 0]) : undefined;
 
-  const loading = <ChartLoading height={220} label="Loading equity series" error={failed.equity} onRetry={retry} />;
-  const tradesLoading = <ChartLoading height={220} label="Loading trades" error={failed.trades} onRetry={retry} />;
+  const loading = <ChartLoading height={260} label="Loading equity series" error={failed.equity} onRetry={retry} />;
+  const tradesLoading = <ChartLoading height={260} label="Loading trades" error={failed.trades} onRetry={retry} />;
 
   return (
     <div className="space-y-5">
@@ -94,7 +94,7 @@ export default function PerformanceTab() {
 
       <div className="grid gap-5 xl:grid-cols-2">
         <Panel>
-          <ChartFrame title="Drawdown from running peak" note="Marked-to-market equity relative to its highest prior close." height={220}>
+          <ChartFrame title="Drawdown from running peak" note="Marked-to-market equity relative to its highest prior close." height={260}>
             {!series ? loading : (
               <ResponsiveContainer width="100%" height="100%">
                 <AreaChart data={series} margin={{ top: 6, right: 12, bottom: 4, left: 4 }}>
@@ -112,7 +112,7 @@ export default function PerformanceTab() {
           <ChartFrame
             title={`Rolling ${win}-day return`}
             note="Computed from daily equity; the first window has no value."
-            height={220}
+            height={260}
             aside={<div className="flex gap-1">{ROLL_WINDOWS.map((w) => <Chip key={w} active={w === win} onClick={() => setWin(w)}>{w}d</Chip>)}</div>}
           >
             {!series ? loading : (
@@ -133,7 +133,7 @@ export default function PerformanceTab() {
           <ChartFrame
             title="Gross exposure by month"
             note="Monthly mean of daily exposure (open market value ÷ equity at each close). Daily values are in equity.csv."
-            height={220}
+            height={260}
             csv={monthlyExposure ? { filename: "monthly_exposure.csv", rows: monthlyExposure, columns: [{ key: "month" }, { key: "mean_exposure" }, { key: "days_in_market" }, { key: "days" }] } : undefined}
           >
             {!monthlyExposure ? loading : (
@@ -154,7 +154,7 @@ export default function PerformanceTab() {
             title="Cumulative costs"
             note={`Commission ${fmtMoney(metricValue(tm.total_commission))} and slippage ${fmtMoney(metricValue(tm.total_slippage))}, against gross P&L of ${fmtMoney(metricValue(tm.gross_pnl))}.`}
             legend={[{ label: "Commission", color: SERIES.primary.color }, { label: "Slippage", color: SERIES.secondary.color, dash: SERIES.secondary.dash }]}
-            height={220}
+            height={260}
           >
             {!series ? loading : (
               <ResponsiveContainer width="100%" height="100%">
@@ -174,10 +174,10 @@ export default function PerformanceTab() {
           <ChartFrame
             title="Net return per closed trade"
             note={hist ? `${fmtInt(hist.n)} trades, ${(hist.width * 100).toFixed(2)}% bins, after commission and slippage.` : undefined}
-            height={220}
+            height={260}
             csv={hist ? { filename: "trade_return_histogram.csv", rows: hist.bins, columns: [{ key: "lo", label: "bin_start" }, { key: "count" }] } : undefined}
           >
-            {!trades ? tradesLoading : !hist ? <ChartPlaceholder height={220}>No closed trades.</ChartPlaceholder> : (
+            {!trades ? tradesLoading : !hist ? <ChartPlaceholder height={260}>No closed trades.</ChartPlaceholder> : (
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={hist.bins} margin={{ top: 6, right: 12, bottom: 16, left: 4 }} barCategoryGap={1}>
                   <CartesianGrid {...gridProps} />
@@ -192,8 +192,8 @@ export default function PerformanceTab() {
           </ChartFrame>
         </Panel>
         <Panel>
-          <ChartFrame title="Holding period" note={`Bars from entry to exit, closed trades. Median ${fmtInt(tm.holding_bars?.median)}.`} height={220}>
-            {!hold.length ? <ChartPlaceholder height={220}>No closed trades.</ChartPlaceholder> : (
+          <ChartFrame title="Holding period" note={`Bars from entry to exit, closed trades. Median ${fmtInt(tm.holding_bars?.median)}.`} height={260}>
+            {!hold.length ? <ChartPlaceholder height={260}>No closed trades.</ChartPlaceholder> : (
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={hold} margin={{ top: 6, right: 12, bottom: 16, left: 4 }}>
                   <CartesianGrid {...gridProps} />

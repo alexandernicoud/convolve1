@@ -1,4 +1,5 @@
 /** Earning promotional credits: questionnaire, citation bonus and the ambassador programme (no React, no fetch). */
+import { bindHandoff, clearHandoff, handoffKey, readHandoff, writeHandoff } from "@/session/handoff";
 
 export type CitationClaim = {
   id: string;
@@ -78,7 +79,8 @@ export function maxFriendCredits(rewards: ReferralReward[], fallback = 20): numb
 }
 
 export const REFERRAL_PARAM = "ref";
-export const REFERRAL_STORAGE_KEY = "convolve.referral";
+/** Legacy unscoped key `convolve.referral` is not read. */
+export const REFERRAL_STORAGE_KEY = handoffKey("referral");
 /** How long a remembered invite code waits for sign-up and email confirmation. */
 export const REFERRAL_TTL_MS = 14 * 24 * 60 * 60 * 1000;
 export const CITATION_FILE_TYPES = ["application/pdf", "image/png", "image/jpeg", "image/webp"];
@@ -115,26 +117,36 @@ export function pendingInviteText(rewardText: string, freeBeta: boolean): string
 
 type KV = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 
-export function rememberReferral(store: KV, code: string, now = Date.now()): void {
-  store.setItem(REFERRAL_STORAGE_KEY, JSON.stringify({ code, at: now }));
+const REFERRAL_HANDOFF = "referral";
+
+export function rememberReferral(store: KV, code: string, now = Date.now(), accountId: string | null = null): void {
+  writeHandoff(REFERRAL_HANDOFF, { code }, { storage: "local", store, accountId, at: now, persist: true });
 }
 
-/** The remembered invite code, or null when there is none or it has expired. */
-export function pendingReferral(store: KV, now = Date.now()): string | null {
-  try {
-    const raw = store.getItem(REFERRAL_STORAGE_KEY);
-    if (!raw) return null;
-    const v = JSON.parse(raw) as { code?: string; at?: number };
-    const code = normaliseCode(v.code);
-    if (!code || typeof v.at !== "number" || now - v.at > REFERRAL_TTL_MS) {
-      store.removeItem(REFERRAL_STORAGE_KEY);
-      return null;
-    }
-    return code;
-  } catch {
-    store.removeItem(REFERRAL_STORAGE_KEY);
+/** The remembered invite code, or null when there is none, it has expired, or it belongs to another account. */
+export function pendingReferral(store: KV, now = Date.now(), accountId: string | null = null, bind = false): string | null {
+  const record = readHandoff<{ code?: string }>(REFERRAL_HANDOFF, {
+    storage: "local",
+    store,
+    accountId,
+    ttlMs: REFERRAL_TTL_MS,
+    now,
+    allowUnbound: true,
+  });
+  if (!record) return null;
+  const code = normaliseCode(record.payload.code);
+  if (!code) {
+    clearHandoff(REFERRAL_HANDOFF, "local", store);
     return null;
   }
+  if (bind && accountId && !record.accountId) {
+    bindHandoff(REFERRAL_HANDOFF, accountId, { storage: "local", store, ttlMs: REFERRAL_TTL_MS, now });
+  }
+  return code;
+}
+
+export function forgetReferral(store: KV): void {
+  clearHandoff(REFERRAL_HANDOFF, "local", store);
 }
 
 /** A claim that failed for good (invalid, own code, not a new account) is forgotten; outages and sign-in gaps are retried. */

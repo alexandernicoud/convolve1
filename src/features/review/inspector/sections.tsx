@@ -55,23 +55,64 @@ export function TrainingMetricsBlock({ metrics }: { metrics?: ReviewTrainingMetr
   );
 }
 
+function optimizerText(value: ReviewTrainingSetup["optimizer"]): string | null {
+  if (value == null || value === "") return null;
+  if (typeof value === "string") return value;
+  const bits: string[] = [];
+  if (value.name) bits.push(value.name);
+  if (typeof value.learning_rate === "number") bits.push(`lr ${value.learning_rate}`);
+  if (typeof value.weight_decay === "number") bits.push(`wd ${value.weight_decay}`);
+  if (typeof value.momentum === "number") bits.push(`momentum ${value.momentum}`);
+  return bits.length ? bits.join(" · ") : formatValue(value);
+}
+
 export function TrainingSetupKV({ t }: { t?: Partial<ReviewTrainingSetup> | null }) {
   if (!t || Object.keys(t).length === 0) return <Missing text="No training configuration recorded" />;
+  const selLabel = t.selection_metric_label || t.selection_metric;
+  const selValue =
+    t.selected_metric_value != null
+      ? formatValue(t.selected_metric_value)
+      : null;
   return (
-    <KV
-      rows={[
-        ["Architecture", t.architecture],
-        ["Train / val samples", t.train_samples != null ? `${int(t.train_samples)} / ${int(t.val_samples)}` : null],
-        ["Validation split", t.val_split != null ? formatValue(t.val_split) : null],
-        ["Epochs trained / max", t.epochs_trained != null || t.epochs != null ? `${int(t.epochs_trained)} / ${int(t.epochs)}` : null],
-        ["Best epoch", t.best_epoch != null ? int(t.best_epoch) : null],
-        ["Batch size", t.batch_size != null ? int(t.batch_size) : null],
-        ["Image size", t.image_size ? formatValue(t.image_size) : null],
-        ["Random seed", t.random_seed != null ? String(t.random_seed) : null],
-        ["Learning rate", t.learning_rate != null ? String(t.learning_rate) : null],
-        ["Optimizer", t.optimizer],
-      ]}
-    />
+    <>
+      <KV
+        rows={[
+          ["Architecture", t.architecture],
+          ["Training methodology", t.training_methodology === "economic" ? "Economic" : t.training_methodology === "ml" ? "ML" : t.training_methodology],
+          ["Training objective", t.training_objective === "binary_crossentropy" ? "BCE" : t.training_objective],
+          ["Checkpoint selection", selLabel],
+          ["Selected epoch", t.selected_epoch != null ? int(t.selected_epoch) : t.best_epoch != null ? int(t.best_epoch) : null],
+          ["Selected metric value", selValue],
+          ["Prediction threshold", t.prediction_threshold != null ? String(t.prediction_threshold) : null],
+          ["Validation source", t.validation_source],
+          ["Validation dataset", t.validation_dataset_id],
+          ["Research retention", t.research_retention && t.research_retention !== "standard" ? t.research_retention : null],
+          ["Train / val samples", t.train_samples != null ? `${int(t.train_samples)} / ${int(t.val_samples)}` : null],
+          ["Validation split", t.val_split != null ? formatValue(t.val_split) : null],
+          ["Epochs trained / max", t.epochs_trained != null || t.epochs != null ? `${int(t.epochs_trained)} / ${int(t.epochs)}` : null],
+          ["Best epoch", t.best_epoch != null ? int(t.best_epoch) : null],
+          ["Batch size", t.batch_size != null ? int(t.batch_size) : null],
+          ["Image size", t.image_size ? formatValue(t.image_size) : null],
+          ["Random seed", t.random_seed != null ? String(t.random_seed) : null],
+          ["Learning rate", t.learning_rate != null ? String(t.learning_rate) : null],
+          ["Optimizer", optimizerText(t.optimizer)],
+        ]}
+      />
+      {t.selection_metric === "val_asv" ? (
+        <Caveat>Annualised Signal Value is a validation checkpoint metric for overlapping signals — not an annualised portfolio return.</Caveat>
+      ) : null}
+      {t.selection_metric === "val_vtr" ? (
+        <Caveat>Validation Trading Return is simulated on the validation period under configured constraints — not independent out-of-sample backtesting performance.</Caveat>
+      ) : null}
+      {t.research_derived && t.research_lineage ? (
+        <Caveat>
+          Research-derived checkpoint from run {t.research_lineage.parent_research_run_id ?? "unknown"}
+          {t.research_lineage.source_checkpoint_epoch != null ? ` · epoch ${t.research_lineage.source_checkpoint_epoch}` : ""}
+          {t.research_lineage.selection_criterion ? ` · criterion ${t.research_lineage.selection_criterion}` : ""}
+          {t.parent_training_methodology ? ` · parent methodology ${t.parent_training_methodology}` : ""}.
+        </Caveat>
+      ) : null}
+    </>
   );
 }
 

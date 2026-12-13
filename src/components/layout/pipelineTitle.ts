@@ -1,19 +1,25 @@
 /** Title shown in the pipeline top bar (matches Dashboard “Overview” strip). */
 export function getPipelineTitle(pathname: string): string {
-  if (pathname === "/dashboard") return "Overview";
-  if (pathname === "/dashboard/portfolio") return "My Portfolio";
-  if (pathname === "/dashboard/trade-history") return "Trade history";
-  if (pathname === "/dashboard/community-ranking") return "Community ranking";
-  if (pathname === "/dashboard/bots") return "All bots";
-  if (pathname.startsWith("/tools/generator")) return "Generator";
-  if (pathname.startsWith("/tools/analysis")) return "Analysis";
-  if (pathname.startsWith("/tools/trainer")) return "Trainer";
-  if (pathname.startsWith("/tools/backtester")) return "Backtester";
-  if (pathname.startsWith("/tools/deploy")) return "Deploy";
-  if (pathname.startsWith("/tools/improve")) return "Improve model";
-  if (pathname === "/tools/run-log" || pathname === "/tools/run-log/") return "Search Hub";
-  if (pathname.startsWith("/tools/run-log")) return "Run history";
-  if (pathname.startsWith("/products/labeling-optimizer")) return "Labeling optimizer";
-  if (pathname.startsWith("/products/trainer/analysis")) return "Analysis";
+  const archive = pathname.startsWith("/archive");
+  const path = archive ? pathname.slice("/archive".length) || "/" : pathname;
+  if (!archive && path.startsWith("/tools/deploy/fleet")) return "Fleet";
+  if (path === "/dashboard" || path === "/tools/deploy/fleet") return "Overview";
+  if (path.startsWith("/tools/deploy/fleet")) return "Fleet";
+  if (path.startsWith("/tools/optimizer")) return "Labeling optimizer";
+  if (path === "/dashboard/portfolio") return "My Portfolio";
+  if (path === "/dashboard/trade-history") return "Trade history";
+  if (path === "/dashboard/community-ranking") return "Community ranking";
+  if (path === "/dashboard/bots") return "All bots";
+  if (path.startsWith("/tools/generator")) return "Generator";
+  if (path.startsWith("/tools/analysis")) return "Analysis";
+  if (path.startsWith("/tools/trainer")) return "Trainer";
+  if (path.startsWith("/tools/backtester")) return "Backtester";
+  if (path === "/account") return "Account";
+  if (path.startsWith("/tools/deploy")) return "Deploy";
+  if (path.startsWith("/tools/improve")) return "Improve model";
+  if (path === "/tools/run-log" || path === "/tools/run-log/") return "Search Hub";
+  if (path.startsWith("/tools/run-log")) return "Run history";
+  if (path.startsWith("/products/labeling-optimizer")) return "Labeling optimizer";
+  if (path.startsWith("/products/trainer/analysis")) return "Analysis";
   return "Workspace";
 }

@@ -41,8 +41,6 @@ export default function OverviewTab() {
   const ret = metricValue(tm.total_return);
   const spy = metricValue(bm.spy?.total_return);
   const em = metricValue(bm.exposure_matched?.total_return);
-  const diag = summary.diagnostics;
-  const acc = diag.accounting ?? {};
 
   return (
     <div className="space-y-5">
@@ -125,6 +123,17 @@ export default function OverviewTab() {
         <BenchmarkTable />
       </Panel>
 
+      <RecordPanels />
+    </div>
+  );
+}
+
+export function RecordPanels() {
+  const { summary } = useWorkspace();
+  const diag = summary.diagnostics;
+  const acc = diag.accounting ?? {};
+  return (
+    <div className="space-y-5">
       <div className="grid gap-5 xl:grid-cols-2">
         <Panel title="Method and inputs">
           <div className="pl-4">

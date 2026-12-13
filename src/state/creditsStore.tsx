@@ -1,5 +1,6 @@
 import { create } from "zustand";
-import { BILLING_BLOCK_EVENT, fetchApi, INSUFFICIENT_CREDITS_EVENT, RUN_REFUSED_EVENT } from "@/lib/api";
+import { BILLING_BLOCK_EVENT, fetchApi, INSUFFICIENT_CREDITS_EVENT, RUN_REFUSED_EVENT, StaleSessionError } from "@/lib/api";
+import { captureSession, registerSessionReset, sessionOwns, type SessionStamp } from "@/session/lifecycle";
 import { asBillingBlock, type BillingBlock, type Pack } from "@/features/billing/model";
 import {
   asBetaLimits,
@@ -78,7 +79,53 @@ try {
 }
 
 let inflight: Promise<void> | null = null;
+let inflightStamp: SessionStamp | null = null;
 let confirmResolver: ((ok: boolean) => void) | null = null;
+
+const CLEARED_CREDITS: Pick<
+  CreditsState,
+  | "loaded"
+  | "mode"
+  | "balance"
+  | "costs"
+  | "insufficientOpen"
+  | "pendingTool"
+  | "shortfall"
+  | "packs"
+  | "confirming"
+  | "block"
+  | "beta"
+  | "foundingOffer"
+  | "marketData"
+  | "marketDataAccess"
+  | "refusal"
+> = {
+  loaded: false,
+  mode: null,
+  balance: null,
+  costs: {},
+  insufficientOpen: false,
+  pendingTool: null,
+  shortfall: null,
+  packs: null,
+  confirming: null,
+  block: null,
+  beta: null,
+  foundingOffer: null,
+  marketData: null,
+  marketDataAccess: false,
+  refusal: null,
+};
+
+export function resetCreditsSession(): void {
+  inflight = null;
+  inflightStamp = null;
+  pendingStart = null;
+  const resolve = confirmResolver;
+  confirmResolver = null;
+  resolve?.(false);
+  useCreditsStore.setState(CLEARED_CREDITS);
+}
 
 export const useCreditsStore = create<CreditsStore>((set, get) => ({
   loaded: false,
@@ -98,10 +145,16 @@ export const useCreditsStore = create<CreditsStore>((set, get) => ({
   refusal: null,
 
   refresh: () => {
-    if (inflight) return inflight;
+    const stamp = captureSession();
+    if (!stamp.userId) return Promise.resolve();
+    if (inflight && inflightStamp && inflightStamp.generation === stamp.generation && inflightStamp.userId === stamp.userId) {
+      return inflight;
+    }
+    inflightStamp = stamp;
     inflight = (async () => {
       try {
         const [plansRes, creditsRes] = await Promise.all([fetchApi("/api/plans"), fetchApi("/api/credits")]);
+        if (!sessionOwns(stamp)) return;
         const next: Partial<CreditsState> = { loaded: true };
         if (plansRes.ok) {
           const plans = (await plansRes.json()) as PlanCatalogue;
@@ -111,6 +164,7 @@ export const useCreditsStore = create<CreditsStore>((set, get) => ({
           next.marketData = asMarketData(plans.market_data);
           if (next.marketData?.access === "cohort") {
             const meRes = await fetchApi("/api/me");
+            if (!sessionOwns(stamp)) return;
             const me = meRes.ok ? ((await meRes.json()) as { market_data_access?: boolean }) : null;
             next.marketDataAccess = me?.market_data_access === true;
           }
@@ -119,12 +173,21 @@ export const useCreditsStore = create<CreditsStore>((set, get) => ({
           const body = (await creditsRes.json()) as { mode: CreditsMode; balance: number };
           next.mode = body.mode;
           next.balance = body.balance;
+        } else if (get().balance == null) {
+          next.balance = null;
+          next.mode = null;
         }
+        if (!sessionOwns(stamp)) return;
         set(next);
-      } catch {
-        set({ loaded: true });
+      } catch (error) {
+        if (error instanceof StaleSessionError || !sessionOwns(stamp)) return;
+        if (get().balance == null) set({ loaded: true, balance: null, mode: null });
+        else set({ loaded: true });
       } finally {
-        inflight = null;
+        if (inflightStamp === stamp) {
+          inflight = null;
+          inflightStamp = null;
+        }
       }
     })();
     return inflight;
@@ -248,3 +311,7 @@ export const requestRunCredits = (tool: string): boolean => useCreditsStore.getS
 export const chargeRunCredits = (_tool: string): void => {
   void useCreditsStore.getState().refresh();
 };
+
+registerSessionReset("credits", () => {
+  resetCreditsSession();
+});

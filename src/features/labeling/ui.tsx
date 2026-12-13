@@ -1,6 +1,9 @@
 import { useState, type ReactNode } from "react";
 import type { Layout } from "plotly.js";
+import { ChartInfo } from "@/components/viz/ChartInfo";
 import { cx, surface } from "@/features/review/components/primitives";
+import { WORKSPACE_CHART, WORKSPACE_SERIES } from "@/features/workspace/tokens";
+import { HEAT_SCALE } from "@/lib/viz/heatScale";
 import { SEMANTIC, VIZ } from "@/lib/viz/tokens";
 import type { Tone } from "./lib";
 
@@ -43,6 +46,39 @@ export const SEQUENTIAL: [number, string][] = [
   [0.5, "#6d3fb0"],
   [1, "#f3e8ff"],
 ];
+
+/**
+ * Pilot chart language. Classic `T`, `DIVERGING` and `SEQUENTIAL` stay on the classic optimizer.
+ * Mint is the analytical series and the selection. White is the reference. Purple is the comparison.
+ * Signed colour runs purple → neutral → mint. Sequential heatmaps use `HEAT_SCALE`.
+ */
+export const PILOT_T = {
+  ...T,
+  tick: WORKSPACE_CHART.tick,
+  title: WORKSPACE_CHART.axis,
+  grid: WORKSPACE_CHART.grid,
+  axis: WORKSPACE_CHART.axis,
+  label: WORKSPACE_SERIES.comparison,
+  mtm: WORKSPACE_SERIES.validation,
+  asset: WORKSPACE_SERIES.training,
+  pos: WORKSPACE_SERIES.validation,
+  neg: "#FCA5A5",
+  select: WORKSPACE_SERIES.validation,
+};
+
+export const PILOT_DIVERGING: [number, string][] = [
+  [0, WORKSPACE_SERIES.comparison],
+  [0.5, "#FAFAFA"],
+  [1, WORKSPACE_SERIES.validation],
+];
+
+export function palette(pilot?: boolean) {
+  return {
+    theme: pilot ? PILOT_T : T,
+    diverging: pilot ? PILOT_DIVERGING : DIVERGING,
+    sequential: pilot ? HEAT_SCALE : SEQUENTIAL,
+  };
+}
 
 /** Log horizon axis when the grid has many horizons (1–200 days). */
 export function horizonAxis(horizons: number[], extra: Record<string, unknown> = {}) {
@@ -132,6 +168,7 @@ export function Card({
   bodyClassName,
 }: {
   title?: ReactNode;
+  /** Supplementary methodology / interpretation — shown via ChartInfo, not as permanent grey copy. */
   note?: ReactNode;
   aside?: ReactNode;
   children: ReactNode;
@@ -140,21 +177,21 @@ export function Card({
 }) {
   return (
     <section className={cx(surface, "flex min-w-0 flex-col", className)}>
-      {title || aside ? (
-        <header className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2 px-4 pb-2.5 pt-3.5 sm:px-5">
+      {title || aside || note ? (
+        <header className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 pb-2 pt-3 sm:px-5">
           <div className="min-w-0">
-            {title ? (
+            {title || note ? (
               <h3 className="flex items-center gap-2 text-[14.5px] font-medium text-[#F5F5F5]">
                 <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-white" />
-                {title}
+                {title ? <span className="min-w-0">{title}</span> : null}
+                {note ? <ChartInfo>{note}</ChartInfo> : null}
               </h3>
             ) : null}
-            {note ? <p className="mt-1 pl-3.5 text-[12.5px] leading-relaxed text-white/45">{note}</p> : null}
           </div>
           {aside ? <div className="flex flex-wrap items-center gap-2">{aside}</div> : null}
         </header>
       ) : null}
-      <div className={cx("min-w-0 flex-1 px-4 pb-4 sm:px-5", !(title || aside) && "pt-4", bodyClassName)}>{children}</div>
+      <div className={cx("min-w-0 flex-1 px-4 pb-3.5 sm:px-5", !(title || aside || note) && "pt-4", bodyClassName)}>{children}</div>
     </section>
   );
 }

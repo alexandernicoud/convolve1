@@ -286,7 +286,7 @@ export default function GeneratorResults() {
   };
 
   const handleRunAgainNav = () => {
-    window.location.href = "/tools/generator";
+    window.location.href = "/archive/tools/generator";
   };
 
   const OutputBody = (
@@ -331,7 +331,7 @@ export default function GeneratorResults() {
             )}
           </div>
           <Link
-            to="/tools/generator"
+            to="/archive/tools/generator"
             className="shrink-0 text-xs font-medium text-white/55 underline-offset-4 hover:text-white hover:underline"
           >
             ← Edit configuration
@@ -454,7 +454,7 @@ export default function GeneratorResults() {
                 <RotateCcw className="h-4 w-4" />
                 New run
               </button>
-              <Link to="/tools/trainer" className="flex-1">
+              <Link to="/archive/tools/trainer" className="flex-1">
                 <span className="inline-flex w-full items-center justify-center gap-2 rounded-lg border border-white/18 px-4 py-3 text-sm font-medium text-[#F5F5F5] hover:bg-white/8">
                   <ArrowRight className="h-4 w-4" />
                   Trainer
@@ -489,7 +489,7 @@ export default function GeneratorResults() {
   if (!runId) {
     return (
       <div className="p-6 text-sm text-white/70">
-        Missing run id. <Link to="/tools/generator" className="text-white underline">Back to generator</Link>
+        Missing run id. <Link to="/archive/tools/generator" className="text-white underline">Back to generator</Link>
       </div>
     );
   }

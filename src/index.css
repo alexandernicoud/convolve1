@@ -38,6 +38,7 @@
     --ring: 0 0% 100%;
 
     --radius: 0.5rem;
+    --cv-mobile-nav: 4.25rem;
 
     /* Custom tokens */
     --surface-elevated: 0 0% 8%;
@@ -648,19 +649,19 @@
   }
 
   /*
-   * Global Convolve motion + pale accent tokens.
-   * Foundation stays black / grey; accents personalise CTAs, brand, nav and charts.
+   * Shared button and navigation roles. Primary actions are white with canvas text.
+   * --convolve-chart-accent stays the existing financial encoding. Brand mint is not this variable.
    */
   :root {
     --convolve-accent: #ffffff;
     --convolve-accent-rgb: 255, 255, 255;
-    --convolve-accent-fg: #0a0a0a;
+    --convolve-accent-fg: #050505;
     --convolve-accent-hover: #f2f2f2;
     --convolve-accent-hover-rgb: 242, 242, 242;
     --convolve-accent-subtle: rgba(255, 255, 255, 0.14);
     --convolve-accent-active: #f2f2f2;
     --convolve-primary-button-bg: #ffffff;
-    --convolve-primary-button-text: #0a0a0a;
+    --convolve-primary-button-text: #050505;
     --convolve-chart-accent: #8fb3e0;
     --convolve-chart-accent-rgb: 143, 179, 224;
     --convolve-logo-accent: #ffffff;
@@ -801,5 +802,38 @@
     .convolve-press:active {
       transform: none;
     }
+  }
+}
+
+/* Phone and tablet shell. The scroll pane never scrolls sideways; a wide table scrolls inside its parent. */
+[data-scroll-pane] {
+  max-width: 100%;
+}
+
+[data-scroll-pane] :is(div, section, article):has(> table) {
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+}
+
+[data-scroll-pane] .recharts-responsive-container {
+  min-width: 0;
+  max-width: 100%;
+}
+
+@media (max-width: 1023px) {
+  [data-scroll-pane] input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]),
+  [data-scroll-pane] select,
+  [data-scroll-pane] textarea {
+    font-size: 16px;
+  }
+
+  [data-scroll-pane] input[type="range"],
+  [data-scroll-pane] input[type="date"],
+  [data-scroll-pane] input[type="datetime-local"],
+  [data-scroll-pane] input[type="file"] {
+    max-width: 100%;
+    min-height: 44px;
   }
 }

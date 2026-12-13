@@ -2,25 +2,32 @@ import { Link, useNavigate } from "react-router-dom";
 import { SEMANTIC } from "@/lib/viz/tokens";
 import { cn } from "@/lib/utils";
 import type { FleetBot, FleetPayload } from "../api";
-import { BOTS_HREF, botHref, DEPLOY_HREF, fmtAge, fmtMoney, fmtPct, signColor, sortBots, statusLabel, statusTone } from "../lib";
+import { useFleetDestinations } from "../destinations";
+import { useFleetWorkspaceSkin } from "../skin";
+import { fmtAge, fmtMoney, fmtPct, signColor, sortBots, statusLabel, statusTone } from "../lib";
 import { Dot, Panel } from "../ui";
 
 function Spark({ ok, err }: { ok: number[]; err: number[] }) {
+  const skin = useFleetWorkspaceSkin();
   const n = ok.length;
   if (!n) return null;
   const w = 56, h = 12, bw = w / n;
+  const okFill = skin ? "rgba(166,236,200,0.7)" : "rgba(143,179,224,0.55)";
+  const errFill = skin ? "#FCA5A5" : "#F87171";
   return (
     <svg width={w} height={h} aria-hidden className="shrink-0">
       {ok.map((o, i) => {
         const e = err[i] ?? 0;
         if (!o && !e) return null;
-        return <rect key={i} x={i * bw} y={e ? 0 : 3} width={Math.max(1, bw - 0.4)} height={e ? h : h - 6} fill={e ? "#F87171" : "rgba(143,179,224,0.55)"} />;
+        return <rect key={i} x={i * bw} y={e ? 0 : 3} width={Math.max(1, bw - 0.4)} height={e ? h : h - 6} fill={e ? errFill : okFill} />;
       })}
     </svg>
   );
 }
 
 function EmptyFleet({ p }: { p: FleetPayload }) {
+  const to = useFleetDestinations();
+  const skin = useFleetWorkspaceSkin();
   const archived = Object.values(p.excluded_lifecycles).reduce((a, b) => a + b, 0);
   const facts: [string, string][] = [
     ["Analysis cadence", `every ${p.health.poll_interval_s} s`],
@@ -51,8 +58,8 @@ function EmptyFleet({ p }: { p: FleetPayload }) {
         ))}
       </dl>
       <Link
-        to={DEPLOY_HREF}
-        className="flex h-[28px] items-center justify-center gap-1.5 rounded-md border border-[#8FB3E0]/45 text-[12px] font-medium text-[#C9DBF1] transition hover:bg-[#8FB3E0]/10"
+        to={to.deploy}
+        className={skin ? "flex h-8 items-center justify-center gap-1.5 rounded-md border border-[#2E2E2E] text-[13px] font-medium text-[#FAFAFA] transition hover:border-[#FAFAFA]/40" : "flex h-[28px] items-center justify-center gap-1.5 rounded-md border border-[#8FB3E0]/45 text-[12px] font-medium text-[#C9DBF1] transition hover:bg-[#8FB3E0]/10"}
       >
         Deploy first bot →
       </Link>
@@ -62,6 +69,7 @@ function EmptyFleet({ p }: { p: FleetPayload }) {
 
 export function FleetTable({ p, hovered, onHover, compact, activity }: { p: FleetPayload; hovered: string | null; onHover: (id: string | null) => void; compact: boolean; activity: boolean }) {
   const navigate = useNavigate();
+  const to = useFleetDestinations();
   const bots = sortBots(p.bots);
   const lanes = new Map(p.activity.lanes.map((l) => [l.bot_id, l]));
   const ccy = p.currency.base;
@@ -77,7 +85,7 @@ export function FleetTable({ p, hovered, onHover, compact, activity }: { p: Flee
         : `Included in totals in ${ccy}`;
 
   return (
-    <Panel id="fleet-table" title={`Fleet · ${bots.length} bot${bots.length === 1 ? "" : "s"}`} link={{ to: BOTS_HREF, label: "All bots" }} bodyClassName="flex flex-col">
+    <Panel id="fleet-table" title={`Fleet · ${bots.length} bot${bots.length === 1 ? "" : "s"}`} link={{ to: to.bots, label: "All bots" }} bodyClassName="flex flex-col">
       <div role="row" className="grid h-[20px] shrink-0 items-center gap-2 border-b border-white/[0.07] px-1 text-[10px] uppercase tracking-[0.1em] text-white/35" style={{ gridTemplateColumns: cols }}>
         <span>Bot · status</span>
         <span className="text-right">Net P&L</span>
@@ -99,9 +107,9 @@ export function FleetTable({ p, hovered, onHover, compact, activity }: { p: Flee
               onMouseLeave={() => onHover(null)}
               onFocus={() => onHover(b.id)}
               onBlur={() => onHover(null)}
-              onClick={() => navigate(botHref(b.id))}
+              onClick={() => navigate(to.bot(b.id))}
               onKeyDown={(e) => {
-                if (e.key === "Enter") navigate(botHref(b.id));
+                if (e.key === "Enter") navigate(to.bot(b.id));
               }}
               title={b.last_error ? `Last error: ${b.last_error}` : `${b.name} · open bot detail`}
               className={cn(

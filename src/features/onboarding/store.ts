@@ -1,5 +1,7 @@
 import { create } from "zustand";
-import { fetchApi } from "@/lib/api";
+import { fetchApi, StaleSessionError } from "@/lib/api";
+import { readAccountValue, removeAccountValue, writeAccountValue } from "@/session/accountStorage";
+import { captureSession, registerSessionReset, sessionOwns } from "@/session/lifecycle";
 import { INITIAL_STATE, clampStep, move, shouldAutoWelcome, type OnboardingState, type TourPosition } from "./model";
 import { TOUR_STEPS } from "./steps";
 
@@ -9,7 +11,7 @@ import { TOUR_STEPS } from "./steps";
  * sessionStorage only, so a reload resumes on the same control.
  */
 
-const SPOT_KEY = "convolve:tour-spot";
+const SPOT = "tour-spot";
 
 export type OnboardingView = "welcome" | "tour" | "complete" | null;
 
@@ -33,21 +35,14 @@ type Store = {
   reset: () => void;
 };
 
-function readSpot(): number {
-  try {
-    return Number(sessionStorage.getItem(SPOT_KEY) ?? 0) || 0;
-  } catch {
-    return 0;
-  }
+function readSpot(userId: string): number {
+  return Number(readAccountValue(userId, SPOT, "session") ?? 0) || 0;
 }
 
-function writeSpot(spot: number | null) {
-  try {
-    if (spot == null) sessionStorage.removeItem(SPOT_KEY);
-    else sessionStorage.setItem(SPOT_KEY, String(spot));
-  } catch {
-    /* storage unavailable */
-  }
+function writeSpot(userId: string | null, spot: number | null) {
+  if (!userId) return;
+  if (spot == null) removeAccountValue(userId, SPOT, "session");
+  else writeAccountValue(userId, SPOT, String(spot), "session");
 }
 
 async function save(state: Pick<OnboardingState, "status" | "step" | "welcome_seen">): Promise<OnboardingState | null> {
@@ -67,21 +62,24 @@ let loading: Promise<void> | null = null;
 
 export const useOnboardingStore = create<Store>((set, get) => {
   const persist = (status: OnboardingState["status"], step: number) => {
+    const stamp = captureSession();
     const local = { ...(get().server ?? INITIAL_STATE), status, step, welcome_seen: true };
     set({ server: local });
-    void save({ status, step, welcome_seen: true }).then((s) => s && set({ server: s }));
+    void save({ status, step, welcome_seen: true }).then((s) => {
+      if (s && sessionOwns(stamp)) set({ server: s });
+    });
   };
 
   const goTo = (pos: TourPosition | null) => {
     if (pos == null) {
-      writeSpot(null);
+      writeSpot(captureSession().userId, null);
       set({ view: "complete" });
       persist("completed", TOUR_STEPS.length - 1);
       return;
     }
     const stepChanged = pos.step !== get().pos.step;
     set({ pos, view: "tour" });
-    writeSpot(pos.spot);
+    writeSpot(captureSession().userId, pos.spot);
     if (stepChanged || get().server?.status !== "active") persist("active", pos.step);
   };
 
@@ -92,23 +90,28 @@ export const useOnboardingStore = create<Store>((set, get) => {
     pos: { step: 0, spot: 0 },
 
     load: () => {
+      const stamp = captureSession();
+      if (!stamp.userId) return Promise.resolve();
       if (loading) return loading;
-      loading = (async () => {
+      const run = (async () => {
         try {
           const res = await fetchApi("/api/account/onboarding");
+          if (!sessionOwns(stamp)) return;
           const server = res.ok ? ((await res.json()) as OnboardingState) : null;
           const step = server ? clampStep(server.step, TOUR_STEPS.length) : 0;
           let view: OnboardingView = null;
           if (shouldAutoWelcome(server)) view = "welcome";
           else if (server?.status === "active") view = "tour";
-          set({ loaded: true, server, view, pos: { step, spot: view === "tour" ? readSpot() : 0 } });
-        } catch {
+          set({ loaded: true, server, view, pos: { step, spot: view === "tour" && stamp.userId ? readSpot(stamp.userId) : 0 } });
+        } catch (error) {
+          if (error instanceof StaleSessionError || !sessionOwns(stamp)) return;
           set({ loaded: true });
         } finally {
-          loading = null;
+          if (loading === run) loading = null;
         }
       })();
-      return loading;
+      loading = run;
+      return run;
     },
 
     openWelcome: () => set({ view: "welcome" }),
@@ -137,7 +140,7 @@ export const useOnboardingStore = create<Store>((set, get) => {
     },
 
     exit: () => {
-      writeSpot(null);
+      writeSpot(captureSession().userId, null);
       set({ view: null });
       persist("dismissed", get().pos.step);
     },
@@ -151,8 +154,12 @@ export const useOnboardingStore = create<Store>((set, get) => {
 
     reset: () => {
       loading = null;
-      writeSpot(null);
       set({ loaded: false, server: null, view: null, pos: { step: 0, spot: 0 } });
     },
   };
+});
+
+registerSessionReset("onboarding", ({ previousUserId }) => {
+  writeSpot(previousUserId, null);
+  useOnboardingStore.getState().reset();
 });

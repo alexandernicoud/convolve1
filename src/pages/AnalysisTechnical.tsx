@@ -16,7 +16,8 @@ import {
 import { confirmRun, chargeRunCredits } from "@/state/creditsStore";
 import { RunCost, RunCostHint } from "@/components/RunCostHint";
 import { cn } from "@/lib/utils";
-import { datasetListLabel } from "@/features/review/lib/naming";
+import { datasetListLabel, modelListLabel } from "@/features/review/lib/naming";
+import { ExperimentSelector } from "@/features/review/components/ExperimentSelector";
 
 type UploadedModel = {
   model_id: string;
@@ -57,6 +58,7 @@ export default function AnalysisTechnical() {
   const [error, setError] = useState<string | null>(null);
   const [running, setRunning] = useState(false);
   const [phase, setPhase] = useState<string | null>(null);
+  const [experimentFolderId, setExperimentFolderId] = useState("");
 
   // Quick test-folder generation
   const [isTestModalOpen, setIsTestModalOpen] = useState(false);
@@ -219,6 +221,7 @@ export default function AnalysisTechnical() {
       const { run_id, analysis_id } = await trainerApi.startStandaloneAnalysis({
         ...modelRef,
         dataset_id: resolvedDataset.dataset_id,
+        experiment_folder_id: experimentFolderId || undefined,
       });
       chargeRunCredits("analysis");
       runRef.current = { runId: run_id, analysisId: analysis_id };
@@ -262,7 +265,7 @@ export default function AnalysisTechnical() {
                   <option value="">Select a model from this workspace…</option>
                   {internalModels.map((m) => (
                     <option key={`${m.kind}:${m.model_id}`} value={`${m.kind}:${m.model_id}`}>
-                      {m.kind === "trained" ? "Trained" : "Uploaded"} · {m.name || m.model_id}
+                      {m.kind === "trained" ? "Trained" : "Uploaded"} · {modelListLabel(m)}
                       {m.symbols ? ` · ${m.symbols}` : ""}
                       {m.timeframe ? ` · ${m.timeframe}` : ""}
                     </option>
@@ -271,7 +274,7 @@ export default function AnalysisTechnical() {
                 {selectedInternalModel ? (
                   <div className="mt-2 flex items-center justify-between gap-2 rounded-lg border border-white/10 bg-white/[0.04] px-3 py-2 text-xs">
                     <span className="truncate text-white/85">
-                      {selectedInternalModel.name || selectedInternalModel.model_id}
+                      {modelListLabel(selectedInternalModel)}
                     </span>
                     <button
                       type="button"
@@ -390,6 +393,21 @@ export default function AnalysisTechnical() {
             {error}
           </p>
         ) : null}
+
+        <div className="max-w-md">
+          <ExperimentSelector
+            value={experimentFolderId}
+            onChange={setExperimentFolderId}
+            sourceRefs={[
+              selectedInternalModel?.kind === "trained" && selectedInternalModel.training_run_id
+                ? { kind: "run", asset_id: selectedInternalModel.training_run_id }
+                : selectedInternalModel
+                  ? { kind: "model", asset_id: selectedInternalModel.model_id }
+                  : null,
+              resolvedDataset ? { kind: "dataset", asset_id: resolvedDataset.dataset_id } : null,
+            ].filter(Boolean) as { kind: string; asset_id: string }[]}
+          />
+        </div>
 
         <div className="flex flex-wrap items-center gap-3">
           <div className="flex w-full flex-col items-stretch gap-1.5 sm:w-auto">

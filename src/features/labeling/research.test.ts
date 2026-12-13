@@ -80,7 +80,7 @@ test("generator transfer round-trips through the URL", () => {
     runId: "20261025_120000_abc", symbol: "AAPL", timeframe: "1d", tp: 0.054375, sl: 0.029375, h: 147,
     mode: "suitability", researchStart: "2015-01-02", researchEnd: "2018-11-13", methodologyVersion: 2,
   });
-  assert.ok(href.startsWith("/tools/generator?"));
+  assert.ok(href.startsWith("/archive/tools/generator?"));
   const parsed = parseGeneratorTransfer(new URLSearchParams(href.split("?")[1]), TODAY)!;
   assert.deepEqual(parsed.issues, []);
   assert.deepEqual(parsed.values, {

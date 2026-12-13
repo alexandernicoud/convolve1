@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { AsyncBoundary, SkeletonPanel, SkeletonRows, SkeletonStatGrid } from "@/components/skeleton/Skeleton";
+import { useAuth } from "@/context/AuthContext";
 import { useCreditsStore } from "@/state/creditsStore";
 import { cn } from "@/lib/utils";
 import { Button, Card, Empty, Notice, Row, Stat, formatDate } from "@/features/account/ui";
@@ -20,7 +21,6 @@ import {
 } from "./api";
 import {
   BASIS_LABELS,
-  PENDING_CHECKOUT_KEY,
   REFUND_CLARIFIER,
   REFUND_HEADLINE,
   REFUND_STATUS_LABELS,
@@ -28,6 +28,9 @@ import {
   WITHDRAWAL_COUNTRIES,
   cancellationConsequences,
   checkoutConfirmed,
+  clearPendingCheckout,
+  readPendingCheckout,
+  writePendingCheckout,
   countryOptions,
   describeQuota,
   formatMinor,
@@ -148,6 +151,7 @@ function SimulatedCheckout({ provider, onDone }: { provider: string | null; onDo
   const [msg, setMsg] = useState<Msg>(null);
   if (!sid || provider !== "simulator") return null;
   const clear = () => {
+    clearPendingCheckout();
     params.delete("simulated_checkout");
     setParams(params, { replace: true });
   };
@@ -178,20 +182,12 @@ function SimulatedCheckout({ provider, onDone }: { provider: string | null; onDo
   );
 }
 
-function readPending(): PendingCheckout | null {
-  try {
-    const p = JSON.parse(sessionStorage.getItem(PENDING_CHECKOUT_KEY) || "null") as PendingCheckout | null;
-    return p && Date.now() - p.at < 24 * 3600e3 ? p : null;
-  } catch {
-    return null;
-  }
-}
-
 /** Back from the payment page: the provider's confirmation (webhook) can arrive after the redirect. */
 function CheckoutReturn({ state, reload }: { state: BillingState | null; reload: () => void }) {
+  const { user } = useAuth();
   const [params, setParams] = useSearchParams();
   const result = params.get("checkout");
-  const [pending] = useState(readPending);
+  const pending = readPendingCheckout(user?.id ?? null);
   const [timedOut, setTimedOut] = useState(false);
   const reloadRef = useRef(reload);
   reloadRef.current = reload;
@@ -212,7 +208,7 @@ function CheckoutReturn({ state, reload }: { state: BillingState | null; reload:
   }, [result, confirmed]);
 
   useEffect(() => {
-    if (result === "success" && confirmed) sessionStorage.removeItem(PENDING_CHECKOUT_KEY);
+    if (result === "cancel" || (result === "success" && confirmed)) clearPendingCheckout();
   }, [result, confirmed]);
 
   const dismiss = () => {
@@ -263,6 +259,7 @@ function CountrySelect({ value, onChange, blocked }: { value: string; onChange: 
 }
 
 function useCheckout(onChanged: () => void, purchaseBefore: number) {
+  const { user } = useAuth();
   const [busyItem, setBusyItem] = useState<string | null>(null);
   const [msg, setMsg] = useState<Msg>(null);
   const busy = busyItem !== null;
@@ -279,7 +276,7 @@ function useCheckout(onChanged: () => void, purchaseBefore: number) {
     try {
       const out = await startCheckout({ kind, item_id: itemId, country, withdrawal_waived: waived }, newRequestId());
       const pending: PendingCheckout = { kind, item_id: itemId, purchase_before: purchaseBefore, at: Date.now() };
-      sessionStorage.setItem(PENDING_CHECKOUT_KEY, JSON.stringify(pending));
+      if (user?.id) writePendingCheckout(user.id, pending);
       if (out.url.startsWith("/")) {
         window.history.pushState(null, "", out.url);
         window.dispatchEvent(new PopStateEvent("popstate"));

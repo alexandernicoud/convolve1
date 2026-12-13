@@ -1,5 +1,8 @@
+import { readAccountValue, writeAccountValue } from "@/session/accountStorage";
+
 /**
- * Global pale accent system. Default preserves original black / white / grey.
+ * Pale accent system. Default preserves original black / white / grey.
+ * The colour belongs to the signed-in account in this browser. Signed-out pages use Default.
  * Accents personalise primary CTAs, branding, nav highlights and decorative chart series —
  * not structural borders, panels or semantic success/danger colours.
  */
@@ -32,7 +35,10 @@ export const ACCENT_OPTIONS: AccentOption[] = [
   { id: "amber", label: "Pale Amber", swatch: "#F4DCAC", description: "Pale amber" },
 ];
 
+/** Legacy unscoped key. It has no owner, so it is never read or written. */
 export const ACCENT_STORAGE_KEY = "convolve:accent";
+
+const ACCOUNT_ACCENT = "accent";
 
 /** Primary fill / logo / brand mark. Default = white. */
 export const ACCENT_HEX: Record<AccentId, string> = {
@@ -103,20 +109,19 @@ function migrateStoredId(raw: string | null): AccentId {
   return "default";
 }
 
+/** The signed-out and public appearance. Account colour is applied only after that account is known. */
 export function readStoredAccent(): AccentId {
-  try {
-    return migrateStoredId(localStorage.getItem(ACCENT_STORAGE_KEY));
-  } catch {
-    return "default";
-  }
+  return "default";
 }
 
-export function writeStoredAccent(id: AccentId): void {
-  try {
-    localStorage.setItem(ACCENT_STORAGE_KEY, id);
-  } catch {
-    /* ignore */
-  }
+export function readAccountAccent(userId: string | null | undefined): AccentId {
+  if (!userId) return "default";
+  return migrateStoredId(readAccountValue(userId, ACCOUNT_ACCENT));
+}
+
+export function writeAccountAccent(userId: string | null | undefined, id: AccentId): void {
+  if (!userId) return;
+  writeAccountValue(userId, ACCOUNT_ACCENT, id);
 }
 
 export function applyAccentToDocument(id: AccentId): void {

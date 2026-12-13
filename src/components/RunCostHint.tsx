@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
+import { registerSessionReset } from "@/session/lifecycle";
 import { runButtonCost, type QuoteResponse } from "@/features/credits/model";
 import { fetchRunQuote, useCreditsStore, type RunParams } from "@/state/creditsStore";
 
@@ -12,6 +13,14 @@ type Props = {
 
 const QUOTE_TTL_MS = 5_000;
 const quotes = new Map<string, { at: number; quote: Promise<QuoteResponse | null> }>();
+
+export function clearRunQuotes(): void {
+  quotes.clear();
+}
+
+registerSessionReset("run-quotes", () => {
+  clearRunQuotes();
+});
 
 /** One server request per configuration, shared by the button label and the note below it. */
 function sharedQuote(tool: string, key: string): Promise<QuoteResponse | null> {

@@ -29,6 +29,8 @@ import {
   startOfLocalDay,
   timespanToApproxDays,
 } from "@/lib/generatorDates";
+import { DateIsoInput } from "@/components/forms/DateIsoInput";
+import { NumericInput } from "@/components/forms/NumericInput";
 
 interface TestDataGeneratorModalProps {
   isOpen: boolean;
@@ -36,8 +38,14 @@ interface TestDataGeneratorModalProps {
   onGenerationStarted: (runId: string) => void;
   /** Model currently selected on the Backtester page (uploaded .keras), if any. */
   uploadedModel?: { model_id: string; original_filename: string } | null;
-  /** Preselected fitting source, e.g. "trainer:<run_id>" when an internal trained model is selected on the page. */
+  /** Preselected fitting source, e.g. "trainer:<run_id>" or "generator:<run_id>". */
   defaultSourceKey?: string;
+  /**
+   * Where the generated charts will be used.
+   * - test: independent Backtester period (default)
+   * - validation: chronological hold-out for Trainer checkpoint selection (ASV/VTR / separate validation)
+   */
+  purpose?: "test" | "validation";
 }
 
 type Timeframe = "1d" | "1wk" | "1mo";
@@ -177,8 +185,11 @@ export default function TestDataGeneratorModal({
   onGenerationStarted,
   uploadedModel,
   defaultSourceKey,
+  purpose = "test",
 }: TestDataGeneratorModalProps) {
   const runsById = useRunsStore((s) => s.runsById);
+  const isValidation = purpose === "validation";
+  const periodNoun = isValidation ? "validation" : "test";
 
   const [selectedSymbols, setSelectedSymbols] = useState<string[]>([]);
   const [datasetName, setDatasetName] = useState("");
@@ -205,7 +216,7 @@ export default function TestDataGeneratorModal({
   useEffect(() => {
     setSettingsOpen(!fittingApplied);
   }, [fittingApplied]);
-  const defaultDatasetName = `test_${(selectedSymbols[0] ?? "data").toLowerCase()}_${testEndIso}`;
+  const defaultDatasetName = `${isValidation ? "val" : "test"}_${(selectedSymbols[0] ?? "data").toLowerCase()}_${testEndIso}`;
 
   useEffect(() => {
     if (!isOpen) return;
@@ -325,7 +336,16 @@ export default function TestDataGeneratorModal({
       }
     }
     setFittingApplied(true);
-  }, [fitting]);
+    if (isValidation) {
+      setDatasetName((n) => n || `val_${(fitting.symbols || "data").split(",")[0]?.toLowerCase() || "data"}_${isoDateString(new Date())}`);
+    }
+  }, [fitting, isValidation]);
+
+  // Validation from Trainer: apply fitting as soon as metadata resolves so the user only picks the later period.
+  useEffect(() => {
+    if (!isOpen || !isValidation || fittingState !== "found" || !fitting || fittingApplied) return;
+    applyFittingSettings();
+  }, [isOpen, isValidation, fittingState, fitting, fittingApplied, applyFittingSettings]);
 
   const timespanPresetKey = useMemo(() => {
     const u = config.timespanUnit.toLowerCase();
@@ -376,7 +396,7 @@ export default function TestDataGeneratorModal({
     if (beta?.max_symbols && selectedSymbols.length > beta.max_symbols)
       return { message: `The free beta allows up to ${beta.max_symbols} symbols per test dataset; remove ${selectedSymbols.length - beta.max_symbols} in step 3.` };
     if (!testStart || !testEnd || testStart >= testEnd)
-      return { message: "Test start must be strictly before test end (step 2)." };
+      return { message: `${isValidation ? "Validation" : "Test"} start must be strictly before end (step 2).` };
     if (config.takeProfitFraction <= 0 || config.takeProfitFraction > 1)
       return { message: "Take profit fraction must be between 0 and 1 (Chart settings).", inSettings: true };
     if (config.stopLossFraction <= 0 || config.stopLossFraction > 1)
@@ -387,9 +407,13 @@ export default function TestDataGeneratorModal({
       return { message: `The free beta allows images up to ${beta.max_image_dimension} px; lower the image size in Chart settings.`, inSettings: true };
     if (config.horizonBars < 1) return { message: "Horizon bars must be at least 1 (Chart settings).", inSettings: true };
     if (!useRawOffsets && computedPeriodLength < 1)
-      return { message: "Test period is too short for the selected timeframe (step 2)." };
+      return {
+        message: `${isValidation ? "Validation" : "Test"} period is too short for the selected timeframe (step 2).`,
+      };
     if (overlapsTraining)
-      return { message: "The selected test period overlaps the training period — choose a later window (step 2)." };
+      return {
+        message: `The selected ${periodNoun} period overlaps the training period — choose a later window (step 2).`,
+      };
     return null;
   };
 
@@ -448,13 +472,13 @@ export default function TestDataGeneratorModal({
         status: "running",
         progress: 0.01,
         stage: "starting",
-        message: "Initializing test data generator...",
-        route: `/tools/backtester?runId=${response.run_id}`,
+        message: isValidation ? "Generating validation dataset…" : "Initializing test data generator...",
+        route: isValidation ? `/tools/trainer?new=1` : `/tools/backtester?runId=${response.run_id}`,
       });
       onGenerationStarted(response.run_id);
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to start test data generation");
+      setError(err instanceof Error ? err.message : `Failed to start ${periodNoun} data generation`);
     } finally {
       setStarting(false);
     }
@@ -498,9 +522,13 @@ export default function TestDataGeneratorModal({
         {/* Header */}
         <div className="flex shrink-0 items-center justify-between border-b border-white/12 px-5 py-4 sm:px-6 sm:py-5">
           <div className="min-w-0 pr-3">
-            <h2 className="text-xl font-semibold text-white sm:text-2xl">Generate Test Dataset</h2>
+            <h2 className="text-xl font-semibold text-white sm:text-2xl">
+              {isValidation ? "Create validation dataset" : "Generate Test Dataset"}
+            </h2>
             <p className="mt-1 text-sm text-white/60">
-              Same generator as your training data — applied to an out-of-sample test period.
+              {isValidation
+                ? "Copies chart settings from your training data and builds a later chronological period for checkpoint selection. Stay on the Trainer — the new dataset is selected when generation finishes."
+                : "Same generator as your training data — applied to an out-of-sample test period."}
             </p>
           </div>
           <button
@@ -599,7 +627,7 @@ export default function TestDataGeneratorModal({
                 </button>
                 {fittingApplied ? (
                   <p className="text-sm text-white/50">
-                    Settings copied. Only the test period below differs from training — pick a window after{" "}
+                    Settings copied. Only the {periodNoun} period below differs from training — pick a window after{" "}
                     <span className="font-mono text-white/70">{fitting?.trainingPeriodEnd ?? "the training data"}</span>.
                   </p>
                 ) : null}
@@ -607,11 +635,15 @@ export default function TestDataGeneratorModal({
             ) : null}
           </StepSection>
 
-          {/* Step 2 — Test period */}
+          {/* Step 2 — Period */}
           <StepSection
             step={2}
-            title="Choose the test period"
-            description="Pick dates the model has never seen. The timeline shows your training window — keep the test range after it."
+            title={isValidation ? "Choose the validation period" : "Choose the test period"}
+            description={
+              isValidation
+                ? "Pick a later window after training. The Trainer will use it only for checkpoint selection — not gradient updates."
+                : "Pick dates the model has never seen. The timeline shows your training window — keep the test range after it."
+            }
           >
             <div
               className={`mb-4 rounded-lg border p-4 ${
@@ -625,7 +657,9 @@ export default function TestDataGeneratorModal({
                 <div className="min-w-0">
                   <h4 className="mb-1 text-sm font-medium text-[#fca5a5]">No overlap with training data</h4>
                   <p className="text-sm text-[rgba(255,255,255,0.8)]">
-                    The test period must not overlap training — otherwise the backtest is meaningless.
+                    {isValidation
+                      ? "The validation period must start after training ends, or checkpoint metrics leak into the fit period."
+                      : "The test period must not overlap training — otherwise the backtest is meaningless."}
                   </p>
                   {trainEnd ? (
                     <div className="mt-2 space-y-0.5 font-mono text-xs text-white/75">
@@ -633,7 +667,7 @@ export default function TestDataGeneratorModal({
                         Training: {fitting?.trainingPeriodStart ?? "unknown"} → {fitting?.trainingPeriodEnd}
                       </div>
                       <div>
-                        Test: {testStartIso} → {testEndIso}
+                        {isValidation ? "Validation" : "Test"}: {testStartIso} → {testEndIso}
                       </div>
                       <div className={overlapsTraining ? "font-semibold text-red-300" : "text-emerald-300/90"}>
                         Overlap: {overlapsTraining ? "yes — generation disabled" : "no"}
@@ -665,15 +699,10 @@ export default function TestDataGeneratorModal({
                   Test start <span className="text-[#e5e5e5]">*</span>
                   <FieldTip text="Same as the left timeline handle. Edit here or drag — both stay in sync." />
                 </label>
-                <input
-                  type="date"
+                <DateIsoInput
                   value={testStartIso}
-                  max={testEndIso}
-                  onChange={(e) => {
-                    const v = e.target.value;
-                    if (!/^\d{4}-\d{2}-\d{2}$/.test(v)) return;
-                    setTestStartIso(v);
-                  }}
+                  max={todayIsoMax}
+                  onChange={setTestStartIso}
                   className="w-full rounded-xl border border-white/12 bg-[#0a0a0a]/70 px-4 py-3 font-mono text-base text-[#F5F5F5] focus:border-white/30 focus:ring-1 focus:ring-white/50"
                 />
               </div>
@@ -682,16 +711,10 @@ export default function TestDataGeneratorModal({
                   Test end <span className="text-[#e5e5e5]">*</span>
                   <FieldTip text="Same as the right timeline handle. Cannot be after today." />
                 </label>
-                <input
-                  type="date"
+                <DateIsoInput
                   value={testEndIso}
-                  min={testStartIso}
                   max={todayIsoMax}
-                  onChange={(e) => {
-                    const v = e.target.value;
-                    if (!/^\d{4}-\d{2}-\d{2}$/.test(v)) return;
-                    setTestEndIso(v);
-                  }}
+                  onChange={setTestEndIso}
                   className="w-full rounded-xl border border-white/12 bg-[#0a0a0a]/70 px-4 py-3 font-mono text-base text-[#F5F5F5] focus:border-white/30 focus:ring-1 focus:ring-white/50"
                 />
               </div>
@@ -795,11 +818,15 @@ export default function TestDataGeneratorModal({
                 Future Horizon (bars) <span className="text-[#e5e5e5]">*</span>
                 <FieldTip text="How many future bars define the label horizon for each sample — keep identical to training." />
               </label>
-              <input
-                type="number"
-                min="1"
+              <NumericInput
+                integer
+                min={1}
+                emptyAs="restore"
                 value={config.horizonBars}
-                onChange={(e) => setConfig({ ...config, horizonBars: parseInt(e.target.value) || 1 })}
+                onChange={(v) => {
+                  if (v == null) return;
+                  setConfig({ ...config, horizonBars: v });
+                }}
                 className="w-full rounded-lg border border-white/8 bg-[#0a0a0a]/60 px-3 py-2 text-[#F5F5F5] focus:border-white/30 focus:ring-1 focus:ring-white/50"
               />
             </div>
@@ -808,13 +835,15 @@ export default function TestDataGeneratorModal({
                 Take Profit (fraction) <span className="text-[#e5e5e5]">*</span>
                 <FieldTip text="Up move as a fraction of price used for labeling — e.g. 0.02 means a 2% take-profit threshold." />
               </label>
-              <input
-                type="number"
-                step="0.01"
-                min="0.001"
-                max="1"
+              <NumericInput
+                min={0.001}
+                max={1}
+                emptyAs="restore"
                 value={config.takeProfitFraction}
-                onChange={(e) => setConfig({ ...config, takeProfitFraction: parseFloat(e.target.value) || 0 })}
+                onChange={(v) => {
+                  if (v == null) return;
+                  setConfig({ ...config, takeProfitFraction: v });
+                }}
                 className="w-full rounded-lg border border-white/8 bg-[#0a0a0a]/60 px-3 py-2 text-[#F5F5F5] focus:border-white/30 focus:ring-1 focus:ring-white/50"
               />
             </div>
@@ -823,13 +852,15 @@ export default function TestDataGeneratorModal({
                 Stop Loss (fraction) <span className="text-[#e5e5e5]">*</span>
                 <FieldTip text="Down move as a fraction of price used for labeling — e.g. 0.01 means a 1% stop-loss side." />
               </label>
-              <input
-                type="number"
-                step="0.01"
-                min="0.001"
-                max="1"
+              <NumericInput
+                min={0.001}
+                max={1}
+                emptyAs="restore"
                 value={config.stopLossFraction}
-                onChange={(e) => setConfig({ ...config, stopLossFraction: parseFloat(e.target.value) || 0 })}
+                onChange={(v) => {
+                  if (v == null) return;
+                  setConfig({ ...config, stopLossFraction: v });
+                }}
                 className="w-full rounded-lg border border-white/8 bg-[#0a0a0a]/60 px-3 py-2 text-[#F5F5F5] focus:border-white/30 focus:ring-1 focus:ring-white/50"
               />
             </div>
@@ -870,12 +901,16 @@ export default function TestDataGeneratorModal({
                 {config.useSma ? (
                   <label className="flex items-center gap-2 text-xs text-white/70">
                     SMA length
-                    <input
-                      type="number"
+                    <NumericInput
+                      integer
                       min={2}
                       max={200}
+                      emptyAs="restore"
                       value={config.smaLength}
-                      onChange={(e) => setConfig({ ...config, smaLength: parseInt(e.target.value, 10) || 20 })}
+                      onChange={(v) => {
+                        if (v == null) return;
+                        setConfig({ ...config, smaLength: v });
+                      }}
                       className="w-20 rounded-lg border border-white/10 bg-[#0a0a0a]/70 px-2 py-1.5 text-sm text-white"
                     />
                   </label>
@@ -903,11 +938,15 @@ export default function TestDataGeneratorModal({
                     <label className="mb-1 block text-xs text-[#F5F5F5]/60">
                       period_length_units (bars in test window)
                     </label>
-                    <input
-                      type="number"
+                    <NumericInput
+                      integer
                       min={1}
+                      emptyAs="restore"
                       value={rawPeriodLength}
-                      onChange={(e) => setRawPeriodLength(parseInt(e.target.value, 10) || 1)}
+                      onChange={(v) => {
+                        if (v == null) return;
+                        setRawPeriodLength(v);
+                      }}
                       className="w-full rounded-lg border border-white/10 bg-[#0a0a0a]/70 px-2 py-2 text-sm text-white"
                     />
                   </div>
@@ -915,11 +954,15 @@ export default function TestDataGeneratorModal({
                     <label className="mb-1 block text-xs text-[#F5F5F5]/60">
                       end_offset_units (bars from today)
                     </label>
-                    <input
-                      type="number"
+                    <NumericInput
+                      integer
                       min={0}
+                      emptyAs="restore"
                       value={rawEndOffset}
-                      onChange={(e) => setRawEndOffset(parseInt(e.target.value, 10) || 0)}
+                      onChange={(v) => {
+                        if (v == null) return;
+                        setRawEndOffset(v);
+                      }}
                       className="w-full rounded-lg border border-white/10 bg-[#0a0a0a]/70 px-2 py-2 text-sm text-white"
                     />
                   </div>
@@ -997,7 +1040,11 @@ export default function TestDataGeneratorModal({
                 type="button"
                 onClick={() => void handleGenerate()}
                 disabled={starting || overlapsTraining}
-                title={overlapsTraining ? "Test period overlaps the training period" : undefined}
+                title={
+                  overlapsTraining
+                    ? `${isValidation ? "Validation" : "Test"} period overlaps the training period`
+                    : undefined
+                }
                 className="flex items-center justify-center gap-2 rounded-xl accent-btn convolve-press px-8 py-3.5 text-base font-semibold  transition-all duration-200 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <Play className="h-5 w-5" />
@@ -1005,7 +1052,8 @@ export default function TestDataGeneratorModal({
                   "Starting…"
                 ) : (
                   <>
-                    Generate test dataset <RunCost tool="testdata" params={pricingParams} />
+                    {isValidation ? "Create validation dataset" : "Generate test dataset"}{" "}
+                    <RunCost tool="testdata" params={pricingParams} />
                   </>
                 )}
               </button>

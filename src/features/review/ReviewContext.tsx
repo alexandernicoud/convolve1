@@ -13,8 +13,8 @@ import { useRunsStore } from "@/state/runsStore";
 import { buildGraph, type AssetRefKind, type Graph } from "./lib/graph";
 import { datasetName, disambiguate, modelName, runName } from "./lib/naming";
 
-/** Overview first — practical starting point; Lineage is one click away. */
-export const TABS = ["overview", "lineage", "models", "datasets", "runs", "compare"] as const;
+/** Overview first; Experiments is dedicated folder management; Lineage one click away. */
+export const TABS = ["overview", "experiments", "lineage", "models", "datasets", "runs", "compare"] as const;
 export type TabId = (typeof TABS)[number];
 
 export interface AssetRef {
@@ -94,6 +94,8 @@ const EMPTY: ReviewOverviewResponse = {
     totalBacktests: 0,
     totalAnalyses: 0,
     totalBots: 0,
+    totalExperiments: 0,
+    unassignedAssets: 0,
   },
   runs: [],
   models: [],
@@ -101,6 +103,9 @@ const EMPTY: ReviewOverviewResponse = {
   lineages: [],
   bots: [],
   edges: [],
+  experiments: [],
+  unassigned: { runs: 0, models: 0, datasets: 0, total: 0 },
+  unassigned_ids: { runs: [], models: [], datasets: [] },
 };
 
 /** Keep the machine name in `auto_name` for every asset so overlays never lose it. */

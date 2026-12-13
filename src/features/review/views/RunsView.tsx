@@ -12,14 +12,30 @@ import { DataTable, type Column } from "../components/DataTable";
 import { LibraryToolbar, useLibraryFilter } from "../components/LibraryToolbar";
 import { FavoriteToggle } from "../components/LabelEditor";
 import { AssetTitle, useRunRoute } from "../components/assets";
+import { useResearchPilot } from "@/features/research/pilotScope";
+import { scopedPath } from "@/features/research/pilotRoutes";
 import { btnSm, Chip, cx, EmptyState, KindTag, Missing, StatusPill } from "../components/primitives";
 import { BacktestsView } from "./BacktestsView";
 
-const STATUS_GROUPS: Record<string, string[]> = {
-  active: ["running", "queued"],
-  done: ["succeeded"],
-  failed: ["failed", "interrupted", "cancelled"],
-};
+const STATUS_FILTERS: { id: string; label: string; match: (s: string) => boolean }[] = [
+  { id: "all", label: "Any status", match: () => true },
+  { id: "running", label: "Running", match: (s) => s === "running" },
+  { id: "queued", label: "Queued", match: (s) => s === "queued" },
+  { id: "completed", label: "Completed", match: (s) => s === "succeeded" },
+  { id: "interrupted", label: "Interrupted", match: (s) => s === "interrupted" },
+  { id: "failed", label: "Failed", match: (s) => s === "failed" },
+  { id: "cancelled", label: "Cancelled", match: (s) => s === "cancelled" },
+];
+
+const FAMILY_FILTERS: { id: string; label: string; match: (r: ReviewRun) => boolean }[] = [
+  { id: "all", label: "All runs", match: () => true },
+  { id: "datasets", label: "Datasets", match: (r) => r.tool === "training-chart-generator" || r.tool === "testdata" },
+  { id: "trainer", label: "Training", match: (r) => r.tool === "trainer" },
+  { id: "models", label: "Models", match: (r) => r.tool === "trainer" && r.status === "succeeded" },
+  { id: "backtester", label: "Backtests", match: (r) => r.tool === "backtester" },
+  { id: "analysis", label: "Analysis", match: (r) => r.tool === "analysis" },
+  { id: "other", label: "Other tools", match: (r) => !["training-chart-generator", "testdata", "trainer", "backtester", "analysis"].includes(r.tool) },
+];
 
 const RUN_FAMILIES = [
   { slug: "backtester", title: "Backtests" },
@@ -30,20 +46,66 @@ const RUN_FAMILIES = [
   { slug: "analysis", title: "CNN analysis" },
 ];
 
+const AVAIL_SHORT: Record<string, string> = {
+  complete: "Ready",
+  partial: "Partial",
+  checkpoint: "Checkpoint",
+  metadata: "Metadata",
+  missing: "Missing",
+};
+
 export function RunsView() {
   const { data, names, graph, inspect, inspected, patchLabel } = useReview();
   const routeFor = useRunRoute();
+  const pilot = useResearchPilot();
   const allRuns = useMemo(() => data?.runs ?? [], [data]);
   const runs = useMemo(() => (data ? allRuns.filter((r) => !producedListedAsset(r, data)) : []), [allRuns, data]);
   const folded = allRuns.length - runs.length;
   const [params] = useSearchParams();
   const [tool, setTool] = useState(() => params.get("type") ?? "all");
-  const [status, setStatus] = useState<"all" | keyof typeof STATUS_GROUPS>("all");
+  const [family, setFamily] = useState("all");
+  const [status, setStatus] = useState(() => params.get("status") ?? "all");
 
-  const hay = useCallback((r: ReviewRun) => `${names.run.get(r.id)} ${r.id} ${r.tool} ${r.status} ${r.error ?? ""}`, [names]);
+  const hay = useCallback(
+    (r: ReviewRun) => {
+      const d = r.details || {};
+      return [
+        names.run.get(r.id),
+        r.id,
+        r.tool,
+        r.status,
+        r.error ?? "",
+        r.auto_name ?? "",
+        r.display_name ?? "",
+        r.stage,
+        r.message,
+        d.model_name,
+        d.dataset_name,
+        d.symbols,
+        d.architecture,
+        d.methodology_card,
+        d.selection_metric,
+        d.research_retention,
+        r.research?.primary_metric,
+        r.research?.retention,
+        r.links?.model_id,
+        r.links?.dataset_id,
+        r.links?.trainer_run_id,
+        r.availability,
+      ]
+        .filter(Boolean)
+        .join(" ");
+    },
+    [names],
+  );
   const extra = useCallback(
-    (r: ReviewRun) => (tool === "all" || r.tool === tool) && (status === "all" || STATUS_GROUPS[status].includes(r.status)),
-    [tool, status],
+    (r: ReviewRun) => {
+      const fam = FAMILY_FILTERS.find((f) => f.id === family) ?? FAMILY_FILTERS[0];
+      const st = STATUS_FILTERS.find((s) => s.id === status) ?? STATUS_FILTERS[0];
+      const toolOk = tool === "all" || r.tool === tool;
+      return fam.match(r) && st.match(r.status) && toolOk;
+    },
+    [tool, family, status],
   );
   const f = useLibraryFilter(runs, hay, extra);
   const tools = useMemo(() => [...new Set(runs.map((r) => r.tool))], [runs]);
@@ -90,7 +152,23 @@ export function RunsView() {
       className: "w-6 pr-0",
       cell: (r) => <FavoriteToggle on={r.favorite} onToggle={() => void patchLabel({ kind: "run", id: r.id }, { favorite: !r.favorite })} />,
     },
-    { id: "name", header: "Run", sort: (r) => names.run.get(r.id), cell: (r) => <div className="max-w-[320px]"><AssetTitle refv={{ kind: "run", id: r.id }} archived={r.archived} /></div> },
+    {
+      id: "name",
+      header: "Run",
+      sort: (r) => names.run.get(r.id) ?? "",
+      cell: (r) => (
+        <div className="max-w-[320px]">
+          <AssetTitle refv={{ kind: "run", id: r.id }} archived={r.archived} />
+          {r.research?.enabled ? (
+            <div className="mt-0.5 text-[11.5px] text-white/40">
+              Research
+              {r.research.primary_metric ? ` · ${r.research.primary_metric}` : ""}
+              {r.research.checkpoint_count != null ? ` · ${r.research.checkpoint_count} ckpt` : ""}
+            </div>
+          ) : null}
+        </div>
+      ),
+    },
     { id: "tool", header: "Type", sort: (r) => r.tool, cell: (r) => <KindTag>{TOOL_LABELS[r.tool] ?? r.tool}</KindTag> },
     { id: "status", header: "Status", sort: (r) => r.status, cell: (r) => <StatusPill status={r.status} progress={r.progress} /> },
     {
@@ -99,14 +177,30 @@ export function RunsView() {
       cell: (r) => {
         const s = runSummary(r);
         const failed = r.status === "failed" || r.status === "interrupted";
-        return s ? (
-          <span className={cx("block max-w-[300px] truncate text-[13px]", failed ? "font-mono text-red-200/65" : "font-digits text-white/70")} title={s}>
-            {s}
+        const recovery =
+          r.recovery?.resumable_from_epoch != null
+            ? `Resume from epoch ${r.recovery.resumable_from_epoch}${r.recovery.continuation_mode === "approximate" ? " (approx.)" : ""}`
+            : null;
+        return s || recovery ? (
+          <span className={cx("block max-w-[300px] truncate text-[13px]", failed ? "font-mono text-red-200/65" : "font-digits text-white/70")} title={s || recovery || undefined}>
+            {s || recovery}
           </span>
         ) : (
           <Missing />
         );
       },
+    },
+    {
+      id: "availability",
+      header: "Recovery",
+      hideBelow: "xl",
+      sort: (r) => r.availability ?? "",
+      cell: (r) =>
+        r.availability ? (
+          <span className="text-[12.5px] text-white/55">{AVAIL_SHORT[r.availability] || r.availability}</span>
+        ) : (
+          <Missing />
+        ),
     },
     {
       id: "links",
@@ -144,9 +238,21 @@ export function RunsView() {
     <div>
       <LibraryToolbar f={f} noun="runs" total={runs.length}>
         {toolSelect}
-        {(["all", "active", "done", "failed"] as const).map((s) => (
-          <Chip key={s} active={status === s} onClick={() => setStatus(s)}>
-            {s === "all" ? "Any status" : s === "done" ? "Completed" : s === "active" ? "Active" : "Failed"}
+        <select
+          value={family}
+          onChange={(e) => setFamily(e.target.value)}
+          aria-label="Filter by family"
+          className="h-9 rounded-lg border border-white/[0.1] bg-black px-3 text-[13px] font-medium text-white/85 transition hover:border-white/20 focus:border-white/30 focus:outline-none"
+        >
+          {FAMILY_FILTERS.map((fam) => (
+            <option key={fam.id} value={fam.id}>
+              {fam.label}
+            </option>
+          ))}
+        </select>
+        {STATUS_FILTERS.map((s) => (
+          <Chip key={s.id} active={status === s.id} onClick={() => setStatus(s.id)}>
+            {s.label}
           </Chip>
         ))}
       </LibraryToolbar>
@@ -159,7 +265,7 @@ export function RunsView() {
         onActivate={(r) => inspect({ kind: "run", id: r.id })}
         defaultSort={{ id: "started", dir: "desc" }}
         rowClassName={(r) => (r.archived ? "opacity-60" : undefined)}
-        minWidth={1040}
+        minWidth={1100}
       />
       {folded ? (
         <p className="mt-3 text-[13px] text-white/40">
@@ -169,7 +275,7 @@ export function RunsView() {
       <div className="mt-4 flex flex-wrap items-center gap-x-5 gap-y-1.5 text-[13px] text-white/40">
         <span className="text-white/55">Per-tool history in this browser</span>
         {RUN_FAMILIES.map((fam) => (
-          <Link key={fam.slug} to={`/tools/run-log/${fam.slug}`} className="transition hover:text-white">
+          <Link key={fam.slug} to={scopedPath(pilot, `/tools/run-log/${fam.slug}`)} className="transition hover:text-white">
             {fam.title} →
           </Link>
         ))}

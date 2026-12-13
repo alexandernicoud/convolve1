@@ -2,12 +2,13 @@ import { Link } from "react-router-dom";
 import { SEMANTIC } from "@/lib/viz/tokens";
 import { cn } from "@/lib/utils";
 import type { FleetEvent, FleetPayload } from "../api";
-import { BOTS_HREF, botHref, fmtAge, fmtDateTime, fmtMoney, ms, TRADES_HREF } from "../lib";
+import { useFleetDestinations } from "../destinations";
+import { fmtAge, fmtDateTime, fmtMoney, ms } from "../lib";
 import { Dot, Panel, useElementSize } from "../ui";
 
 const ROW = 19;
 
-function describe(e: FleetEvent, base: string | null): { text: string; tone: "error" | "warn" | "ok" | "muted"; color?: string } {
+export function describeFleetEvent(e: FleetEvent, base: string | null): { text: string; tone: "error" | "warn" | "ok" | "muted"; color?: string } {
   const ccy = e.currency ?? base;
   if (e.kind === "error") return { text: `${e.count && e.count > 1 ? `${e.count}× ` : ""}${e.message ?? "Run failed"}`, tone: "error" };
   if (e.kind === "deploy") return { text: `Deployed · ${fmtMoney(e.capital, ccy)}`, tone: "muted" };
@@ -29,6 +30,7 @@ function Chip({ n, label, tone }: { n: number; label: string; tone: "ok" | "warn
 }
 
 export function HealthEventsPanel({ p, now }: { p: FleetPayload; now: number }) {
+  const to = useFleetDestinations();
   const [ref, size] = useElementSize<HTMLUListElement>();
   const ccy = p.currency.base;
   const c = p.health.counts;
@@ -75,7 +77,7 @@ export function HealthEventsPanel({ p, now }: { p: FleetPayload; now: number }) 
           <li className="pt-2 text-[11.5px] text-white/40">No errors, deployments or trades in the last 7 days.</li>
         ) : (
           shown.map((e, i) => {
-            const d = describe(e, ccy);
+            const d = describeFleetEvent(e, ccy);
             const t = ms(e.t);
             return (
               <li key={`${e.kind}${e.bot_id}${e.t}${i}`} style={{ height: ROW }} className="flex items-center gap-1.5 text-[11.5px]">
@@ -83,7 +85,7 @@ export function HealthEventsPanel({ p, now }: { p: FleetPayload; now: number }) 
                 <span className="w-[42px] shrink-0 text-right font-digits tabular-nums text-white/40" title={t ? fmtDateTime(t) + (e.precise === false ? " (bar date)" : "") : undefined}>
                   {t ? fmtAge((now - t) / 1000) : "—"}
                 </span>
-                <Link to={botHref(e.bot_id)} className="w-[56px] shrink-0 truncate font-medium text-white/80 hover:text-white">
+                <Link to={to.bot(e.bot_id)} className="w-[56px] shrink-0 truncate font-medium text-white/80 hover:text-white">
                   {names.get(e.bot_id) ?? "bot"}
                 </Link>
                 <span className={cn("min-w-0 flex-1 truncate", d.tone === "error" ? "text-[#FCA5A5]" : "text-white/60")} style={d.color ? { color: d.color } : undefined} title={d.text}>
@@ -96,8 +98,8 @@ export function HealthEventsPanel({ p, now }: { p: FleetPayload; now: number }) 
         {more > 0 ? (
           <li style={{ height: ROW }} className="flex items-center gap-3 pl-3 text-[11px] text-white/40">
             +{more} more
-            <Link to={TRADES_HREF} className="hover:text-white">trades →</Link>
-            <Link to={BOTS_HREF} className="hover:text-white">bots →</Link>
+            <Link to={to.trades} className="hover:text-white">trades →</Link>
+            <Link to={to.bots} className="hover:text-white">bots →</Link>
           </li>
         ) : null}
       </ul>

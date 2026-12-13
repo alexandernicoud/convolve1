@@ -50,8 +50,22 @@ export function ModelPanel({ m, detail, loading, error }: { m: ReviewModel; deta
         <KV
           rows={[
             ["Source", m.source],
+            ["Selection", m.methodology_card || setup?.methodology_card || m.selection_metric || setup?.selection_metric],
+            ["Training methodology", m.training_methodology || setup?.training_methodology],
+            ["Checkpoint criterion", setup?.selection_metric_label || m.selection_metric || setup?.selection_metric],
+            ["Selected epoch", setup?.selected_epoch ?? setup?.best_epoch],
             ["Created", formatDate(m.created_at)],
             ["Training run", m.training_run_id ? <AssetLink refv={{ kind: "run", id: m.training_run_id }} /> : null],
+            [
+              "Parent research run",
+              m.research_derived && m.training_run_id ? <AssetLink refv={{ kind: "model", id: m.training_run_id }} /> : null,
+            ],
+            [
+              "Research lineage",
+              m.research_lineage || setup?.research_lineage
+                ? `epoch ${(m.research_lineage || setup?.research_lineage)?.source_checkpoint_epoch ?? "?"} · ${(m.research_lineage || setup?.research_lineage)?.selection_criterion ?? "criterion"}`
+                : null,
+            ],
             [
               "Training data",
               datasetRef ? (
@@ -72,6 +86,11 @@ export function ModelPanel({ m, detail, loading, error }: { m: ReviewModel; deta
         />
         {!m.metadata_available ? <Caveat>No training metadata was stored with this model, so its origin cannot be verified.</Caveat> : null}
         {m.catalog_only ? <Caveat>Listed from the database catalog; the model file is not on this machine.</Caveat> : null}
+        {m.research_derived ? (
+          <Caveat>
+            Materialised research checkpoint. Displayed selection reflects the criterion used for this artifact; parent run methodology is preserved in lineage.
+          </Caveat>
+        ) : null}
       </Section>
       <Section title="Classification metrics">
         <TrainingMetricsBlock metrics={detail?.training?.metrics ?? m.metrics} />
@@ -178,6 +197,8 @@ export function RunPanel({ r, detail, loading, error }: { r: ReviewRun; detail: 
   return (
     <>
       <RunTiming r={r} />
+      <AvailabilitySection r={r} />
+      {r.research?.enabled ? <ResearchOverviewSection r={r} /> : null}
       {r.tool === "backtester" ? <BacktestSections r={r} detail={detail} /> : null}
       {r.tool === "trainer" ? <TrainerSections r={r} detail={detail} /> : null}
       {r.tool === "labeling-optimizer" ? <OptimizerSections r={r} detail={detail} /> : null}
@@ -199,6 +220,59 @@ export function RunPanel({ r, detail, loading, error }: { r: ReviewRun; detail: 
         </Section>
       ) : null}
     </>
+  );
+}
+
+const AVAIL_COPY: Record<string, string> = {
+  complete: "Artifacts available locally",
+  partial: "Partial results available",
+  checkpoint: "Recovery checkpoint available",
+  metadata: "Historical metadata available; required artifacts may be incomplete",
+  missing: "Required artifact missing on this machine",
+};
+
+function AvailabilitySection({ r }: { r: ReviewRun }) {
+  if (!r.availability && !r.recovery) return null;
+  const epoch = r.recovery?.resumable_from_epoch;
+  return (
+    <Section title="Recovery">
+      <KV
+        rows={[
+          ["Availability", r.availability ? AVAIL_COPY[r.availability] || r.availability : null],
+          ["Resume from epoch", epoch != null ? String(epoch) : null],
+          [
+            "Continuation",
+            r.recovery?.continuation_mode === "approximate"
+              ? "Approximate checkpoint resume (weights/optimizer restored; trajectory not identical to uninterrupted)"
+              : r.recovery?.retry_only
+                ? "Restart-based retry only — no usable recovery checkpoint"
+                : r.recovery?.continuation_mode || null,
+          ],
+        ]}
+      />
+      {r.availability === "missing" ? (
+        <Caveat>This historical record is retained. Reopening the tool page may show limited detail until artifacts are restored.</Caveat>
+      ) : null}
+    </Section>
+  );
+}
+
+function ResearchOverviewSection({ r }: { r: ReviewRun }) {
+  const research = r.research;
+  if (!research?.enabled) return null;
+  return (
+    <Section title="Scientific Research Mode">
+      <KV
+        rows={[
+          ["Retention", research.retention],
+          ["Primary criterion", research.primary_metric],
+          ["Criteria", Array.isArray(research.criteria) ? research.criteria.join(", ") : null],
+          ["Retained checkpoints", research.checkpoint_count != null ? int(research.checkpoint_count) : null],
+          ["Continuation", research.continuation_mode],
+        ]}
+      />
+      <p className="mt-2 text-[12.5px] text-white/45">Open the training run to use the existing research checkpoint table and export.</p>
+    </Section>
   );
 }
 
@@ -313,10 +387,17 @@ function BacktestSections({ r, detail }: { r: ReviewRun; detail: ReviewAssetDeta
 
 function TrainerSections({ r, detail }: { r: ReviewRun; detail: ReviewAssetDetail | null }) {
   const history = detail?.history ?? [];
+  const t = detail?.training ?? r.training;
   return (
     <>
       <Section title="Produced model">
         <AssetLink refv={{ kind: "model", id: r.id }} />
+        {t?.methodology_card || t?.selection_metric ? (
+          <p className="mt-2 text-[12.5px] text-white/50">
+            {t?.methodology_card || t?.selection_metric}
+            {t?.selected_epoch != null ? ` · selected epoch ${t.selected_epoch}` : ""}
+          </p>
+        ) : null}
       </Section>
       <Section title="Classification metrics">
         <TrainingMetricsBlock metrics={detail?.training?.metrics ?? r.training?.metrics} />
@@ -419,10 +500,19 @@ function AnalysisSections({ r, detail }: { r: ReviewRun; detail: ReviewAssetDeta
   const a = detail?.analysis;
   const modelId = r.links?.model_id || r.links?.trainer_run_id;
   const urls = a?.image_urls ? Object.entries(a.image_urls).slice(0, 6) : [];
+  const identity = (a?.context as { model_identity?: Record<string, unknown> } | undefined)?.model_identity;
   return (
     <>
       <Section title="Subject">
-        <KV rows={[["Model", modelId ? <AssetLink refv={{ kind: "model", id: modelId }} /> : null], ["Artifacts", int(a?.artifact_count ?? r.analysis?.artifact_count)]]} />
+        <KV
+          rows={[
+            ["Model", modelId ? <AssetLink refv={{ kind: "model", id: modelId }} /> : null],
+            ["Artifacts", int(a?.artifact_count ?? r.analysis?.artifact_count)],
+            ["Selection", identity?.methodology_card ? String(identity.methodology_card) : null],
+            ["Checkpoint criterion", identity?.selection_metric_label ? String(identity.selection_metric_label) : identity?.selection_metric ? String(identity.selection_metric) : null],
+            ["Training methodology", identity?.training_methodology ? String(identity.training_methodology) : null],
+          ]}
+        />
       </Section>
       {a?.artifacts?.length ? (
         <Section title="Artifacts">

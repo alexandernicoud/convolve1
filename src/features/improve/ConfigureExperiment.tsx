@@ -21,6 +21,7 @@ export function ConfigureExperiment({
   archLabel,
   launching,
   error,
+  pilot = false,
   onClose,
   onRun,
 }: {
@@ -34,6 +35,7 @@ export function ConfigureExperiment({
   archLabel: (id: string) => string;
   launching: boolean;
   error: string | null;
+  pilot?: boolean;
   onClose: () => void;
   onRun: (v: Variant) => void;
 }) {
@@ -74,9 +76,10 @@ export function ConfigureExperiment({
                 {!isSeed ? <p className="mt-1.5 text-[12.5px] text-white/40">This is a test, not a guaranteed improvement. Many sensible changes make no measurable difference.</p> : null}
               </Block>
 
-              <Block title="What changes">
+              <Block title={pilot ? "Parent versus proposed variant" : "What changes"}>
+                {pilot ? <ChangeTable lines={v.changed} /> : null}
                 <ul className="space-y-1">
-                  {v.changed.map((c) => (
+                  {(pilot ? v.changed.filter((c) => !splitChange(c)) : v.changed).map((c) => (
                     <li key={c} className="rounded-md border border-white/[0.1] bg-white/[0.03] px-2.5 py-1.5 font-digits text-[12.5px] text-white/85">
                       {c}
                     </li>
@@ -139,6 +142,44 @@ export function ConfigureExperiment({
         ) : null}
       </DialogContent>
     </Dialog>
+  );
+}
+
+function splitChange(line: string): { parameter: string; parent: string; variant: string } | null {
+  const match = /^(.+): (.+) → (.+)$/.exec(line);
+  if (!match) return null;
+  return { parameter: match[1], parent: match[2], variant: match[3] };
+}
+
+function ChangeTable({ lines }: { lines: string[] }) {
+  const rows = lines.map(splitChange).filter((row): row is NonNullable<typeof row> => row != null);
+  if (!rows.length) {
+    return <p className="text-[12.5px] text-white/55">No parameter differs from the parent. This reruns the recorded settings.</p>;
+  }
+  return (
+    <div className="mb-3 overflow-x-auto">
+      <table className="w-full border-collapse text-left text-[12.5px]">
+        <caption className="mb-2 text-left text-[12px] text-white/45">
+          {rows.length === 1 ? "This preset changes one parameter." : `This preset changes ${rows.length} parameters.`}
+        </caption>
+        <thead>
+          <tr className="text-[11px] uppercase tracking-wide text-white/40">
+            <th className="py-1 pr-3 font-medium">Parameter</th>
+            <th className="py-1 pr-3 font-medium">Parent</th>
+            <th className="py-1 font-medium">Proposed variant</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((row) => (
+            <tr key={row.parameter} className="border-t border-white/[0.06]">
+              <td className="py-1.5 pr-3 text-white/70">{row.parameter}</td>
+              <td className="py-1.5 pr-3 font-digits text-white/55">{row.parent}</td>
+              <td className="border-l-2 border-[#A6ECC8] py-1.5 pl-2 font-digits text-[#A6ECC8]">{row.variant}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   );
 }
 

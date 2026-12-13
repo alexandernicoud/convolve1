@@ -3,6 +3,7 @@ import { DashboardTopBar } from "@/components/dashboard/DashboardTopBar";
 import { AsyncBoundary, SkeletonPanel } from "@/components/skeleton/Skeleton";
 import { useApi } from "@/features/account/data";
 import { Button, Card, Empty, Notice, formatDate, readError } from "@/features/account/ui";
+import { AdminOnly } from "@/features/admin/useIsAdmin";
 import { fetchApi } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { useCreditsStore } from "@/state/creditsStore";
@@ -18,14 +19,24 @@ const CHECKLIST = [
   "A screenshot or file alone is not enough unless it shows a published document you can verify.",
 ];
 
-/** Administrators only: the API answers 404 to everyone else, so this page shows nothing to them. */
+/** Administrators only. The API answers 404 to everyone else. */
 export default function CitationReviewPage() {
-  const [status, setStatus] = useState<Status>("pending");
-  const list = useApi<{ total: number; claims: AdminClaim[] }>(`/api/admin/citations?status=${status}`);
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden font-sans">
       <DashboardTopBar title="Citation reviews" className="mb-2" />
       <div className="min-h-0 flex-1 overflow-y-auto p-3 md:p-4">
+        <AdminOnly>
+          <CitationReview />
+        </AdminOnly>
+      </div>
+    </div>
+  );
+}
+
+function CitationReview() {
+  const [status, setStatus] = useState<Status>("pending");
+  const list = useApi<{ total: number; claims: AdminClaim[] }>(`/api/admin/citations?status=${status}`);
+  return (
         <div className="mx-auto w-full max-w-3xl space-y-5">
           <div role="tablist" aria-label="Status" className="flex gap-2">
             {(["pending", "approved", "rejected"] as Status[]).map((s) => (
@@ -44,7 +55,7 @@ export default function CitationReviewPage() {
             ))}
           </div>
           {list.error && !list.data ? (
-            <Notice kind="error">This page is only available to administrators.</Notice>
+            <Notice kind="error">Citations could not be loaded.</Notice>
           ) : (
             <AsyncBoundary
               state={list}
@@ -63,8 +74,6 @@ export default function CitationReviewPage() {
             </AsyncBoundary>
           )}
         </div>
-      </div>
-    </div>
   );
 }
 

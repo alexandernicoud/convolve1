@@ -29,6 +29,8 @@ type Props = {
   timeframe?: Timeframe;
   /** Period the run reads and whether the target fits (from trading bars when available). */
   estimate?: TimelineEstimate | null;
+  /** Hide the standing explanation. The bar, dates, and a short test-phase warning stay. */
+  quiet?: boolean;
 };
 
 const STATUS_TEXT: Record<TimelineEstimate["status"], string> = {
@@ -51,6 +53,7 @@ export default function GeneratorTimeline({
   chartsPerLabel = 0,
   timeframe = "1d",
   estimate = null,
+  quiet = false,
 }: Props) {
   const trackRef = useRef<HTMLDivElement | null>(null);
   const [drag, setDrag] = useState<null | "start" | "end">(null);
@@ -106,24 +109,21 @@ export default function GeneratorTimeline({
 
   const applyPercent = useCallback(
     (which: "start" | "end", rawPct: number) => {
-      const iso = isoFromTimelinePercent(rawPct);
+      // Clamp the active handle only — never rewrite the opposite endpoint.
+      let iso = isoFromTimelinePercent(rawPct);
       if (which === "end") {
-        onReferenceEndChange(iso);
         if (mode === "range") {
           const s = parseIsoDate(trainingStartIso);
           const e = parseIsoDate(iso);
-          if (s && e && s > e) onTrainingStartChange(iso);
+          if (s && e && e < s) iso = trainingStartIso;
         }
+        onReferenceEndChange(iso);
         return;
       }
-      const sIso = iso;
       const eD = parseIsoDate(referenceEndIso);
-      const sD = parseIsoDate(sIso);
-      if (eD && sD && sD > eD) {
-        onTrainingStartChange(referenceEndIso);
-        return;
-      }
-      onTrainingStartChange(sIso);
+      const sD = parseIsoDate(iso);
+      if (eD && sD && sD > eD) iso = referenceEndIso;
+      onTrainingStartChange(iso);
     },
     [mode, onReferenceEndChange, onTrainingStartChange, referenceEndIso, trainingStartIso],
   );
@@ -211,15 +211,15 @@ export default function GeneratorTimeline({
     : "bg-sky-500/22 ring-1 ring-sky-400/35 ring-inset";
 
   return (
-    <div className="space-y-3 rounded-xl border border-white/[0.08] bg-[rgba(255,255,255,0.03)] p-4">
+    <div className={quiet ? "space-y-3" : "space-y-3 rounded-xl border border-white/[0.08] bg-[rgba(255,255,255,0.03)] p-4"}>
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="text-xs font-semibold uppercase tracking-[0.14em] text-[rgba(255,255,255,0.55)]">
+        <span className={quiet ? "text-[13px] text-[#FAFAFA]/70" : "text-xs font-semibold uppercase tracking-[0.14em] text-[rgba(255,255,255,0.55)]"}>
           {mode === "range" ? "Fixed training period — drag handles" : "Fixed dataset size — dataset end (drag)"}
         </span>
-        <span className="text-[10px] text-white/45">Drag handles on the bar · dates follow the handles</span>
+        {quiet ? null : <span className="text-[10px] text-white/45">Drag handles on the bar · dates follow the handles</span>}
       </div>
 
-      <p className="text-xs leading-relaxed text-[#F5F5F5]/55">
+      {quiet ? null : <p className="text-xs leading-relaxed text-[#F5F5F5]/55">
         {mode === "range" ? (
           <>
             The <span className="text-white/75">lighter band</span> is the <strong className="text-white/85">training</strong>{" "}
@@ -235,7 +235,7 @@ export default function GeneratorTimeline({
             (forward calendar for out-of-sample evaluation).
           </>
         )}
-      </p>
+      </p>}
 
       <div className="flex flex-wrap items-center gap-4 text-[10px] uppercase tracking-[0.12em] text-white/55">
         <span className="inline-flex items-center gap-2">
@@ -425,10 +425,12 @@ export default function GeneratorTimeline({
           </p>
         </div>
       ) : (
+        quiet ? null : (
         <p className="text-[11px] leading-relaxed text-sky-100/80">
           Test phase is about {Math.round(testPhaseYears * 10) / 10} years of calendar runway—enough for serious
           holdout-style checks at a glance.
         </p>
+        )
       )}
     </div>
   );

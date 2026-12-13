@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { fetchApi } from "@/lib/api";
+import { captureImageSession, imageSessionCurrent, openAccountImageUrl, releaseAccountObjectUrl } from "@/session/imageBlobs";
 
 type Props = React.ImgHTMLAttributes<HTMLImageElement> & { src: string };
 
@@ -18,21 +19,25 @@ export function AuthorizedImage({ src, alt, ...rest }: Props) {
     }
     let objectUrl: string | null = null;
     let cancelled = false;
+    const stamp = captureImageSession();
     const path = src.startsWith("http") ? new URL(src).pathname + new URL(src).search : src;
     void (async () => {
       try {
-        const res = await fetchApi(path);
+        const res = await fetchApi(path, { cache: "no-store" });
         if (!res.ok) throw new Error(String(res.status));
         const blob = await res.blob();
-        objectUrl = URL.createObjectURL(blob);
-        if (!cancelled) setBlobSrc(objectUrl);
+        const next = openAccountImageUrl(blob, stamp);
+        if (!next) return;
+        objectUrl = next;
+        if (!cancelled && imageSessionCurrent(stamp)) setBlobSrc(objectUrl);
+        else releaseAccountObjectUrl(objectUrl);
       } catch {
         if (!cancelled) setBlobSrc(null);
       }
     })();
     return () => {
       cancelled = true;
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
+      releaseAccountObjectUrl(objectUrl);
     };
   }, [src]);
 

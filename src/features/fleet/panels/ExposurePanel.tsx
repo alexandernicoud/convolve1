@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 import { Area, AreaChart, CartesianGrid, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { useAccentHex } from "@/features/accent/AccentProvider";
+import { FLEET_PURPLE, useFleetWorkspaceSkin } from "../skin";
 import { FLEET_LINE_COLORS } from "@/components/dashboard/fleetPalette";
 import { axisProps, gridProps } from "@/components/viz/chartKit";
 import type { FleetPayload } from "../api";
@@ -18,7 +19,8 @@ function Tip({ active, payload, accent }: { active?: boolean; payload?: { payloa
 }
 
 export function ExposurePanel({ p, hovered }: { p: FleetPayload; hovered: string | null }) {
-  const accent = useAccentHex();
+  const userAccent = useAccentHex();
+  const accent = useFleetWorkspaceSkin() ? FLEET_PURPLE : userAccent;
   const [ref, size] = useElementSize<HTMLDivElement>();
   const ccy = p.currency.base;
   const k = p.kpis;

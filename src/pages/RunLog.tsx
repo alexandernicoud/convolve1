@@ -5,6 +5,7 @@ import type { GlobalRun } from "@/lib/api";
 import { AuthorizedDownloadLink } from "@/components/AuthorizedDownloadLink";
 import { useRunsStore } from "@/state/runsStore";
 import { ReviewWorkspace } from "@/features/review/ReviewWorkspace";
+import { scopedPath } from "@/features/research/pilotRoutes";
 import { useSmoothProgress } from "@/lib/smoothProgress";
 
 function RowProgress({ runId, progress }: { runId: string; progress: number }) {
@@ -75,8 +76,9 @@ const getStatusText = (status: string) => {
 };
 
 /** `/tools/run-log` renders the research workspace; `/tools/run-log/:toolFamily` the per-tool history. */
-export default function RunLog() {
+export default function RunLog({ pilot = false }: { pilot?: boolean }) {
   const { toolFamily } = useParams<{ toolFamily?: string }>();
+  const hub = scopedPath(pilot, "/tools/run-log");
   const runsById = useRunsStore((s) => s.runsById);
   const getRunRoute = useRunsStore((s) => s.getRunRoute);
 
@@ -97,7 +99,7 @@ export default function RunLog() {
   const activeFamily = toolFamily ? RUN_FAMILIES.find((f) => f.slug === toolFamily) : null;
 
   if (toolFamily && !activeFamily) {
-    return <Navigate to="/tools/run-log" replace />;
+    return <Navigate to={hub} replace />;
   }
 
   const handleRefresh = async () => {
@@ -105,7 +107,7 @@ export default function RunLog() {
     await useRunsStore.getState().reconcileRunsWithBackend({ concurrency: 4 });
   };
 
-  if (!activeFamily) return <ReviewWorkspace />;
+  if (!activeFamily) return <ReviewWorkspace pilot={pilot} />;
 
   return (
     <div className="relative flex h-full min-h-0 flex-col overflow-hidden bg-[#0a0a0a]">
@@ -123,7 +125,7 @@ export default function RunLog() {
             <>
               <div className="mb-4 flex shrink-0 flex-wrap items-center justify-between gap-3">
                 <Link
-                  to="/tools/run-log"
+                  to={hub}
                   className="inline-flex items-center gap-2 rounded-lg border border-white/10 bg-white/[0.04] px-3 py-2 text-sm font-medium text-[#F5F5F5] transition hover:border-white/30 hover:bg-white/[0.06]"
                 >
                   <ArrowLeft className="h-4 w-4" />
@@ -204,8 +206,8 @@ export default function RunLog() {
                             run.status === "running" ||
                             run.status === "queued") && (
                             <Link
-                              to={getRunRoute(run)}
-                              state={{ fromRunHistory: `/tools/run-log/${activeFamily.slug}` }}
+                              to={scopedPath(pilot, getRunRoute(run))}
+                              state={{ fromRunHistory: `${hub}/${activeFamily.slug}` }}
                               className="flex items-center gap-2 rounded-full border border-white/25 accent-btn convolve-press px-4 py-2 text-sm font-medium  transition hover:bg-white/90"
                             >
                               <Eye className="h-4 w-4" />

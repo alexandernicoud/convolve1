@@ -184,7 +184,7 @@ function FirstModelPinnedReveal({ progress }: { progress: MotionValue<number> })
   );
 }
 
-/** Homepage V2 (`/homepage-v2`): noindex draft of a redesigned landing page. The live homepage is Home2Page. */
+/** Live homepage. The earlier homepage remains at `/archive/homepage`. */
 export default function HomeV2Page() {
   const { hash } = useLocation();
   useEffect(() => {

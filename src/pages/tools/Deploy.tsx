@@ -6,43 +6,10 @@ import { stageUpload } from "@/lib/directUpload";
 import { getPaperWalletUsd } from "@/lib/portfolioWallet";
 import { requestRunCredits, chargeRunCredits } from "@/state/creditsStore";
 import { backtestAdvice, backtestTitle, thresholdChangeNote } from "@/features/deploy/backtestAdvice";
-/** IANA zones for daily run scheduling (same as backend zoneinfo). */
-const IANA_TIMEZONES = [
-  "America/New_York",
-  "America/Chicago",
-  "America/Denver",
-  "America/Los_Angeles",
-  "America/Toronto",
-  "Europe/London",
-  "Europe/Zurich",
-  "Europe/Paris",
-  "Asia/Tokyo",
-  "Asia/Singapore",
-  "Australia/Sydney",
-  "UTC",
-];
+import { DeployPilotForm } from "@/features/deploy/pilot/DeployPilotForm";
+import { IANA_TIMEZONES, SPAN_UNITS, TIMEFRAMES, compatibilityChecks, isTimeframe, libraryKey, libraryLabel, type Timeframe } from "@/features/deploy/shared";
 
-const TIMEFRAMES = [
-  { value: "1d", label: "Daily", bar: "daily bar" },
-  { value: "1wk", label: "Weekly", bar: "weekly bar" },
-  { value: "1mo", label: "Monthly", bar: "monthly bar" },
-] as const;
-type Timeframe = (typeof TIMEFRAMES)[number]["value"];
-const isTimeframe = (v: unknown): v is Timeframe => TIMEFRAMES.some((t) => t.value === v);
-const SPAN_UNITS = ["days", "weeks", "months", "years"];
-
-const libraryKey = (m: InternalModel) => (m.kind === "trained" && m.training_run_id ? `run:${m.training_run_id}` : `model:${m.model_id}`);
-
-function libraryLabel(m: InternalModel): string {
-  if (m.display_name) return m.display_name;
-  const meta = [m.symbols, m.timeframe, m.take_profit_fraction != null ? `TP ${(m.take_profit_fraction * 100).toFixed(1)}%` : null]
-    .filter(Boolean)
-    .join(" · ");
-  const base = m.name || m.model_id;
-  return meta ? `${meta} — ${base}` : base;
-}
-
-export default function Deploy() {
+export default function Deploy({ pilot = false }: { pilot?: boolean } = {}) {
   const [searchParams] = useSearchParams();
   const wantedRun = searchParams.get("trainingRunId");
   const wantedModel = searchParams.get("modelId");
@@ -273,8 +240,8 @@ export default function Deploy() {
   const modelName = modelSource === "library" ? (selectedModel ? libraryLabel(selectedModel) : null) : modelFile?.name ?? null;
 
   useEffect(() => {
-    if (reviewing) reviewRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
-  }, [reviewing]);
+    if (!pilot && reviewing) reviewRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }, [pilot, reviewing]);
 
   const advice = modelSource === "library" && selectedModel && backtests ? backtestAdvice(modelBacktests, backtestId) : null;
   const appliedSource = backtestId ? modelBacktests.find((r) => r.id === backtestId) ?? null : null;
@@ -303,6 +270,77 @@ export default function Deploy() {
     ["Capital", `$${Number(startingCapital || 0).toLocaleString()} simulated`],
     ["Runtime", runUntilPaused || !runtimeDays ? "Until paused or stopped" : `${runtimeDays} days`],
   ];
+
+  if (pilot) {
+    const built = buildForm();
+    return (
+      <DeployPilotForm
+        wantedRun={wantedRun}
+        wantedModel={wantedModel}
+        modelSource={modelSource}
+        setModelSource={setModelSource}
+        library={library}
+        libraryError={libraryError}
+        selectedKey={selectedKey}
+        setSelectedKey={setSelectedKey}
+        selectedModel={selectedModel}
+        backtests={backtests}
+        backtestId={backtestId}
+        setBacktestId={setBacktestId}
+        modelBacktests={modelBacktests}
+        name={name}
+        setName={setName}
+        modelFile={modelFile}
+        setModelFile={setModelFile}
+        symbol={symbol}
+        setSymbol={setSymbol}
+        timeframe={timeframe}
+        setTimeframe={setTimeframe}
+        imgSize={imgSize}
+        setImgSize={setImgSize}
+        confidenceThreshold={confidenceThreshold}
+        setConfidenceThreshold={setConfidenceThreshold}
+        tpPct={tpPct}
+        setTpPct={setTpPct}
+        slPct={slPct}
+        setSlPct={setSlPct}
+        horizonDays={horizonDays}
+        setHorizonDays={setHorizonDays}
+        startingCapital={startingCapital}
+        setStartingCapital={setStartingCapital}
+        positionSizePct={positionSizePct}
+        setPositionSizePct={setPositionSizePct}
+        commissionPct={commissionPct}
+        setCommissionPct={setCommissionPct}
+        slippagePct={slippagePct}
+        setSlippagePct={setSlippagePct}
+        deployAvailable={deployAvailable}
+        runTime={runTime}
+        setRunTime={setRunTime}
+        timezone={timezone}
+        setTimezone={setTimezone}
+        runUntilPaused={runUntilPaused}
+        setRunUntilPaused={setRunUntilPaused}
+        runtimeDays={runtimeDays}
+        setRuntimeDays={setRuntimeDays}
+        chartSpan={chartSpan}
+        checks={checks}
+        advice={advice}
+        appliedSource={appliedSource}
+        changeNote={changeNote}
+        modelName={modelName}
+        blockReason={typeof built === "string" ? built : null}
+        error={error}
+        reviewing={reviewing}
+        isSubmitting={isSubmitting}
+        successBot={successBot}
+        onSubmit={handleSubmit}
+        onConfirm={() => void confirmDeploy()}
+        onEdit={() => setReviewing(false)}
+        onDeployAnother={() => setSuccessBot(null)}
+      />
+    );
+  }
 
   const field =
     "h-10 w-full rounded-md border border-white/[0.12] bg-white/[0.02] px-3 text-[13.5px] text-white transition-colors placeholder:text-white/30 hover:border-white/20 focus:border-white/40 focus:outline-none [&>option]:bg-[#0a0a0a]";
@@ -344,7 +382,7 @@ export default function Deploy() {
           ) : library.length === 0 ? (
             <p className="text-xs text-white/50">
               No models in your library yet. Train one in the{" "}
-              <Link to="/tools/trainer" className="underline underline-offset-2">trainer</Link> or switch to upload.
+              <Link to="/archive/tools/trainer" className="underline underline-offset-2">trainer</Link> or switch to upload.
             </p>
           ) : (
             <div className="grid max-w-2xl gap-4 sm:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
@@ -626,7 +664,7 @@ export default function Deploy() {
                     ? "direct file upload"
                     : "not recorded"}
                 .{" "}
-                <Link to="/tools/run-log?tab=lineage" className="underline underline-offset-2">View lineage</Link>
+                <Link to="/archive/tools/run-log?tab=lineage" className="underline underline-offset-2">View lineage</Link>
               </p>
             </div>
           ) : (
@@ -661,7 +699,7 @@ export default function Deploy() {
               >
                 Deploy another
               </button>
-              <Link to={`/dashboard/bots/${successBot.id}`} className="rounded-lg accent-btn convolve-press px-5 py-2.5 text-sm font-medium ">
+              <Link to={`/archive/dashboard/bots/${successBot.id}`} className="rounded-lg accent-btn convolve-press px-5 py-2.5 text-sm font-medium ">
                 Monitor deployment
               </Link>
             </div>
@@ -740,44 +778,3 @@ function Fact({ k, v, mono = false }: { k: string; v: string; mono?: boolean }) 
   );
 }
 
-type Check = { label: string; state: "ok" | "warn" | "unknown"; detail: string };
-
-/** Compares the deployment settings with what the library model recorded at training time. */
-function compatibilityChecks(
-  m: InternalModel | null,
-  s: { symbol: string; timeframe: string; imgSize: number; horizon: string; tp: string; sl: string },
-): Check[] {
-  if (!m) return [];
-  const pct = (f: number) => +(f * 100).toFixed(2);
-  const num = (v: string) => parseFloat(v.replace(",", "."));
-  const symbols = (m.symbols ?? "").toUpperCase().split(/[\s,;]+/).filter(Boolean);
-  const tf = TIMEFRAMES.find((t) => t.value === m.timeframe)?.label ?? m.timeframe;
-  const missing = (label: string): Check => ({ label, state: "unknown", detail: "Not recorded for this model" });
-  return [
-    symbols.length
-      ? symbols.includes(s.symbol)
-        ? { label: "Asset", state: "ok", detail: `Trained on ${s.symbol}` }
-        : { label: "Asset", state: "warn", detail: `Trained on ${m.symbols}; deploying on ${s.symbol}` }
-      : missing("Asset"),
-    m.timeframe
-      ? m.timeframe === s.timeframe
-        ? { label: "Bar size", state: "ok", detail: `${tf}, as trained` }
-        : { label: "Bar size", state: "warn", detail: `Trained on ${tf} bars` }
-      : missing("Bar size"),
-    m.image_dimension
-      ? m.image_dimension === s.imgSize
-        ? { label: "Image size", state: "ok", detail: `${s.imgSize}px, as trained` }
-        : { label: "Image size", state: "warn", detail: `Trained on ${m.image_dimension}px; set to ${s.imgSize}px` }
-      : missing("Image size"),
-    m.horizon_bars
-      ? String(m.horizon_bars) === s.horizon.trim()
-        ? { label: "Horizon", state: "ok", detail: `${m.horizon_bars} bars, as labelled` }
-        : { label: "Horizon", state: "warn", detail: `Labels used ${m.horizon_bars} bars; set to ${s.horizon}` }
-      : missing("Horizon"),
-    m.take_profit_fraction && m.stop_loss_fraction
-      ? pct(m.take_profit_fraction) === num(s.tp) && pct(m.stop_loss_fraction) === num(s.sl)
-        ? { label: "TP / SL", state: "ok", detail: `+${s.tp}% / −${s.sl}%, as labelled` }
-        : { label: "TP / SL", state: "warn", detail: `Labels used +${pct(m.take_profit_fraction)}% / −${pct(m.stop_loss_fraction)}%` }
-      : missing("TP / SL"),
-  ];
-}

@@ -74,7 +74,7 @@ export function FirstModelSection({ compact = true }: { compact?: boolean }) {
     if (!canTrain || launchLock.current) return;
     launchLock.current = true;
     setLaunching(true);
-    saveFirstModelIntent({ symbol: ticker, years, action: "beginner-train" });
+    saveFirstModelIntent({ symbol: ticker, years, action: "beginner-train" }, session?.user?.id ?? null);
     const dest = firstModelLaunchPath(ticker, years);
     if (!session) {
       navigate(`/signup?next=${encodeURIComponent(dest)}`);

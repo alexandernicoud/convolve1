@@ -70,7 +70,7 @@ export default function ThresholdTab() {
               { label: "Precision", color: SERIES.secondary.color, dash: SERIES.secondary.dash },
               { label: "Recall", color: SERIES.tertiary.color, dash: SERIES.tertiary.dash },
             ]}
-            height={240}
+            height={280}
             csv={{ filename: "validation_threshold_curve.csv", rows: sel.curve, columns: [{ key: "threshold" }, { key: "predicted_positives" }, { key: "precision" }, { key: "recall" }, { key: "f1" }] }}
           >
             <ResponsiveContainer width="100%" height="100%">

@@ -5,7 +5,7 @@ import { cx, KV, Panel, surface } from "@/features/review/components/primitives"
 import { datasetsApi, internalModelsApi, type DatasetListItem, type InternalModel } from "@/lib/api";
 import { lifecycleSuffix } from "@/lib/modelLifecycle";
 import { fmtInt } from "@/lib/viz/format";
-import { datasetListLabel } from "@/features/review/lib/naming";
+import { datasetListLabel, modelListLabel } from "@/features/review/lib/naming";
 import { labApi, type ExperimentKind, type LabContext, type ModelKind, type ModelRef } from "./api";
 import { inputCls, LabCtx, type LabShared } from "./components";
 import { useLabSession } from "./useLabSession";
@@ -17,6 +17,7 @@ import RepresentationView from "./RepresentationView";
 import FindingsView from "./FindingsView";
 import DiagnosticsView from "./DiagnosticsView";
 import { improveLink } from "./diagnostics";
+import { toArchive } from "@/features/research/pilotRoutes";
 import { LoadingRegion, SkeletonPanel } from "@/components/skeleton/Skeleton";
 import AiPromptButton from "@/features/aiPrompt/AiPromptButton";
 import { collectAnalysis } from "@/features/aiPrompt/collect";
@@ -197,7 +198,7 @@ export default function LabPage() {
             {selectedModel && !models.some((m) => modelKey(m) === selectedModel) ? <option value={selectedModel}>{model?.id}</option> : null}
             {models.map((m) => (
               <option key={modelKey(m)} value={modelKey(m)}>
-                {m.kind === "trained" ? "Trained" : "Uploaded"} · {m.display_name || m.name || m.model_id}
+                {m.kind === "trained" ? "Trained" : "Uploaded"} · {modelListLabel(m)}
                 {m.symbols ? ` · ${m.symbols}` : ""}
                 {lifecycleSuffix(m)}
               </option>
@@ -235,7 +236,7 @@ export default function LabPage() {
         )
       ) : (
         <>
-          <BacktestCta model={model} improveTo={improveLink(model.kind, model.id, sessionId, null)} />
+          <BacktestCta model={model} improveTo={toArchive(improveLink(model.kind, model.id, sessionId, null) || "") || null} />
           <div data-help="lab-context">
             <ContextStrip context={context} sessionId={sessionId} />
           </div>

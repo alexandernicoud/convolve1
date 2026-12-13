@@ -51,7 +51,7 @@ const PRICE = [
   ["lower", "Lower third (low prices)"],
 ] as const;
 
-export default function AtlasView() {
+export default function AtlasView({ pilot = false }: { pilot?: boolean }) {
   const { context, session } = useLab();
   const [n, setN] = useState(200);
   const [seed, setSeed] = useState(0);
@@ -63,7 +63,7 @@ export default function AtlasView() {
   const params = useMemo(() => ({ n, seed, layer, target, filters: filtersToParams(filters) }), [n, seed, layer, target, filters]);
 
   return (
-    <div className="space-y-5">
+    <div className={pilot ? "space-y-3" : "space-y-5"}>
       <JobPanel
         kind="atlas"
         help="lab-atlas"
@@ -89,7 +89,7 @@ export default function AtlasView() {
         </div>
         <FilterEditor value={filters} onChange={setFilters} />
       </JobPanel>
-      {res ? <AtlasResults res={res} job={resultJob} /> : <ResultEmpty>No atlas yet for this session. Build one to see aggregate attention.</ResultEmpty>}
+      {res ? <AtlasResults res={res} job={resultJob} /> : <ResultEmpty compact={pilot}>No atlas yet for this session. Building one is a separate action and does not run when you open this instrument.</ResultEmpty>}
     </div>
   );
 }

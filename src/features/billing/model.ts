@@ -1,4 +1,5 @@
-/** Pure helpers for subscriptions, credit packs and refunds (no React, no fetch). */
+/** Helpers for subscriptions, credit packs and refunds. */
+import { clearHandoff, readHandoff, writeHandoff } from "@/session/handoff";
 
 export type BillingMode = "off" | "sandbox" | "live";
 
@@ -302,7 +303,29 @@ export function itemName(id: string | null | undefined): string {
 
 export type PendingCheckout = { kind: "subscription" | "topup"; item_id: string; purchase_before: number; at: number };
 
+/** Legacy unscoped key. A checkout without an owning account is not resumed. */
 export const PENDING_CHECKOUT_KEY = "convolve.checkout";
+
+const CHECKOUT_HANDOFF = "checkout";
+const CHECKOUT_TTL_MS = 24 * 3600e3;
+
+export function writePendingCheckout(accountId: string, pending: PendingCheckout): void {
+  writeHandoff(CHECKOUT_HANDOFF, pending, { storage: "session", accountId, at: pending.at });
+}
+
+export function readPendingCheckout(accountId: string | null): PendingCheckout | null {
+  const record = readHandoff<PendingCheckout>(CHECKOUT_HANDOFF, {
+    storage: "session",
+    accountId,
+    ttlMs: CHECKOUT_TTL_MS,
+    allowUnbound: false,
+  });
+  return record?.payload ?? null;
+}
+
+export function clearPendingCheckout(): void {
+  clearHandoff(CHECKOUT_HANDOFF, "session");
+}
 
 /** True once the server reflects the payment (the provider's confirmation can lag the redirect). */
 export function checkoutConfirmed(p: PendingCheckout, s: Pick<BillingState, "subscription" | "balances">): boolean {

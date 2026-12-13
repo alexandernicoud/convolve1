@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { Outlet, useLocation } from "react-router-dom";
 import { TechnicalLayout } from "@/components/layout/TechnicalLayout";
 import { PageTransition } from "@/components/layout/PageTransition";
+import { WorkflowProvider } from "@/features/workflow/provider";
 
 /** Warm the common tool chunks so hops between Generator / Trainer / … do not blank. */
 function PrefetchWorkspaceChunks() {
@@ -34,13 +35,15 @@ function PrefetchWorkspaceChunks() {
 /** Stable workspace chrome (sidebar + top bar) with fading page content. */
 export function WorkspaceShell() {
   const { pathname } = useLocation();
-  const variant = pathname === "/account" || pathname.startsWith("/dashboard") ? "dashboard" : "scroll";
+  const variant = pathname === "/account" || pathname.startsWith("/dashboard") || pathname.startsWith("/archive/dashboard") || pathname.startsWith("/tools/deploy/fleet") ? "dashboard" : "scroll";
   return (
-    <TechnicalLayout variant={variant}>
-      <PrefetchWorkspaceChunks />
-      <PageTransition>
-        <Outlet />
-      </PageTransition>
-    </TechnicalLayout>
+    <WorkflowProvider>
+      <TechnicalLayout variant={variant}>
+        <PrefetchWorkspaceChunks />
+        <PageTransition>
+          <Outlet />
+        </PageTransition>
+      </TechnicalLayout>
+    </WorkflowProvider>
   );
 }

@@ -145,7 +145,7 @@ function MainNav({
     location.pathname.startsWith("/dashboard");
   const isHomeLanding =
     location.pathname === "/" ||
-    location.pathname === "/homepage-v2" ||
+    location.pathname === "/archive/homepage" ||
     location.pathname === "/vision" ||
     location.pathname === "/home3" ||
     location.pathname === "/about" ||
@@ -168,6 +168,7 @@ function MainNav({
           <ConvolveMark className="h-11 w-11" title="Convolve" />
           <span
             aria-hidden
+            data-brand-word
             className={cn(
               "overflow-hidden whitespace-nowrap font-sans text-xl font-bold tracking-tight text-white transition-[max-width,opacity,margin] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
               collapsed ? "ml-0 max-w-0 opacity-0" : "ml-1.5 max-w-[7.5rem] opacity-100"
@@ -190,7 +191,7 @@ function MainNav({
             className={cn(
               "whitespace-nowrap text-sm transition-colors",
               isHomeLanding ?
-                isActive("/") || isActive("/vision") || isActive("/homepage-v2") ?
+                isActive("/") || isActive("/vision") ?
                   "text-white"
                 : "text-white/55 hover:text-white/90"
               : isActive("/") || isActive("/vision") ?
@@ -307,8 +308,8 @@ function MainNav({
       </div>
 
       <div className="flex items-center justify-end gap-2 sm:gap-3 md:justify-self-end">
-        <HeaderCta isHomeLanding={isHomeLanding} accountInMenu={location.pathname === "/homepage-v2"} />
-        {location.pathname === "/homepage-v2" ? <MobileMenu /> : null}
+        <HeaderCta isHomeLanding={isHomeLanding} accountInMenu={location.pathname === "/"} />
+        {location.pathname === "/" ? <MobileMenu /> : null}
       </div>
     </nav>
   );

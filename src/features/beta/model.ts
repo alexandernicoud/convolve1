@@ -40,11 +40,12 @@ export function asBetaLimits(raw: unknown): BetaLimits | null {
 export type BetaTool = "generator" | "trainer" | "optimizer" | "backtester" | "analysis";
 
 export function betaToolForPath(pathname: string): BetaTool | null {
-  if (pathname.startsWith("/tools/generator")) return "generator";
-  if (pathname.startsWith("/tools/trainer")) return "trainer";
-  if (pathname.startsWith("/tools/backtester")) return "backtester";
-  if (pathname.startsWith("/tools/analysis") || pathname.startsWith("/products/trainer/analysis")) return "analysis";
-  if (pathname.startsWith("/products/labeling-optimizer")) return "optimizer";
+  const path = pathname.startsWith("/archive") ? pathname.slice("/archive".length) : pathname;
+  if (path.startsWith("/tools/generator")) return "generator";
+  if (path.startsWith("/tools/trainer")) return "trainer";
+  if (path.startsWith("/tools/backtester")) return "backtester";
+  if (path.startsWith("/tools/analysis") || path.startsWith("/products/trainer/analysis")) return "analysis";
+  if (path.startsWith("/tools/optimizer") || path.startsWith("/products/labeling-optimizer")) return "optimizer";
   return null;
 }
 

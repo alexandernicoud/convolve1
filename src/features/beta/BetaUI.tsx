@@ -48,6 +48,7 @@ export function BetaStrip({
   linkLabel = "Limits",
   title,
   className = "",
+  plain = false,
 }: {
   tone?: StripTone;
   pill?: string;
@@ -56,6 +57,8 @@ export function BetaStrip({
   linkLabel?: string;
   title?: string;
   className?: string;
+  /** Neutral pill for tool pages. Public strips keep the mint brand pill. */
+  plain?: boolean;
 }) {
   const warn = tone === "warn";
   return (
@@ -68,12 +71,12 @@ export function BetaStrip({
     >
       <span
         className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase tracking-[0.12em] ${
-          warn ? "bg-amber-300/90 text-[#1a1200]" : "bg-[#a6ecc8] text-[#04140b]"
+          warn ? "bg-amber-300/90 text-[#1a1200]" : plain ? "border border-white/25 bg-transparent text-white/90" : "bg-[#a6ecc8] text-[#04140b]"
         }`}
       >
         {pill}
       </span>
-      <span className="min-w-0 truncate">{children}</span>
+      <span className="min-w-0 whitespace-normal leading-snug md:truncate">{children}</span>
       <Link
         to={to}
         className={`ml-auto inline-flex shrink-0 items-center gap-1 font-medium transition ${
@@ -153,14 +156,14 @@ export function BetaLimitsNote() {
   if (!tool) return null;
   if (admin) {
     return (
-      <BetaStrip pill="Admin" to="/dashboard/admin" linkLabel="Console" className="mb-3 w-fit max-w-full">
+      <BetaStrip plain pill="Admin" to="/dashboard/admin" linkLabel="Console" className="mb-3 w-fit max-w-full">
         Admin account: no beta limits, queue caps or questionnaire.
       </BetaStrip>
     );
   }
   if (feedbackDue) {
     return (
-      <BetaStrip pill="Feedback" to="/dashboard/feedback" linkLabel="Answer (3 min)" className="mb-3 w-fit max-w-full">
+      <BetaStrip plain pill="Feedback" to="/dashboard/feedback" linkLabel="Answer (3 min)" className="mb-3 w-fit max-w-full">
         New experiments resume after a three-minute questionnaire. +5 bonus credits.
       </BetaStrip>
     );
@@ -176,7 +179,7 @@ export function BetaLimitsNote() {
   const lines = betaLimitLines(beta, tool);
   if (!lines.length) return null;
   return (
-    <BetaStrip className="mb-3 w-fit max-w-full" title={lines.join(" · ")}>
+    <BetaStrip plain className="mb-3 w-fit max-w-full" title={lines.join(" · ")}>
       {lines.join(" · ")}
     </BetaStrip>
   );
@@ -219,12 +222,12 @@ export function RunRefusedModal() {
         role="dialog"
         aria-modal="true"
         aria-labelledby="run-refused-title"
-        className="relative w-full max-w-md overflow-hidden rounded-2xl border border-white/12 bg-[#0c0c0c] p-6 shadow-[0_30px_80px_-20px_rgba(0,0,0,0.9)]"
+        className="relative max-h-[min(85dvh,calc(100dvh-env(safe-area-inset-top)-env(safe-area-inset-bottom)-1.5rem))] w-[calc(100vw-1.5rem)] max-w-md overflow-y-auto rounded-2xl border border-white/12 bg-[#0c0c0c] p-6 shadow-[0_30px_80px_-20px_rgba(0,0,0,0.9)]"
       >
         <button
           type="button"
           onClick={close}
-          className="absolute right-3 top-3 rounded-lg p-1.5 text-white/45 transition hover:bg-white/10 hover:text-white"
+          className="absolute right-2 top-2 inline-flex h-11 w-11 items-center justify-center rounded-lg text-white/45 transition hover:bg-white/10 hover:text-white"
           aria-label="Close"
         >
           <X className="h-4 w-4" />

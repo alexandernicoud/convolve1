@@ -11,6 +11,7 @@ import {
   RefreshCw,
 } from "lucide-react";
 import { useRunsStore } from "@/state/runsStore";
+import { scopedPath } from "@/features/research/pilotRoutes";
 import { confirmRun, chargeRunCredits } from "@/state/creditsStore";
 import { RunCost, RunCostHint } from "@/components/RunCostHint";
 import {
@@ -37,64 +38,43 @@ import TestDataGeneratorModal from "@/components/TestDataGeneratorModal";
 import RecentRunsBlock from "@/components/RecentRunsBlock";
 import StepSection from "@/components/generator/StepSection";
 import { CheckList, Field, FieldGroup, Note, Segmented, StepGrid, ToolIntro, toolUI, type CheckItem } from "@/components/workspace/ToolUI";
-import { datasetListLabel } from "@/features/review/lib/naming";
+import { datasetListLabel, modelListLabel } from "@/features/review/lib/naming";
+import { ExperimentSelector } from "@/features/review/components/ExperimentSelector";
 import { modelTestCompatibility } from "@/features/backtest/compatibility";
+import { NumericInput } from "@/components/forms/NumericInput";
+import { PeriodCompare } from "@/features/backtest/pilot/PeriodCompare";
+import { ConfigSide, configGridClass, configMainClass, useConfigViewport } from "@/features/workspace/layout";
+import { BacktestAssistance, configAssistance } from "@/features/backtest/pilot/backtestAssistance";
+import { useWorkflowPage } from "@/features/workflow/provider";
+import { WorkflowCue } from "@/features/workflow/navigator";
 
 type SourceMode = "library" | "upload";
 
-/** Free-typed numeric field — no min/max HTML clamps; commits on blur / Enter. */
+/** Free-typed numeric field — draft string; commits on blur / Enter; no keystroke coercion. */
 function FreeNumberField({
   value,
   onChange,
   className,
-  step,
   placeholder,
+  integer,
 }: {
   value: number;
   onChange: (n: number) => void;
   className?: string;
-  step?: string;
   placeholder?: string;
+  integer?: boolean;
 }) {
-  const [text, setText] = useState(() => String(value));
-  useEffect(() => {
-    setText(String(value));
-  }, [value]);
-
-  const commit = () => {
-    const cleaned = text.trim().replace(",", ".");
-    if (cleaned === "" || cleaned === "-" || cleaned === ".") {
-      setText(String(value));
-      return;
-    }
-    const n = Number(cleaned);
-    if (!Number.isFinite(n)) {
-      setText(String(value));
-      return;
-    }
-    onChange(n);
-    setText(String(n));
-  };
-
   return (
-    <input
-      type="text"
-      inputMode="decimal"
-      autoComplete="off"
-      spellCheck={false}
-      value={text}
-      placeholder={placeholder}
-      step={step}
-      onChange={(e) => setText(e.target.value)}
-      onBlur={commit}
-      onKeyDown={(e) => {
-        if (e.key === "Enter") {
-          e.preventDefault();
-          commit();
-          (e.target as HTMLInputElement).blur();
-        }
+    <NumericInput
+      value={value}
+      onChange={(n) => {
+        if (n == null) return;
+        onChange(n);
       }}
       className={className}
+      placeholder={placeholder}
+      integer={integer}
+      emptyAs="restore"
     />
   );
 }
@@ -155,17 +135,22 @@ function runLabel(run: GlobalRun, names?: Map<string, string>): string {
   return `${named ?? msg ?? "Untitled run"} · id ${short}`;
 }
 
-export default function Backtester() {
+export default function Backtester({ pilot = false }: { pilot?: boolean }) {
+  useConfigViewport(pilot);
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const { registerRun } = useRunsStore();
   const runsById = useRunsStore((s) => s.runsById);
+  const [experimentFolderId, setExperimentFolderId] = useState(() => searchParams.get("experiment") || "");
 
   const [uploadedModel, setUploadedModel] = useState<UploadedModel | null>(null);
   const [internalModels, setInternalModels] = useState<InternalModel[]>([]);
   const [selectedInternalModel, setSelectedInternalModel] = useState<InternalModel | null>(null);
   const [activityTrainerRunId, setActivityTrainerRunId] = useState("");
   const [activityTestdataRunId, setActivityTestdataRunId] = useState("");
+  /** Optional research checkpoint epoch from a Scientific Research Mode trainer run. */
+  const [researchEpoch, setResearchEpoch] = useState<number | null>(null);
+  const [researchCriterion, setResearchCriterion] = useState<string | null>(null);
   /** Exclusive input path: library (pick + generate) vs local upload. */
   const [sourceMode, setSourceMode] = useState<SourceMode>("library");
   const [modelMetadata, setModelMetadata] = useState<ModelTrainingMetadata | null>(null);
@@ -241,7 +226,7 @@ export default function Backtester() {
   const modelNamesByRun = useMemo(() => {
     const out = new Map<string, string>();
     for (const m of internalModels) {
-      const title = m.display_name || m.name;
+      const title = modelListLabel(m);
       if (m.training_run_id && title) out.set(m.training_run_id, title);
     }
     return out;
@@ -319,6 +304,14 @@ export default function Backtester() {
         setInternalModels(candidatesLast(models.filter((m) => !m.archived)));
         const wantedRun = searchParams.get("modelRunId");
         const wantedModel = searchParams.get("modelId");
+        const wantedResearchEpoch = searchParams.get("researchEpoch");
+        const wantedResearchCriterion = searchParams.get("researchCriterion");
+        if (wantedResearchEpoch && Number.isFinite(Number(wantedResearchEpoch))) {
+          setResearchEpoch(Number(wantedResearchEpoch));
+        }
+        if (wantedResearchCriterion) {
+          setResearchCriterion(wantedResearchCriterion);
+        }
         if (wantedRun) {
           const match = models.find((m) => m.kind === "trained" && m.training_run_id === wantedRun);
           if (match) {
@@ -404,7 +397,7 @@ export default function Backtester() {
         const terminal = status.terminal ?? ["succeeded", "failed", "cancelled", "interrupted"].includes(status.status);
         if (terminal && interval) clearInterval(interval);
         if (status.status === "succeeded") {
-          navigate(`/tools/backtester/runs/${currentRunId}`);
+          navigate(scopedPath(pilot, `/tools/backtester/runs/${currentRunId}`));
         }
       } catch (err) {
         console.warn("Backtest status poll failed:", err);
@@ -427,7 +420,7 @@ export default function Backtester() {
         pollingTokenRef.current += 1;
       }
     };
-  }, [currentRunId, navigate]);
+  }, [currentRunId, navigate, pilot]);
 
   useEffect(() => {
     return () => {
@@ -546,7 +539,12 @@ export default function Backtester() {
         const meta = await resolveModelMetadata();
         if (cancelled) return;
         setModelMetadata(meta);
-        if (!meta) setMetadataError("No training metadata found for this model.");
+        if (!meta) {
+          setMetadataError("No training metadata found for this model.");
+        } else if (sourceMode === "library" && selectedInternalModel?.kind === "trained") {
+          // Prepopulate compatible execution settings from training/research identity; user can still edit.
+          applyMetaToConfig(meta);
+        }
       } catch (e) {
         if (cancelled) return;
         setModelMetadata(null);
@@ -558,7 +556,7 @@ export default function Backtester() {
     return () => {
       cancelled = true;
     };
-  }, [selectedInternalModel, uploadedModel, resolveModelMetadata]);
+  }, [selectedInternalModel, uploadedModel, resolveModelMetadata, sourceMode]);
 
   const applyMetaToConfig = (meta: ModelTrainingMetadata) => {
     setModelMetadata(meta);
@@ -567,6 +565,15 @@ export default function Backtester() {
       ...(meta.takeProfitFraction != null ? { tpPct: meta.takeProfitFraction * 100 } : {}),
       ...(meta.stopLossFraction != null ? { slPct: meta.stopLossFraction * 100 } : {}),
       ...(meta.imageDimension != null ? { imgSize: meta.imageDimension } : {}),
+      ...(meta.prediction_threshold != null ? { confidenceThreshold: meta.prediction_threshold } : {}),
+      ...(meta.economic_costs?.commission_pct != null ? { commissionPct: meta.economic_costs.commission_pct } : {}),
+      ...(meta.economic_costs?.slippage_pct != null ? { slippagePct: meta.economic_costs.slippage_pct } : {}),
+      ...(meta.execution?.starting_capital != null ? { startingCapital: meta.execution.starting_capital } : {}),
+      ...(meta.execution?.position_size_pct != null ? { positionSizePct: meta.execution.position_size_pct } : {}),
+      ...(meta.execution?.max_exposure_pct != null ? { maxExposurePct: meta.execution.max_exposure_pct } : {}),
+      ...(meta.execution?.max_concurrent_positions != null
+        ? { maxConcurrentPositions: meta.execution.max_concurrent_positions }
+        : {}),
     }));
   };
 
@@ -614,21 +621,17 @@ export default function Backtester() {
       return uploadedModel.original_filename || uploadedModel.model_id;
     }
     if (key === "active-library" && selectedInternalModel) {
-      return (
-        selectedInternalModel.display_name ||
-        selectedInternalModel.name ||
-        selectedInternalModel.model_id
-      );
+      return modelListLabel(selectedInternalModel);
     }
     if (key.startsWith("trainer:")) {
       const id = key.slice("trainer:".length);
       const m = internalModels.find((x) => x.kind === "trained" && (x.training_run_id === id || x.model_id === id));
-      return m?.display_name || m?.name || `Trainer · ${id.slice(-8)}`;
+      return m ? modelListLabel(m) : `Trainer · ${id.slice(-8)}`;
     }
     if (key.startsWith("uploaded:")) {
       const id = key.slice("uploaded:".length);
       const m = internalModels.find((x) => x.kind === "uploaded" && x.model_id === id);
-      return m?.display_name || m?.name || `Uploaded · ${id.slice(-8)}`;
+      return m ? modelListLabel(m) : `Uploaded · ${id.slice(-8)}`;
     }
     return key;
   };
@@ -883,11 +886,20 @@ export default function Backtester() {
     try {
       const datasetPath = `backend/datasets/${uploadedDataset.dataset_id}/images`;
 
-      let modelRef: { trainer_run_id?: string; model_id?: string };
+      let modelRef: {
+        trainer_run_id?: string;
+        model_id?: string;
+        research_epoch?: number;
+        research_criterion?: string;
+      };
       if (selectedInternalModel?.kind === "trained") {
         modelRef = {
           trainer_run_id: selectedInternalModel.training_run_id || selectedInternalModel.model_id,
         };
+        if (researchEpoch != null) {
+          modelRef.research_epoch = researchEpoch;
+          if (researchCriterion) modelRef.research_criterion = researchCriterion;
+        }
       } else if (selectedInternalModel) {
         modelRef = { model_id: selectedInternalModel.model_id };
       } else {
@@ -914,8 +926,15 @@ export default function Backtester() {
             threshold_mode: config.thresholdMode,
             max_exposure_pct: config.maxExposurePct,
             max_concurrent_positions: config.maxConcurrentPositions,
+            experiment_folder_id: experimentFolderId || undefined,
           }
-        : { ...common, engine: datasetCaps ? "v1" : "auto", tp_pct: config.tpPct, sl_pct: config.slPct };
+        : {
+            ...common,
+            engine: datasetCaps ? "v1" : "auto",
+            tp_pct: config.tpPct,
+            sl_pct: config.slPct,
+            experiment_folder_id: experimentFolderId || undefined,
+          };
 
       const response = await realtimeBacktesterApi.startRun(requestData);
       const runId = response.run_id;
@@ -948,7 +967,7 @@ export default function Backtester() {
   const activeDatasetName =
     pickedDataset?.display_name || pickedDataset?.name || testDataResult?.dataset_name || uploadedDataset?.dataset_id || "";
   const activeModelName = selectedInternalModel
-    ? selectedInternalModel.display_name || selectedInternalModel.name || selectedInternalModel.model_id
+    ? modelListLabel(selectedInternalModel)
     : uploadedModel
       ? uploadedModel.original_filename || uploadedModel.model_id
       : "";
@@ -959,15 +978,21 @@ export default function Backtester() {
     {
       label: "Model",
       state: hasModel ? (metadataError ? "warn" : "ok") : "pending",
-      value: hasModel ? activeModelName : "Not selected",
+      value: hasModel
+        ? researchEpoch != null
+          ? `${activeModelName} · research epoch ${researchEpoch}`
+          : activeModelName
+        : "Not selected",
       detail: hasModel
-        ? metadataLoading
-          ? "Loading training metadata…"
-          : metadataError
-            ? metadataError
-            : modelMetadata
-              ? "Training metadata linked"
-              : undefined
+        ? researchEpoch != null
+          ? `Research checkpoint epoch ${researchEpoch}${researchCriterion ? ` (${researchCriterion})` : ""} — materialised from the parent training trajectory; independent test results must not feed back into validation selection.`
+          : metadataLoading
+            ? "Loading training metadata…"
+            : metadataError
+              ? metadataError
+              : modelMetadata
+                ? "Training metadata linked"
+                : undefined
         : undefined,
     },
     {
@@ -1057,44 +1082,109 @@ export default function Backtester() {
 
   const missingReason = !hasModel
     ? sourceMode === "library"
-      ? "Pick a library model in step 1."
-      : "Upload a .keras model in step 1."
+      ? "Pick a library model."
+      : "Upload a .keras model."
     : !hasDataset
       ? sourceMode === "library"
-        ? "Generate or pick a test dataset in step 2."
-        : "Upload a test dataset ZIP in step 2."
+        ? "Generate or pick a test dataset."
+        : "Upload a test dataset ZIP."
       : marketDataMissing.length > 0
         ? "This test dataset cannot be backtested."
         : null;
 
-  return (
-    <div className="relative pb-8 text-white">
-        <form onSubmit={handleSubmit} className="space-y-4">
-            {showTestDataBanner ? (
-              <Note>{testDataBannerMessage}</Note>
-            ) : null}
+  const sourceSwitch = (
+    <Segmented<SourceMode>
+      ariaLabel="Model and test data source"
+      value={sourceMode}
+      onChange={switchSourceMode}
+      options={[
+        { value: "library", label: "From library" },
+        { value: "upload", label: "Upload files" },
+      ]}
+    />
+  );
+  const span = pilot ? "lg:col-span-2" : "";
+  const runControls = (
+    <div className="flex flex-col gap-2.5" data-tour="bt-run">
+      {error ? <Note tone="bad">{error}</Note> : null}
+      <button
+        type="submit"
+        data-help="bt-run"
+        disabled={!canRun}
+        className={`${toolUI.primaryBtn} w-full border border-white/25`}
+      >
+        {isSubmitting ? (
+          <>
+            <Loader2 className="h-4 w-4 animate-spin" />
+            Starting…
+          </>
+        ) : (
+          <>
+            <Play className="h-4 w-4" />
+            Run backtest <RunCost tool="backtester" params={pricingParams} />
+          </>
+        )}
+      </button>
+      <RunCostHint tool="backtester" params={pricingParams} className="text-center" />
+    </div>
+  );
+  const assistance = pilot
+    ? configAssistance({
+        modelName: activeModelName,
+        trainedRunId: selectedInternalModel?.kind === "trained" ? selectedInternalModel.training_run_id || selectedInternalModel.model_id : null,
+        threshold: isV2 ? (config.thresholdMode === "validation" ? "Selected on validation data, then locked" : `Fixed ${config.confidenceThreshold}`) : `Fixed ${config.confidenceThreshold}`,
+        exits: isV2
+          ? labelDef?.tp_frac != null && labelDef?.sl_frac != null
+            ? `Take profit ${pct(labelDef.tp_frac * 100)} and stop loss ${pct(labelDef.sl_frac * 100)} from the dataset`
+            : "Exits come from the dataset label definition"
+          : `Take profit ${pct(config.tpPct)} and stop loss ${pct(config.slPct)}`,
+        costs: `${pct(config.commissionPct)} commission and ${pct(config.slippagePct)} slippage per side`,
+      })
+    : null;
 
+  useWorkflowPage({
+    instrument: "evaluate",
+    formAsset: selectedInternalModel
+      ? { kind: selectedInternalModel.kind === "trained" ? "run" : "model", id: selectedInternalModel.kind === "trained" ? selectedInternalModel.training_run_id || selectedInternalModel.model_id : selectedInternalModel.model_id }
+      : null,
+    requirement: !hasModel
+      ? { label: "Choose a trained model.", to: "/tools/trainer" }
+      : !hasDataset
+        ? { label: "Select compatible evaluation data." }
+        : null,
+    evidence: null,
+  });
+
+  return (
+    <div className={pilot ? "cv-workspace relative flex min-h-0 flex-1 flex-col gap-3 text-[#FAFAFA] lg:overflow-hidden" : "relative pb-8 text-white"}>
+        {pilot ? (
+          <PeriodCompare
+            trainingStart={modelMetadata?.training_period_start}
+            trainingEnd={modelMetadata?.training_period_end}
+            testStart={pickedDataset?.period_start ?? testDataResult?.summary.start_date}
+            testEnd={pickedDataset?.period_end ?? testDataResult?.summary.end_date}
+            trainingDataset={pickedDataset?.kind === "training"}
+          />
+        ) : null}
+        {pilot && showTestDataBanner ? (
+          <div className="shrink-0">
+            <Note>{testDataBannerMessage}</Note>
+          </div>
+        ) : null}
+        <form onSubmit={handleSubmit} className={pilot ? configGridClass : "space-y-4"}>
+            {!pilot && showTestDataBanner ? <Note>{testDataBannerMessage}</Note> : null}
+            {pilot ? null : (
             <div data-tour="bt-source" data-help="bt-source">
-              <ToolIntro
-                actions={
-                  <Segmented<SourceMode>
-                    ariaLabel="Model and test data source"
-                    value={sourceMode}
-                    onChange={switchSourceMode}
-                    options={[
-                      { value: "library", label: "From library" },
-                      { value: "upload", label: "Upload files" },
-                    ]}
-                  />
-                }
-              >
+              <ToolIntro actions={sourceSwitch}>
                 {sourceMode === "library"
                   ? "Pick a trained model from your workspace, then generate a fitting test set or choose an existing one. Switching to upload clears this path."
                   : "Upload a .keras model and a labelled chart ZIP from your computer. Switching to the library clears this path."}
               </ToolIntro>
             </div>
+            )}
 
-            <StepGrid>
+            <div className={pilot ? configMainClass : "space-y-4"} data-tour="bt-source" data-help="bt-source">
+            <StepGrid stack={pilot}>
             {sourceMode === "library" ? (
               <>
                 <StepSection
@@ -1103,6 +1193,8 @@ export default function Backtester() {
                   status={hasModel ? "done" : "todo"}
                   description="A workspace model or a completed trainer run. The file on disk is used directly."
                 >
+                  {pilot ? <WorkflowCue active={!hasModel}>Choose a trained model.</WorkflowCue> : null}
+                  {pilot ? <div className="mb-3">{sourceSwitch}</div> : null}
                   <div className="space-y-3">
                     {internalModels.length > 0 ? (
                       <Field label="Workspace models" tip="Models already on this server from training or earlier uploads.">
@@ -1114,10 +1206,7 @@ export default function Backtester() {
                           <option value="">Select a model…</option>
                           {internalModels.map((m) => (
                             <option key={`${m.kind}:${m.model_id}`} value={`${m.kind}:${m.model_id}`}>
-                              {m.kind === "trained" ? "Trained" : "Uploaded"} ·{" "}
-                              {m.display_name || m.name || m.model_id}
-                              {m.symbols ? ` · ${m.symbols}` : ""}
-                              {m.timeframe ? ` · ${m.timeframe}` : ""}
+                              {m.kind === "trained" ? "Trained" : "Uploaded"} · {modelListLabel(m)}
                               {lifecycleSuffix(m)}
                             </option>
                           ))}
@@ -1131,7 +1220,7 @@ export default function Backtester() {
                           <>
                             Or a trainer run
                             <Link
-                              to="/tools/run-log"
+                              to={scopedPath(pilot, "/tools/run-log")}
                               className="ml-auto text-[11px] font-normal text-white/45 underline-offset-2 hover:text-white/80 hover:underline"
                             >
                               Open run log
@@ -1171,27 +1260,55 @@ export default function Backtester() {
                       <Note tone="ok">
                         <div className="flex items-start justify-between gap-2">
                           <div className="min-w-0">
-                            <p className="truncate font-medium text-emerald-50">Ready · {activeModelName}</p>
+                            <p className="truncate font-medium text-emerald-50">
+                              Ready · {activeModelName}
+                              {researchEpoch != null ? ` · research e${researchEpoch}` : ""}
+                            </p>
                             <p className="text-[12px] text-emerald-100/70">
-                              {selectedInternalModel.kind === "trained"
-                                ? "Runs from the trainer artifact (no .keras upload)."
-                                : "Runs from the saved upload on this server."}
+                              {researchEpoch != null
+                                ? `Research checkpoint epoch ${researchEpoch}${researchCriterion ? ` · ${researchCriterion}` : ""} will be materialised for this backtest.`
+                                : selectedInternalModel.kind === "trained"
+                                  ? "Runs from the trainer artifact (no .keras upload)."
+                                  : "Runs from the saved upload on this server."}
                               {selectedInternalModel.symbols ? ` · ${selectedInternalModel.symbols}` : ""}
                               {selectedInternalModel.timeframe ? ` · ${selectedInternalModel.timeframe}` : ""}
                             </p>
+                            {researchEpoch != null ? (
+                              <button
+                                type="button"
+                                className="mt-1 text-[12px] text-emerald-100/70 underline underline-offset-2 hover:text-emerald-50"
+                                onClick={() => {
+                                  setResearchEpoch(null);
+                                  setResearchCriterion(null);
+                                }}
+                              >
+                                Use primary saved model instead
+                              </button>
+                            ) : null}
                             {metadataLoading ? (
                               <p className="text-[12px] text-emerald-100/55">Loading training metadata…</p>
                             ) : modelMetadata ? (
-                              <p className="text-[12px] text-emerald-100/55">
-                                Metadata linked
-                                {modelMetadata.takeProfitFraction != null
-                                  ? ` · TP ${(modelMetadata.takeProfitFraction * 100).toFixed(2)}%`
-                                  : ""}
-                                {modelMetadata.stopLossFraction != null
-                                  ? ` · SL ${(modelMetadata.stopLossFraction * 100).toFixed(2)}%`
-                                  : ""}
-                                {modelMetadata.imageDimension != null ? ` · ${modelMetadata.imageDimension}px` : ""}
-                              </p>
+                              <>
+                                <p className="text-[12px] text-emerald-100/55">
+                                  Metadata linked
+                                  {modelMetadata.methodology_card ? ` · ${modelMetadata.methodology_card}` : ""}
+                                  {modelMetadata.prediction_threshold != null
+                                    ? ` · thr ${modelMetadata.prediction_threshold}`
+                                    : ""}
+                                  {modelMetadata.takeProfitFraction != null
+                                    ? ` · TP ${(modelMetadata.takeProfitFraction * 100).toFixed(2)}%`
+                                    : ""}
+                                  {modelMetadata.stopLossFraction != null
+                                    ? ` · SL ${(modelMetadata.stopLossFraction * 100).toFixed(2)}%`
+                                    : ""}
+                                  {modelMetadata.imageDimension != null ? ` · ${modelMetadata.imageDimension}px` : ""}
+                                </p>
+                                <p className="mt-1 text-[11.5px] leading-relaxed text-emerald-100/45">
+                                  Inherited labeling / threshold / cost fields come from training or research identity.
+                                  They prefill the backtest form; the test dataset and observation period remain an
+                                  independent out-of-sample configuration and are not the validation split.
+                                </p>
+                              </>
                             ) : metadataError ? (
                               <p className="text-[12px] text-amber-200/80">{metadataError}</p>
                             ) : null}
@@ -1218,6 +1335,7 @@ export default function Backtester() {
                   status={hasDataset ? "done" : "todo"}
                   description="Out-of-sample charts the model has not seen: generate a fitting set or pick an existing one."
                 >
+                  {pilot ? <WorkflowCue active={hasModel && !hasDataset}>Select compatible evaluation data.</WorkflowCue> : null}
                   <div className="space-y-3">
                     <button
                       type="button"
@@ -1356,6 +1474,7 @@ export default function Backtester() {
                   status={hasModel ? "done" : "todo"}
                   description="Drop a local .keras file. This replaces any library model selection."
                 >
+                  {pilot ? <div className="mb-3">{sourceSwitch}</div> : null}
                   <ModelUploader
                     compact
                     onModelUploaded={handleModelUploaded}
@@ -1380,7 +1499,6 @@ export default function Backtester() {
               </>
             )}
             </StepGrid>
-
             <StepSection
               step={3}
               title="Strategy"
@@ -1443,9 +1561,7 @@ export default function Backtester() {
                                   key={`params-${m.kind}:${m.model_id}`}
                                   value={m.kind === "trained" ? `trainer:${m.training_run_id || m.model_id}` : `uploaded:${m.model_id}`}
                                 >
-                                  {m.kind === "trained" ? "Trained" : "Uploaded"} · {m.display_name || m.name || m.model_id}
-                                  {m.symbols ? ` · ${m.symbols}` : ""}
-                                  {m.timeframe ? ` · ${m.timeframe}` : ""}
+                                  {m.kind === "trained" ? "Trained" : "Uploaded"} · {modelListLabel(m)}
                                   {lifecycleSuffix(m)}
                                 </option>
                               ))}
@@ -1664,7 +1780,38 @@ export default function Backtester() {
                 </div>
               </div>
             </StepSection>
+            {pilot ? (
+              <RecentRunsBlock tool="backtester" title="Recent backtests" />
+            ) : null}
+            </div>
 
+            {pilot ? (
+              <ConfigSide action={runControls}>
+                <div className="space-y-4">
+                  <div className="hidden lg:block">
+                    <h2 className="text-[15px] font-semibold leading-7 text-[#FAFAFA]">Review</h2>
+                    <p className="text-[12.5px] leading-relaxed text-white/50">Compatibility and integrity summary of exactly what will be simulated.</p>
+                  </div>
+                  {missingReason ? <p className="text-[13px] leading-relaxed text-[#FCD34D]">{missingReason}</p> : null}
+                  <CheckList items={readiness} />
+                  <ExperimentSelector
+                    value={experimentFolderId}
+                    onChange={setExperimentFolderId}
+                    sourceRefs={[
+                      selectedInternalModel?.kind === "trained"
+                        ? {
+                            kind: "run",
+                            asset_id: selectedInternalModel.training_run_id || selectedInternalModel.model_id,
+                          }
+                        : selectedInternalModel
+                          ? { kind: "model", asset_id: selectedInternalModel.model_id }
+                          : null,
+                      pickedDatasetId ? { kind: "dataset", asset_id: pickedDatasetId } : null,
+                    ].filter(Boolean) as { kind: string; asset_id: string }[]}
+                  />
+                </div>
+              </ConfigSide>
+            ) : (
             <StepSection
               step={4}
               title="Review and run"
@@ -1673,7 +1820,24 @@ export default function Backtester() {
               description="Compatibility and integrity summary of exactly what will be simulated."
             >
               <div className="grid gap-5 lg:grid-cols-[minmax(0,1.5fr)_minmax(16rem,1fr)]">
-                <CheckList items={readiness} />
+                <div className="space-y-4">
+                  <CheckList items={readiness} />
+                  <ExperimentSelector
+                    value={experimentFolderId}
+                    onChange={setExperimentFolderId}
+                    sourceRefs={[
+                      selectedInternalModel?.kind === "trained"
+                        ? {
+                            kind: "run",
+                            asset_id: selectedInternalModel.training_run_id || selectedInternalModel.model_id,
+                          }
+                        : selectedInternalModel
+                          ? { kind: "model", asset_id: selectedInternalModel.model_id }
+                          : null,
+                      pickedDatasetId ? { kind: "dataset", asset_id: pickedDatasetId } : null,
+                    ].filter(Boolean) as { kind: string; asset_id: string }[]}
+                  />
+                </div>
                 <div className="flex flex-col justify-end gap-2.5 lg:border-l lg:border-white/[0.07] lg:pl-5" data-tour="bt-run">
                   {error ? <Note tone="bad">{error}</Note> : null}
                   <button
@@ -1698,9 +1862,10 @@ export default function Backtester() {
                 </div>
               </div>
             </StepSection>
+            )}
 
             {currentRunId && runStatus ? (
-              <div className={`${toolUI.card} p-5`}>
+              <div className={`${toolUI.card} p-5 ${span} ${pilot ? "lg:max-h-[min(24rem,40vh)] lg:overflow-y-auto" : ""}`}>
                 <div className="mb-4 flex items-center justify-between">
                   <div className="flex items-center gap-3">
                     {runStatus.status === "running" ? <Loader2 className="h-5 w-5 animate-spin text-white/70" /> : null}
@@ -1757,7 +1922,13 @@ export default function Backtester() {
               </div>
             ) : null}
 
-            <RecentRunsBlock tool="backtester" title="Recent backtests" />
+            {!pilot ? (
+            <RecentRunsBlock
+              tool="backtester"
+              title="Recent backtests"
+              hrefFor={(href) => scopedPath(false, href)}
+            />
+            ) : null}
         </form>
 
       <TestDataGeneratorModal
@@ -1784,6 +1955,7 @@ export default function Backtester() {
               : undefined
         }
       />
+      {assistance ? <BacktestAssistance context={assistance} /> : null}
     </div>
   );
 }

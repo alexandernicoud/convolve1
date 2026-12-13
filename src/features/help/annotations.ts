@@ -729,13 +729,16 @@ export const PAGE_HELP: PageHelp[] = [
   { path: "/tools/analysis", title: "Analysis lab", summary: "Inspect where a trained model's evidence sits and whether it drives the prediction." },
   { path: "/tools/backtester", title: "Backtester", summary: "Simulate trades from a model's predictions on test data, with costs and risk limits." },
   { path: "/products/labeling-optimizer", title: "Labeling optimizer", summary: "Rank take-profit, stop-loss and horizon rules on a stock's history before generating data." },
+  { path: "/tools/optimizer", title: "Labeling optimizer", summary: "Rank take-profit, stop-loss and horizon rules on a stock's history before generating data." },
+  { path: "/tools/deploy/fleet", title: "Fleet", summary: "Paper bots: simulated equity, exposure and health. No real orders are placed." },
   { path: "/tools/deploy", title: "Deploy", summary: "Run a trained model as a scheduled paper-trading bot. No real orders are placed." },
   { path: "/tools/improve", title: "Improve", summary: "Test controlled changes against one fixed original model, then keep or archive each experiment." },
   { path: "/tools/run-log", title: "Search Hub", summary: "All your datasets, models and runs, and how they connect. Continue from any step." },
-  { path: "/dashboard", title: "Dashboard", summary: "Monitor your paper bots: activity, simulated equity, exposure and health." },
+  { path: "/dashboard", title: "Overview", summary: "Recorded research, live jobs, and the paper fleet." },
   { path: "/account", title: "Account", summary: "Profile, plan, usage and credits, data export and account deletion." },
 ];
 
 export function pageHelpFor(pathname: string): PageHelp | null {
-  return PAGE_HELP.find((p) => pathname === p.path || pathname.startsWith(`${p.path}/`)) ?? null;
+  const path = pathname.startsWith("/archive") ? pathname.slice("/archive".length) : pathname;
+  return PAGE_HELP.find((p) => path === p.path || path.startsWith(`${p.path}/`)) ?? null;
 }

@@ -15,11 +15,14 @@ export function runSummary(r: ReviewRun): string | null {
       return parts.filter(Boolean).join(" · ") || null;
     }
     case "trainer": {
-      const m = r.training?.metrics;
-      if (!m) return null;
+      const t = r.training;
+      const m = t?.metrics;
+      const method = t?.methodology_card || (t?.selection_metric ? String(t.selection_metric) : null);
       const parts = [
-        isNum(m.val_accuracy) ? `val acc ${pctFrac(m.val_accuracy)}` : null,
-        isNum(m.epochs_trained) ? `${m.epochs_trained} ep` : null,
+        method,
+        m && isNum(m.val_accuracy) ? `val acc ${pctFrac(m.val_accuracy)}` : null,
+        m && isNum(m.epochs_trained) ? `${m.epochs_trained} ep` : null,
+        t?.selected_epoch != null ? `sel ep ${t.selected_epoch}` : null,
       ];
       return parts.filter(Boolean).join(" · ") || null;
     }

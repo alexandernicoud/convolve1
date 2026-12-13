@@ -223,7 +223,7 @@ function isIsoDate(v: string | null | undefined): v is string {
   return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === v;
 }
 
-export function generatorTransferHref(t: GeneratorTransfer): string {
+export function generatorTransferHref(t: GeneratorTransfer, dest: "classic" | "pilot" = "classic"): string {
   const q = new URLSearchParams({
     src: "optimizer",
     opt_run: t.runId,
@@ -237,7 +237,8 @@ export function generatorTransferHref(t: GeneratorTransfer): string {
   if (t.researchStart) q.set("rs", t.researchStart);
   if (t.researchEnd) q.set("re", t.researchEnd);
   if (t.methodologyVersion) q.set("mv", String(t.methodologyVersion));
-  return `/tools/generator?${q.toString()}`;
+  const path = dest === "pilot" ? "/tools/generator" : "/archive/tools/generator";
+  return `${path}?${q.toString()}`;
 }
 
 export type ParsedTransfer = {

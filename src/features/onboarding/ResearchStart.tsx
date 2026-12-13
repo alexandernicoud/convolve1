@@ -1,4 +1,6 @@
 import { useEffect, useState } from "react";
+import { useAuth } from "@/context/AuthContext";
+import { captureSession, sessionOwns } from "@/session/lifecycle";
 import { Link } from "react-router-dom";
 import { ArrowRight, Check, Rocket } from "lucide-react";
 import { reviewApi, type ReviewOverviewResponse } from "@/lib/api";
@@ -12,11 +14,12 @@ function useOverview() {
   const [data, setData] = useState<ReviewOverviewResponse | null>(null);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
+    const stamp = captureSession();
     let live = true;
     reviewApi
       .getOverview()
-      .then((d) => live && setData(d))
-      .catch(() => live && setFailed(true));
+      .then((d) => live && sessionOwns(stamp) && setData(d))
+      .catch(() => live && sessionOwns(stamp) && setFailed(true));
     return () => {
       live = false;
     };
@@ -32,6 +35,7 @@ export function ResearchStart({
   onShowFleet: () => void;
   onDismissForever: () => void;
 }) {
+  const accountId = useAuth().user?.id ?? null;
   const { data, failed } = useOverview();
   const { beta } = useBetaInfo();
   const [dontShow, setDontShow] = useState(false);
@@ -48,7 +52,7 @@ export function ResearchStart({
 
   const goFleet = () => {
     if (dontShow) {
-      writeHideResearchStart(true);
+      writeHideResearchStart(accountId, true);
       onDismissForever();
     } else {
       onShowFleet();
@@ -57,7 +61,7 @@ export function ResearchStart({
 
   const onDontShowChange = (v: boolean) => {
     setDontShow(v);
-    if (v) writeHideResearchStart(true);
+    if (v) writeHideResearchStart(accountId, true);
   };
 
   return (

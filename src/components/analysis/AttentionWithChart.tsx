@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { fetchApi, trainerApi } from "@/lib/api";
+import { captureImageSession, imageSessionCurrent, openAccountImageUrl, releaseAccountObjectUrl } from "@/session/imageBlobs";
 import { HeatmapPlotCore, heatmapAspectRatio } from "./HeatmapPlotCore";
 import { HeatmapScaleChip } from "./AnalysisChartChrome";
 import { RasterChartPanel } from "./RasterChartPanel";
@@ -69,14 +70,16 @@ export function useAttentionPayload(
     const path = `/trainer/runs/${runId}/analysis/${analysisId}/images/${encodeURIComponent(raw.chart_image_file)}`;
     let objectUrl: string | null = null;
     let cancelled = false;
+    const stamp = captureImageSession();
     void (async () => {
       try {
-        const res = await fetchApi(path);
+        const res = await fetchApi(path, { cache: "no-store" });
         if (!res.ok) throw new Error(String(res.status));
         const blob = await res.blob();
-        const url = URL.createObjectURL(blob);
-        if (cancelled) {
-          URL.revokeObjectURL(url);
+        const url = openAccountImageUrl(blob, stamp);
+        if (!url) return;
+        if (cancelled || !imageSessionCurrent(stamp)) {
+          releaseAccountObjectUrl(url);
           return;
         }
         objectUrl = url;
@@ -87,7 +90,7 @@ export function useAttentionPayload(
     })();
     return () => {
       cancelled = true;
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
+      releaseAccountObjectUrl(objectUrl);
     };
   }, [runId, analysisId, raw]);
 

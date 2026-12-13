@@ -91,8 +91,19 @@ export function SplitPreviewView({
   const plan = data.plan;
   const parts = (["train", "val", "test"] as const).filter((k) => plan.partitions[k]);
   const lw = data.label_window;
+  const compat = data.compatibility;
+  const external = data.validation_source === "external_dataset";
+  const natural = compat?.natural_stream ?? data.external_validation?.natural_stream;
+  const econ = compat?.economic_readiness ?? data.external_validation?.economic_readiness;
   return (
     <div className={loading ? "space-y-3 opacity-60" : "space-y-3"} data-help="train-split-preview">
+      {external ? (
+        <p className="rounded-lg border border-white/[0.08] bg-white/[0.02] px-3 py-2 text-[12.5px] leading-relaxed text-white/60">
+          Separate chronological validation dataset
+          {data.validation_dataset_id ? ` · ${data.validation_dataset_id}` : ""}.
+          Used for checkpoint selection — not an independent out-of-sample test set for the resulting model.
+        </p>
+      ) : null}
       <table className="w-full text-[12.5px]">
         <thead>
           <tr className="text-left text-[10.5px] uppercase tracking-wide text-white/40">
@@ -131,18 +142,51 @@ export function SplitPreviewView({
           </tr>
         </tbody>
       </table>
-      {plan.method === "chronological" || plan.partitions.test ? (
-        <p className="text-[12px] leading-relaxed text-white/50">{LABEL_PURGE[plan.label_purge]}</p>
+      {plan.method === "chronological" || plan.method === "external_chronological" || plan.partitions.test ? (
+        <p className="text-[12px] leading-relaxed text-white/50">{LABEL_PURGE[plan.label_purge] ?? plan.label_purge}</p>
       ) : null}
       <p className="text-[12px] leading-relaxed text-white/45">
         Chart dates from:{" "}
-        {Object.entries(plan.metadata_sources)
-          .map(([s, n]) => `${METADATA_SOURCE[s] ?? s} (${fmtInt(n)})`)
+        {Object.entries(plan.metadata_sources || {})
+          .map(([s, n]) => `${METADATA_SOURCE[s] ?? s} (${fmtInt(typeof n === "number" ? n : 0)})`)
           .join(", ") || "–"}
         {lw.label_horizon_bars
           ? ` · Label horizon ${lw.label_horizon_bars} bars (${lw.label_horizon_source === "user" ? "entered in the Trainer" : "from the generator settings"})`
           : " · Label horizon unknown"}
       </p>
+      {compat ? (
+        <div className="space-y-1.5 rounded-lg border border-white/[0.08] px-3 py-2 text-[12px] leading-relaxed text-white/55">
+          <p>
+            Compatibility:{" "}
+            <span className={compat.compatible ? "text-white/80" : "text-amber-100/85"}>
+              {compat.compatible ? "compatible for statistical validation" : compat.reason || "not compatible"}
+            </span>
+          </p>
+          {natural ? (
+            <p>
+              Natural stream: {natural.verified ? "verified" : natural.status || "unverifiable"}
+              {natural.reason ? ` — ${natural.reason}` : ""}
+            </p>
+          ) : null}
+          {econ ? (
+            <p>
+              Economic evaluation: ASV {econ.asv?.compatible ? "eligible" : "not ready"}
+              {" · "}
+              VTR {econ.vtr?.compatible ? "eligible" : "not ready"}
+            </p>
+          ) : null}
+          {(compat.warnings || []).map((w) => (
+            <p key={w} className="text-amber-100/75">
+              {w}
+            </p>
+          ))}
+          {(compat.mismatches || []).slice(0, 6).map((m) => (
+            <p key={m.field} className="text-amber-100/75">
+              {m.field}: train {String(m.train)} vs validation {String(m.validation)} ({m.issue})
+            </p>
+          ))}
+        </div>
+      ) : null}
       {plan.warnings.length ? (
         <ul className="space-y-1 rounded-lg border border-amber-300/20 bg-amber-300/[0.04] px-3 py-2 text-[12px] leading-relaxed text-amber-100/80">
           {plan.warnings.map((w) => (

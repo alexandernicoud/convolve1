@@ -4,6 +4,7 @@ import { DashboardTopBar } from "@/components/dashboard/DashboardTopBar";
 import { AsyncBoundary, SkeletonPanel } from "@/components/skeleton/Skeleton";
 import { useApi } from "@/features/account/data";
 import { Button, Empty, Notice, formatDate, readError } from "@/features/account/ui";
+import { AdminOnly } from "@/features/admin/useIsAdmin";
 import { fetchApi } from "@/lib/api";
 import type { FeedbackQuestion } from "./model";
 
@@ -24,14 +25,16 @@ function display(q: FeedbackQuestion | undefined, value: Response["answers"][str
   return q?.type === "text" ? value : label(value);
 }
 
-/** Administrators only: the API answers 404 to everyone else. Respondents are pseudonymous. */
+/** Administrators only. The API answers 404 to everyone else. Respondents are pseudonymous. */
 export default function FeedbackReviewPage() {
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden font-sans">
       <DashboardTopBar title="Questionnaire answers" className="mb-2" />
       <div className="min-h-0 flex-1 overflow-y-auto p-3 md:p-4">
         <div className="mx-auto w-full max-w-3xl">
-          <FeedbackReviewContent />
+          <AdminOnly>
+            <FeedbackReviewContent />
+          </AdminOnly>
         </div>
       </div>
     </div>
@@ -65,7 +68,7 @@ export function FeedbackReviewContent() {
   return (
         <div className="space-y-5">
           {list.error && !list.data ? (
-            <Notice kind="error">This page is only available to administrators.</Notice>
+            <Notice kind="error">Questionnaire answers could not be loaded.</Notice>
           ) : (
             <AsyncBoundary
               state={list}

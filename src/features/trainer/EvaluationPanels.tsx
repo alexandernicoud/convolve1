@@ -237,49 +237,282 @@ export function SplitPanel({ session }: { session: TrainingSession }) {
   );
 }
 
-const SERIES_KEYS = [
+const RANKING_KEYS = [
   { key: "val_balanced_accuracy", label: "Balanced accuracy", color: SEMANTIC.validation },
   { key: "val_auc", label: "ROC-AUC", color: SERIES.secondary.color, dash: SERIES.secondary.dash },
   { key: "val_pr_auc", label: "PR-AUC", color: SERIES.tertiary.color, dash: SERIES.tertiary.dash },
 ] as const;
 
-/** Validation ranking/balance metrics and the learning rate per epoch (protocol 2 runs). */
+const CLASSIFICATION_KEYS = [
+  { key: "val_precision", label: "Precision", color: SERIES.primary.color },
+  { key: "val_recall", label: "Recall", color: SERIES.secondary.color },
+  { key: "val_f1", label: "F1", color: SERIES.tertiary.color, dash: SERIES.tertiary.dash },
+  { key: "val_positive_rate", label: "Positive rate", color: SEMANTIC.validation, dash: SERIES.secondary.dash },
+] as const;
+
+const ASV_DESCRIPTION =
+  "Annualised Signal Value measures the annualised sum of estimated net returns associated with positive predictions. Signals are evaluated independently and may overlap. ASV is not an annualised portfolio return.";
+
+const VTR_DESCRIPTION =
+  "Validation Trading Return measures simulated portfolio performance during the validation period under the configured execution and capital constraints. It is not independent out-of-sample performance.";
+
+function metricDomainFor(rows: TrainingSession["history"], keys: ReadonlyArray<{ key: string }>): [number, number] {
+  const values = rows.flatMap((r) => keys.map((s) => (r as Record<string, number | null | undefined>)[s.key])).filter(isFiniteNum);
+  if (!values.length) return [0, 1];
+  return [
+    Math.max(0, Math.floor(Math.min(0, ...values) * 20) / 20),
+    Math.min(1, Math.ceil(Math.max(0.6, ...values) * 20) / 20),
+  ];
+}
+
+/** Validation ranking/classification metrics and the learning rate per epoch (protocol 2 runs). */
 export function SelectionCurves({ session }: { session: TrainingSession }) {
   const rows = useMemo(() => [...(session.history ?? [])].sort((a, b) => a.epoch - b.epoch), [session.history]);
-  const present = SERIES_KEYS.filter((s) => rows.some((r) => isFiniteNum(r[s.key])));
+  const ranking = RANKING_KEYS.filter((s) => rows.some((r) => isFiniteNum(r[s.key])));
+  const classification = CLASSIFICATION_KEYS.filter((s) => rows.some((r) => isFiniteNum(r[s.key])));
   const hasLr = rows.some((r) => isFiniteNum(r.learning_rate));
-  if (!present.length && !hasLr) return null;
+  const hasAsv = rows.some((r) => isFiniteNum(r.val_asv));
+  const hasVtr = rows.some((r) => isFiniteNum(r.val_vtr));
+  const unconditionalAsv = useMemo(() => {
+    const asv = (session.summary as { asv?: { unconditional_baseline?: { unconditional_asv?: number } } } | undefined)?.asv;
+    const v = asv?.unconditional_baseline?.unconditional_asv;
+    return isFiniteNum(v) ? v : null;
+  }, [session.summary]);
+  const unconditionalVtr = useMemo(() => {
+    const vtr = (session.summary as { vtr?: { unconditional_baseline?: { unconditional_vtr?: number } } } | undefined)?.vtr;
+    const v = vtr?.unconditional_baseline?.unconditional_vtr;
+    return isFiniteNum(v) ? v : null;
+  }, [session.summary]);
+  if (!ranking.length && !classification.length && !hasLr && !hasAsv && !hasVtr) return null;
   const best = session.best_epoch ?? null;
   const lrValues = rows.map((r) => r.learning_rate).filter(isFiniteNum);
   const lrMax = lrValues.length ? Math.max(...lrValues) : 1;
-  const metricValues = rows.flatMap((r) => present.map((s) => r[s.key])).filter(isFiniteNum);
-  const metricDomain: [number, number] = [
-    Math.max(0, Math.floor(Math.min(0.4, ...metricValues) * 20) / 20),
-    Math.min(1, Math.ceil(Math.max(0.6, ...metricValues) * 20) / 20),
-  ];
+  const asvValues = rows.map((r) => r.val_asv).filter(isFiniteNum);
+  const asvDomain = asvValues.length
+    ? ([
+        Math.min(0, ...(unconditionalAsv != null ? [unconditionalAsv] : []), ...asvValues) * 1.05,
+        Math.max(0, ...(unconditionalAsv != null ? [unconditionalAsv] : []), ...asvValues) * 1.05 || 0.01,
+      ] as [number, number])
+    : ([0, 1] as [number, number]);
+  const vtrValues = rows.map((r) => r.val_vtr).filter(isFiniteNum);
+  const vtrDomain = vtrValues.length
+    ? ([
+        Math.min(0, ...(unconditionalVtr != null ? [unconditionalVtr] : []), ...vtrValues) * 1.05,
+        Math.max(0, ...(unconditionalVtr != null ? [unconditionalVtr] : []), ...vtrValues) * 1.05 || 0.01,
+      ] as [number, number])
+    : ([0, 1] as [number, number]);
+  const economic =
+    session.training_methodology === "economic" ||
+    session.selection_metric?.name === "val_asv" ||
+    session.selection_metric?.name === "val_vtr";
   return (
     <Panel
       help="train-selection-curves"
-      title="Validation metrics and learning rate"
-      description={`The dashed line marks the epoch the run kept, chosen by ${selectionName(session)}. Other metrics can peak at other epochs.`}
+      title={economic ? "Economic and statistical validation curves" : "Validation metrics and learning rate"}
+      description={
+        economic
+          ? `Economic performance first when available. The dashed line marks the epoch kept by ${selectionName(session)}. Positive predictions, independent ASV signals and executed VTR trades are different quantities.`
+          : `The dashed line marks the epoch the run kept, chosen by ${selectionName(session)}. Other metrics can peak at other epochs.`
+      }
     >
       <div className="grid gap-6 xl:grid-cols-2">
-        {present.length ? (
+        {hasAsv ? (
           <ChartFrame
-            title="Validation balance and ranking"
-            note="0.5 is the level of a model that ignores the chart."
-            legend={present.map((s) => ({ label: s.label, color: s.color, dash: "dash" in s ? s.dash : undefined }))}
-            height={220}
+            title="Annualised Signal Value"
+            note={ASV_DESCRIPTION}
+            legend={[
+              { label: "Model ASV", color: SEMANTIC.validation },
+              ...(unconditionalAsv != null
+                ? [{ label: "Unconditional ASV", color: "rgba(255,255,255,0.45)", dash: "4 4" as const }]
+                : []),
+            ]}
+            height={260}
           >
             <ResponsiveContainer width="100%" height="100%">
               <LineChart data={rows} margin={{ top: 8, right: 12, bottom: 14, left: 4 }}>
                 <CartesianGrid {...gridProps} />
                 <XAxis dataKey="epoch" type="number" domain={["dataMin", "dataMax"]} allowDecimals={false} {...axisProps} label={axisLabel("Epoch", "x")} />
-                <YAxis {...axisProps} width={44} domain={metricDomain} tickFormatter={(v: number) => v.toFixed(2)} />
+                <YAxis
+                  {...axisProps}
+                  width={52}
+                  domain={asvDomain}
+                  tickFormatter={(v: number) => `${(v * 100).toFixed(0)}%`}
+                />
+                <Tooltip
+                  content={
+                    <ChartTooltip
+                      labelFormat={(l) => `Epoch ${l}`}
+                      format={(v) => (typeof v === "number" ? `${(v * 100).toFixed(2)}%/yr` : String(v))}
+                    />
+                  }
+                />
+                <ReferenceLine y={0} stroke="rgba(255,255,255,0.25)" strokeDasharray="2 4" />
+                {unconditionalAsv != null ? (
+                  <ReferenceLine y={unconditionalAsv} stroke="rgba(255,255,255,0.45)" strokeDasharray="4 4" />
+                ) : null}
+                {best != null ? <ReferenceLine x={best} stroke="rgba(255,255,255,0.35)" strokeDasharray="3 4" /> : null}
+                <Line
+                  type="linear"
+                  dataKey="val_asv"
+                  name="Model ASV"
+                  stroke={SEMANTIC.validation}
+                  strokeWidth={VIZ.stroke.secondary}
+                  dot={rows.length <= 40 ? { r: 2, strokeWidth: 0, fill: SEMANTIC.validation } : false}
+                  isAnimationActive={false}
+                  connectNulls={false}
+                />
+              </LineChart>
+            </ResponsiveContainer>
+          </ChartFrame>
+        ) : null}
+        {hasVtr ? (
+          <ChartFrame
+            title="Validation Trading Return"
+            note={VTR_DESCRIPTION}
+            legend={[
+              { label: "Model VTR", color: SEMANTIC.validation },
+              ...(unconditionalVtr != null
+                ? [{ label: "Unconditional VTR", color: "rgba(255,255,255,0.45)", dash: "4 4" as const }]
+                : []),
+            ]}
+            height={260}
+          >
+            <ResponsiveContainer width="100%" height="100%">
+              <LineChart data={rows} margin={{ top: 8, right: 12, bottom: 14, left: 4 }}>
+                <CartesianGrid {...gridProps} />
+                <XAxis dataKey="epoch" type="number" domain={["dataMin", "dataMax"]} allowDecimals={false} {...axisProps} label={axisLabel("Epoch", "x")} />
+                <YAxis
+                  {...axisProps}
+                  width={52}
+                  domain={vtrDomain}
+                  tickFormatter={(v: number) => `${(v * 100).toFixed(0)}%`}
+                />
+                <Tooltip
+                  content={
+                    <ChartTooltip
+                      labelFormat={(l) => `Epoch ${l}`}
+                      format={(v) => (typeof v === "number" ? `${(v * 100).toFixed(2)}%/yr` : String(v))}
+                    />
+                  }
+                />
+                <ReferenceLine y={0} stroke="rgba(255,255,255,0.25)" strokeDasharray="2 4" />
+                {unconditionalVtr != null ? (
+                  <ReferenceLine y={unconditionalVtr} stroke="rgba(255,255,255,0.45)" strokeDasharray="4 4" />
+                ) : null}
+                {best != null ? <ReferenceLine x={best} stroke="rgba(255,255,255,0.35)" strokeDasharray="3 4" /> : null}
+                <Line
+                  type="linear"
+                  dataKey="val_vtr"
+                  name="Model VTR"
+                  stroke={SEMANTIC.validation}
+                  strokeWidth={VIZ.stroke.secondary}
+                  dot={rows.length <= 40 ? { r: 2, strokeWidth: 0, fill: SEMANTIC.validation } : false}
+                  isAnimationActive={false}
+                  connectNulls={false}
+                />
+              </LineChart>
+            </ResponsiveContainer>
+          </ChartFrame>
+        ) : null}
+        {hasVtr ? (
+          <ChartFrame
+            title="VTR portfolio detail"
+            note="Executed trades are capital-constrained fills. Positive predictions / ASV signals can be higher when portfolio constraints skip entries."
+            legend={[
+              { label: "Executed trades", color: SERIES.primary.color },
+              { label: "Max drawdown", color: SERIES.secondary.color, dash: SERIES.secondary.dash },
+            ]}
+            height={260}
+          >
+            <ResponsiveContainer width="100%" height="100%">
+              <LineChart data={rows} margin={{ top: 8, right: 12, bottom: 14, left: 4 }}>
+                <CartesianGrid {...gridProps} />
+                <XAxis dataKey="epoch" type="number" domain={["dataMin", "dataMax"]} allowDecimals={false} {...axisProps} label={axisLabel("Epoch", "x")} />
+                <YAxis yAxisId="left" {...axisProps} width={40} allowDecimals={false} />
+                <YAxis
+                  yAxisId="right"
+                  orientation="right"
+                  {...axisProps}
+                  width={48}
+                  tickFormatter={(v: number) => `${(v * 100).toFixed(0)}%`}
+                />
+                <Tooltip content={<ChartTooltip labelFormat={(l) => `Epoch ${l}`} format={(v) => fmtNum(v, 3)} />} />
+                {best != null ? <ReferenceLine x={best} stroke="rgba(255,255,255,0.35)" strokeDasharray="3 4" /> : null}
+                <Line
+                  yAxisId="left"
+                  type="linear"
+                  dataKey="val_vtr_executed_trades"
+                  name="Executed trades"
+                  stroke={SERIES.primary.color}
+                  strokeWidth={VIZ.stroke.secondary}
+                  dot={false}
+                  isAnimationActive={false}
+                  connectNulls={false}
+                />
+                <Line
+                  yAxisId="right"
+                  type="linear"
+                  dataKey="val_vtr_max_drawdown"
+                  name="Max drawdown"
+                  stroke={SERIES.secondary.color}
+                  strokeDasharray={SERIES.secondary.dash}
+                  strokeWidth={VIZ.stroke.secondary}
+                  dot={false}
+                  isAnimationActive={false}
+                  connectNulls={false}
+                />
+              </LineChart>
+            </ResponsiveContainer>
+          </ChartFrame>
+        ) : null}
+        {ranking.length ? (
+          <ChartFrame
+            title="Validation balance and ranking"
+            note="0.5 is the level of a model that ignores the chart."
+            legend={ranking.map((s) => ({ label: s.label, color: s.color, dash: "dash" in s ? s.dash : undefined }))}
+            height={260}
+          >
+            <ResponsiveContainer width="100%" height="100%">
+              <LineChart data={rows} margin={{ top: 8, right: 12, bottom: 14, left: 4 }}>
+                <CartesianGrid {...gridProps} />
+                <XAxis dataKey="epoch" type="number" domain={["dataMin", "dataMax"]} allowDecimals={false} {...axisProps} label={axisLabel("Epoch", "x")} />
+                <YAxis {...axisProps} width={44} domain={metricDomainFor(rows, ranking)} tickFormatter={(v: number) => v.toFixed(2)} />
                 <Tooltip content={<ChartTooltip labelFormat={(l) => `Epoch ${l}`} format={(v) => fmtNum(v, 3)} />} />
                 <ReferenceLine y={0.5} stroke="rgba(255,255,255,0.3)" strokeDasharray="2 4" />
                 {best != null ? <ReferenceLine x={best} stroke="rgba(255,255,255,0.35)" strokeDasharray="3 4" /> : null}
-                {present.map((s) => (
+                {ranking.map((s) => (
+                  <Line
+                    key={s.key}
+                    type="linear"
+                    dataKey={s.key}
+                    name={s.label}
+                    stroke={s.color}
+                    strokeDasharray={"dash" in s ? s.dash : undefined}
+                    strokeWidth={VIZ.stroke.secondary}
+                    dot={rows.length <= 40 ? { r: 2, strokeWidth: 0, fill: s.color } : false}
+                    isAnimationActive={false}
+                    connectNulls={false}
+                  />
+                ))}
+              </LineChart>
+            </ResponsiveContainer>
+          </ChartFrame>
+        ) : null}
+        {classification.length ? (
+          <ChartFrame
+            title="Validation precision, recall and positives"
+            note="Precision is undefined (gap) when there are no positive predictions."
+            legend={classification.map((s) => ({ label: s.label, color: s.color, dash: "dash" in s ? s.dash : undefined }))}
+            height={260}
+          >
+            <ResponsiveContainer width="100%" height="100%">
+              <LineChart data={rows} margin={{ top: 8, right: 12, bottom: 14, left: 4 }}>
+                <CartesianGrid {...gridProps} />
+                <XAxis dataKey="epoch" type="number" domain={["dataMin", "dataMax"]} allowDecimals={false} {...axisProps} label={axisLabel("Epoch", "x")} />
+                <YAxis {...axisProps} width={44} domain={metricDomainFor(rows, classification)} tickFormatter={(v: number) => v.toFixed(2)} />
+                <Tooltip content={<ChartTooltip labelFormat={(l) => `Epoch ${l}`} format={(v) => fmtNum(v, 3)} />} />
+                {best != null ? <ReferenceLine x={best} stroke="rgba(255,255,255,0.35)" strokeDasharray="3 4" /> : null}
+                {classification.map((s) => (
                   <Line
                     key={s.key}
                     type="linear"
@@ -298,7 +531,7 @@ export function SelectionCurves({ session }: { session: TrainingSession }) {
           </ChartFrame>
         ) : null}
         {hasLr ? (
-          <ChartFrame title="Learning rate" note="Value at the end of each epoch." height={220}>
+          <ChartFrame title="Learning rate" note="Value at the end of each epoch." height={260}>
             <ResponsiveContainer width="100%" height="100%">
               <LineChart data={rows} margin={{ top: 8, right: 12, bottom: 14, left: 4 }}>
                 <CartesianGrid {...gridProps} />
@@ -336,7 +569,14 @@ export function DiagnosticsPanel({ session, className }: { session: TrainingSess
         cols={1}
         rows={[
           ["Stopped because", stop],
-          ["Kept epoch", session.best_epoch ? `${session.best_epoch} (best ${selectionName(session)})` : null],
+          [
+            "Kept epoch",
+            session.checkpoint_selection?.status === "no_eligible_checkpoint" || session.summary?.saved_weights_are_fallback
+              ? `Epoch ${session.summary?.saved_weights_epoch ?? session.checkpoint_selection?.fallback_epoch ?? "—"} (fallback recovery weights; no eligible checkpoint)`
+              : session.best_epoch
+                ? `${session.best_epoch} (best ${selectionName(session)})`
+                : null,
+          ],
           ["Parameters", isFiniteNum(model?.parameters) ? fmtInt(model?.parameters) : null],
           [
             "Trainable parameters",

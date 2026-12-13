@@ -72,7 +72,7 @@ export default function DashboardTradeHistory() {
               {showBot ? (
                 <td className="py-2 pr-3">
                   <Link
-                    to={`/dashboard/bots/${t.bot_id}`}
+                    to={`/archive/dashboard/bots/${t.bot_id}`}
                     className="text-white/85 underline-offset-2 hover:text-white hover:underline"
                   >
                     {t.bot_name}
@@ -99,7 +99,7 @@ export default function DashboardTradeHistory() {
 
       <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto overflow-x-hidden p-3 md:p-4">
         <Link
-          to="/dashboard"
+          to="/archive/dashboard"
           className="inline-flex w-fit shrink-0 items-center gap-2 text-[12px] font-medium text-white/70 transition hover:text-white"
         >
           <ArrowLeft className="h-3.5 w-3.5" aria-hidden />
@@ -153,7 +153,7 @@ export default function DashboardTradeHistory() {
               return (
                 <div key={bid}>
                   <p className="mb-2 font-digits text-[13px] font-semibold text-white/85">
-                    <Link to={`/dashboard/bots/${bid}`} className="hover:underline">
+                    <Link to={`/archive/dashboard/bots/${bid}`} className="hover:underline">
                       {name}
                     </Link>
                     <span className="ml-2 text-[11px] font-normal text-white/45">({rows.length})</span>

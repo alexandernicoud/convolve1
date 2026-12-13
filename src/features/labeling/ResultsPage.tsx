@@ -4,7 +4,11 @@ import { ArrowLeft, Download, Plus } from "lucide-react";
 import { btn, btnPrimary, cx, surface as surfaceClass } from "@/features/review/components/primitives";
 import { fetchApi } from "@/lib/api";
 import { LoadingRegion, SkeletonChart, SkeletonStatGrid } from "@/components/skeleton/Skeleton";
-import { buildConclusion, classifyRegion, fmtPct, nearestIndex, neighbourhood2D, REGION_COPY, sliceFor, type Audit, type Conclusion, type Model, type Tone } from "./lib";
+import { buildConclusion, classifyRegion, fmtFrac, fmtPct, formatScore, LEGACY_SCORE, nearestIndex, neighbourhood2D, REGION_COPY, sliceFor, type Audit, type Conclusion, type Model, type ScoreMeta, type Tone } from "./lib";
+import { MetricStrip, type WorkspaceMetric } from "@/features/workspace/metrics";
+import { WorkspaceInfo } from "@/features/workspace/info";
+import { OptimizerResultsAssist } from "./pilot/optimizerAssistance";
+import { scopedPath } from "@/features/research/pilotRoutes";
 import { MethodTag, StatusBadge, TONE_DOT, TONE_TEXT } from "./ui";
 import { ResultsCtx, useRunData, type CellIdx, type Metrics, type ResultsCtxValue, type RunInfo, type TabId } from "./state";
 import { parseRankMode, type RankMode, type ResearchCandidates } from "./research";
@@ -24,10 +28,12 @@ const TABS: { id: TabId; label: string }[] = [
   { id: "findings", label: "Findings" },
 ];
 
-export default function LabelingResultsPage() {
+export default function LabelingResultsPage({ pilot = false }: { pilot?: boolean }) {
   const { runId } = useParams<{ runId: string }>();
   const location = useLocation();
-  const backHref = (location.state as { fromRunHistory?: string } | null)?.fromRunHistory || "/products/labeling-optimizer/technical";
+  const home = scopedPath(pilot, "/tools/optimizer");
+  const fromHistory = (location.state as { fromRunHistory?: string } | null)?.fromRunHistory;
+  const backHref = fromHistory ? scopedPath(pilot, fromHistory) : home;
   const [params, setParams] = useSearchParams();
   const tab = (TABS.some((t) => t.id === params.get("tab")) ? params.get("tab") : "overview") as TabId;
   const data = useRunData(runId);
@@ -54,7 +60,7 @@ export default function LabelingResultsPage() {
   }, [bestIdx]);
 
   const localNb = useMemo(() => {
-    if (!surface || !Number.isFinite(surface.best.tp)) return null;
+    if (!surface?.best || !Number.isFinite(surface.best.tp)) return null;
     const b = { hi: nearestIndex(surface.horizons, surface.best.h), si: nearestIndex(surface.sl, surface.best.sl), ti: nearestIndex(surface.tp, surface.best.tp) };
     const g = sliceFor(surface, "label", b.hi);
     return g ? neighbourhood2D(g, b.si, b.ti) : null;
@@ -100,13 +106,15 @@ export default function LabelingResultsPage() {
   if (!runId) return <div className="flex min-h-[60vh] items-center justify-center text-white/60">No run ID provided.</div>;
 
   const symbol: string | undefined = audit?.symbol ?? metrics?.symbol;
-  const ctx: ResultsCtxValue = { ...data, runId, symbol, conclusion, model, setModel, rankMode, setRankMode, hIndex, setHIndex, cell, setCell, bestIdx, select, goTab };
+  const ctx: ResultsCtxValue = { ...data, runId, symbol, conclusion, model, setModel, rankMode, setRankMode, hIndex, setHIndex, cell, setCell, bestIdx, select, goTab, pilot };
 
   return (
-    <div className="mx-auto w-full max-w-[100rem] space-y-5 pb-10">
+    <div className={pilot ? "cv-workspace w-full space-y-3 pb-8" : "mx-auto w-full max-w-[100rem] space-y-5 pb-10"}>
       <Header
         runId={runId}
         backHref={backHref}
+        home={home}
+        pilot={pilot}
         audit={audit}
         metrics={metrics}
         conclusion={data.loading ? null : conclusion}
@@ -143,7 +151,7 @@ export default function LabelingResultsPage() {
 
       {!data.loading && !data.error ? (
         <ResultsCtx.Provider value={ctx}>
-          <Summary conclusion={conclusion} audit={audit} metrics={metrics} localNb={localNb} goTab={goTab} />
+          {pilot ? <Headline audit={audit} metrics={metrics} /> : <Summary conclusion={conclusion} audit={audit} metrics={metrics} localNb={localNb} goTab={goTab} />}
           <nav ref={tabsRef} className="flex gap-1 overflow-x-auto border-b border-white/[0.08]" aria-label="Optimizer results">
             {TABS.map((t) => (
               <button
@@ -167,15 +175,74 @@ export default function LabelingResultsPage() {
           {tab === "findings" ? <FindingsTab /> : null}
         </ResultsCtx.Provider>
       ) : null}
+      {pilot ? <OptimizerResultsAssist conclusion={data.loading ? null : conclusion} audit={audit} /> : null}
     </div>
   );
 }
 
 // ------------------------------------------------------------------
 
+function Headline({ audit, metrics }: { audit: Audit | null; metrics: Metrics | null }) {
+  const legacy = !audit?.engine_version;
+  const eligible = audit?.counts?.eligible ?? audit?.robustness.grid_cells;
+  const simulated = audit?.counts?.simulated;
+  const noPick = audit?.outcome === "no_eligible" || (audit != null && audit.best == null);
+  const best = audit?.best ?? null;
+  const cagr = best ? best.cagr_pct : metrics?.best_cagr;
+  const scoreValue = !legacy && best?.objective_value != null ? formatScore(scoreMetaFrom(audit!), best.objective_value) : cagr == null || !Number.isFinite(cagr) ? "—" : fmtPct(cagr, 1, true);
+  const tp = best ? best.tp : metrics?.best_tp;
+  const sl = best ? best.sl : metrics?.best_sl;
+  const horizon = best ? best.h : metrics?.best_h;
+  const missing = "Not recorded";
+  const metricsRow: WorkspaceMetric[] = [
+    {
+      id: "cells",
+      label: legacy ? "Finite scores" : "Eligible cells",
+      value: noPick ? "0" : eligible != null ? eligible.toLocaleString("en-US") : "—",
+      unavailable: eligible == null && !noPick,
+      note: legacy ? "Finite compounded-CAGR cells. This run did not apply a minimum-trade filter." : simulated != null ? `${simulated.toLocaleString("en-US")} simulated · ${audit?.counts?.finite?.toLocaleString("en-US") ?? "—"} finite` : undefined,
+    },
+    {
+      id: "cagr",
+      label: legacy ? "Best recorded CAGR" : audit?.objective.short ?? "Ranking score",
+      value: noPick ? "—" : scoreValue,
+      unavailable: noPick || scoreValue === "—",
+      note: noPick ? "No cell was eligible. The minimum was not relaxed." : legacy ? "Highest label-payoff CAGR. Not the cell selected on the heatmap until you select it." : "The objective that ranked eligible cells. Label-payoff CAGR of this cell is separate.",
+      emphasis: true,
+      tone: typeof cagr === "number" && cagr < 0 && (legacy || audit?.objective.kind === "cagr") ? "negative" : undefined,
+    },
+    { id: "tp", label: "Selected take-profit", value: tp == null ? "—" : fmtFrac(tp), unavailable: tp == null, note: tp == null ? missing : undefined },
+    { id: "sl", label: "Selected stop-loss", value: sl == null ? "—" : fmtFrac(sl), unavailable: sl == null, note: sl == null ? missing : undefined },
+    { id: "h", label: "Selected horizon", value: horizon == null ? "—" : `${horizon} bars`, unavailable: horizon == null, note: horizon == null ? missing : undefined },
+  ];
+  return (
+    <MetricStrip
+      label={noPick ? "No eligible configuration" : "Selected combination"}
+      metrics={metricsRow}
+      info={
+        <WorkspaceInfo label="About these figures">
+          <p>The selected cell is the one the recorded objective ranked first among eligible cells. The panel beside the heatmap follows the cell you select.</p>
+          <p>{legacy ? "This run ranked by compounded CAGR of the label payoff and did not apply a minimum-trade filter. Expiries were booked at a barrier return of 0." : audit?.objective.definition ?? "The ranking objective is recorded on the run."}</p>
+        </WorkspaceInfo>
+      }
+    />
+  );
+}
+
+function scoreMetaFrom(audit: Audit): ScoreMeta {
+  const kind = audit.objective.kind;
+  const unit = audit.objective.unit;
+  if ((kind === "cagr" || kind === "sharpe" || kind === "win_rate" || kind === "drawdown") && (unit === "percent" || unit === "ratio" || unit === "fraction")) {
+    return { label: audit.objective.short ?? audit.objective.label, unit, kind, lower_is_better: audit.objective.direction === "ascending", definition: audit.objective.definition };
+  }
+  return LEGACY_SCORE;
+}
+
 function Header({
   runId,
   backHref,
+  home,
+  pilot,
   audit,
   metrics,
   conclusion,
@@ -185,6 +252,8 @@ function Header({
 }: {
   runId: string;
   backHref: string;
+  home: string;
+  pilot?: boolean;
   audit: Audit | null;
   metrics: Metrics | null;
   conclusion: Conclusion | null;
@@ -198,16 +267,22 @@ function Header({
   const end = periods?.research.end ?? audit?.end ?? metrics?.end;
   const evaluation = periods?.evaluation;
   return (
-    <header className="flex flex-wrap items-start justify-between gap-4 pt-1">
-      <div className="min-w-0">
+    <header className={pilot ? "flex flex-col gap-2 pt-1 xl:flex-row xl:items-start xl:justify-between" : "flex flex-wrap items-start justify-between gap-4 pt-1"}>
+      <div className="min-w-0 xl:flex-1">
+        {pilot ? null : (
         <div className="flex items-center gap-2 text-[13px] text-white/45">
-          <Link to="/products/labeling-optimizer/technical" className="transition hover:text-white">
+          <Link to={home} className="transition hover:text-white">
             Labeling optimizer
           </Link>
           <span>/</span>
           <span>Results</span>
         </div>
-        <h1 className="mt-1.5 truncate text-[26px] font-semibold tracking-tight text-white">{symbol ? `${symbol} label search` : "Label search"}</h1>
+        )}
+        {pilot ? (
+          <h2 className="text-[18px] font-semibold leading-6 tracking-tight text-white">{symbol ? `${symbol} label search` : "Label search"}</h2>
+        ) : (
+          <h1 className="mt-1.5 truncate text-[26px] font-semibold tracking-tight text-white">{symbol ? `${symbol} label search` : "Label search"}</h1>
+        )}
         <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[13.5px] text-white/55">
           {conclusion ? <StatusBadge tone={conclusion.status.tone}>{conclusion.status.label}</StatusBadge> : null}
           {audit || metrics ? (
@@ -224,6 +299,8 @@ function Header({
               Evaluation {evaluation.start} → {evaluation.end}
             </span>
           ) : null}
+          {audit && !audit.engine_version ? <span>No minimum-trade filter was applied.</span> : null}
+          {audit?.engine_version ? <span className="font-digits tabular-nums">Engine {audit.engine_version}</span> : null}
           {candidates === null ? (
             <MethodTag kind="dashed">
               <span title="Run made before methodology v2: no CNN-suitability or robustness diagnostics, and the whole date range was searched.">Legacy run · methodology v1</span>
@@ -239,13 +316,13 @@ function Header({
           </span>
         </div>
       </div>
-      <div className="flex flex-wrap items-center gap-2">
+      <div className={pilot ? "flex w-full flex-wrap items-center gap-2 xl:w-auto xl:shrink-0" : "flex shrink-0 flex-wrap items-center gap-2"}>
         <Link to={backHref} className={btn}>
           <ArrowLeft className="h-4 w-4" /> Back
         </Link>
         {aiPrompt}
         <DownloadButton runId={runId} />
-        <Link to="/products/labeling-optimizer/technical" className={btnPrimary}>
+        <Link to={home} className={btnPrimary}>
           <Plus className="h-4 w-4" /> New optimization
         </Link>
       </div>

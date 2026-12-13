@@ -51,7 +51,7 @@ export function DashboardBotCard({ bot, series, onDashboardRefresh }: Props) {
   return (
     <div className="flex shrink-0 gap-0 overflow-hidden rounded-lg border border-white/[0.08] bg-white/[0.03] transition hover:border-white/25 hover:bg-white/[0.05]">
       <Link
-        to={`/dashboard/bots/${bot.id}`}
+        to={`/archive/dashboard/bots/${bot.id}`}
         className="flex min-w-0 flex-1 items-center gap-2 px-3 py-2 text-left transition"
       >
         <div className="min-w-0 flex-1">

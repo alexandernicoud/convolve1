@@ -4,6 +4,7 @@
  * Analysis (model=kind:id), Improve (model=kind:id), Generator (symbols), Trainer (datasetId).
  */
 import type { ReviewDataset, ReviewModel, ReviewRun } from "@/lib/api";
+import { scopedPath } from "@/features/research/pilotRoutes";
 import type { Graph, GraphNode } from "./graph";
 
 export type NodeAction = { id: string; label: string; to?: string; details?: boolean; primary?: boolean };
@@ -14,6 +15,8 @@ export interface ActionContext {
   run: (id: string) => ReviewRun | null;
   dataset: (id: string) => ReviewDataset | null;
   runRoute: (r: ReviewRun) => string;
+  /** When set, tool links open the matching pilot. Dashboard stays classic. */
+  pilot?: boolean;
 }
 
 export function backtestRouteForModel(m: ReviewModel): string {
@@ -33,16 +36,21 @@ export function modelParam(m: ReviewModel): string {
 }
 
 export const analysisRouteForModel = (m: ReviewModel) => `/tools/analysis?model=${encodeURIComponent(modelParam(m))}`;
-export const improveRouteForModel = (m: ReviewModel, from?: string) =>
-  `/tools/improve?model=${encodeURIComponent(modelParam(m))}${from ? `&from=${encodeURIComponent(from)}` : ""}`;
+export const improveRouteForModel = (m: ReviewModel, from?: string, dest: "classic" | "pilot" = "classic") =>
+  `${dest === "pilot" ? "/tools/improve" : "/archive/tools/improve"}?model=${encodeURIComponent(modelParam(m))}${from ? `&from=${encodeURIComponent(from)}` : ""}`;
 
-export function modelActions(m: ReviewModel): NodeAction[] {
+function pilotTo(pilot: boolean | undefined, to: string): string {
+  return scopedPath(pilot, to);
+}
+
+export function modelActions(m: ReviewModel, pilot = false): NodeAction[] {
+  const dest = pilot ? "pilot" : "classic";
   const out: NodeAction[] = [
-    { id: "analyze", label: "Analyze model", to: analysisRouteForModel(m) },
-    { id: "backtest", label: "Backtest model", to: backtestRouteForModel(m) },
-    { id: "deploy", label: "Deploy model", to: deployRouteForModel(m) },
+    { id: "analyze", label: "Analyze model", to: pilotTo(pilot, analysisRouteForModel(m)) },
+    { id: "backtest", label: "Backtest model", to: pilotTo(pilot, backtestRouteForModel(m)) },
+    { id: "deploy", label: "Deploy model", to: pilotTo(pilot, deployRouteForModel(m)) },
   ];
-  if (m.source === "trained" && m.training_run_id) out.push({ id: "improve", label: "Improve model", to: improveRouteForModel(m, "search-hub"), primary: true });
+  if (m.source === "trained" && m.training_run_id) out.push({ id: "improve", label: "Improve model", to: improveRouteForModel(m, "search-hub", dest), primary: true });
   out.push({ id: "details", label: "Open model details", details: true });
   return out;
 }
@@ -66,12 +74,12 @@ export function nodeActions(n: GraphNode, ctx: ActionContext): NodeAction[] {
   switch (n.kind) {
     case "model": {
       const m = ctx.model(id);
-      return m ? modelActions(m) : [details];
+      return m ? modelActions(m, Boolean(ctx.pilot)) : [details];
     }
     case "stock":
       return [
-        { id: "generate", label: `Generate charts for ${id}`, to: `/tools/generator?symbols=${encodeURIComponent(id)}` },
-        { id: "label-search", label: "New label search", to: "/products/labeling-optimizer/technical" },
+        { id: "generate", label: `Generate charts for ${id}`, to: pilotTo(ctx.pilot, `/tools/generator?symbols=${encodeURIComponent(id)}`) },
+        { id: "label-search", label: "New label search", to: pilotTo(ctx.pilot, "/products/labeling-optimizer/technical") },
       ];
     case "dataset":
     case "archive":
@@ -79,10 +87,10 @@ export function nodeActions(n: GraphNode, ctx: ActionContext): NodeAction[] {
       const d = ctx.dataset(id);
       const out: NodeAction[] = [];
       if (d?.kind === "training" && d.representation !== "archive" && d.dataset_id)
-        out.push({ id: "train", label: "Train a model on it", to: `/tools/trainer?datasetId=${encodeURIComponent(d.dataset_id)}`, primary: true });
-      if (d?.generator_run_id) out.push({ id: "gen", label: "Open generator run", to: `/tools/generator/runs/${encodeURIComponent(d.generator_run_id)}` });
+        out.push({ id: "train", label: "Train a model on it", to: pilotTo(ctx.pilot, `/tools/trainer?datasetId=${encodeURIComponent(d.dataset_id)}`), primary: true });
+      if (d?.generator_run_id) out.push({ id: "gen", label: "Open generator run", to: pilotTo(ctx.pilot, `/tools/generator/runs/${encodeURIComponent(d.generator_run_id)}`) });
       if (d && (d.kind === "test" || d.kind === "unknown") && d.dataset_id)
-        out.push({ id: "bt", label: "Backtest on this test set", to: `/tools/backtester?datasetId=${encodeURIComponent(d.dataset_id)}`, primary: true });
+        out.push({ id: "bt", label: "Backtest on this test set", to: pilotTo(ctx.pilot, `/tools/backtester?datasetId=${encodeURIComponent(d.dataset_id)}`), primary: true });
       return [...out, { ...details, label: "Open dataset details" }];
     }
     case "trainer": {
@@ -90,7 +98,7 @@ export function nodeActions(n: GraphNode, ctx: ActionContext): NodeAction[] {
       const m = ctx.model(id) ?? linkedModel(n, ctx, "out");
       const out: NodeAction[] = [];
       if (r) out.push({ id: "open", label: "Open training results", to: ctx.runRoute(r), primary: true });
-      if (m) out.push(...modelActions(m).filter((a) => a.id === "improve" || a.id === "analyze" || a.id === "backtest"));
+      if (m) out.push(...modelActions(m, Boolean(ctx.pilot)).filter((a) => a.id === "improve" || a.id === "analyze" || a.id === "backtest"));
       return [...out, details];
     }
     case "backtest": {
@@ -98,8 +106,8 @@ export function nodeActions(n: GraphNode, ctx: ActionContext): NodeAction[] {
       const m = linkedModel(n, ctx, "in");
       const out: NodeAction[] = [];
       if (r) out.push({ id: "open", label: "Inspect backtest", to: ctx.runRoute(r), primary: true });
-      if (m && m.source === "trained" && m.training_run_id) out.push({ id: "improve", label: "Improve this model", to: improveRouteForModel(m, `backtest:${id}`) });
-      if (m) out.push({ id: "deploy", label: "Deploy model", to: deployRouteForModel(m) });
+      if (m && m.source === "trained" && m.training_run_id) out.push({ id: "improve", label: "Improve this model", to: improveRouteForModel(m, `backtest:${id}`, ctx.pilot ? "pilot" : "classic") });
+      if (m) out.push({ id: "deploy", label: "Deploy model", to: pilotTo(ctx.pilot, deployRouteForModel(m)) });
       return [...out, details];
     }
     case "analysis": {
@@ -107,12 +115,12 @@ export function nodeActions(n: GraphNode, ctx: ActionContext): NodeAction[] {
       const m = linkedModel(n, ctx, "in");
       const out: NodeAction[] = [];
       if (r) out.push({ id: "open", label: "Open analysis", to: ctx.runRoute(r), primary: true });
-      if (m) out.push({ id: "lab", label: "Continue in the analysis lab", to: analysisRouteForModel(m) });
-      if (m && m.source === "trained" && m.training_run_id) out.push({ id: "improve", label: "Improve this model", to: improveRouteForModel(m, `analysis:${id}`) });
+      if (m) out.push({ id: "lab", label: "Continue in the analysis lab", to: pilotTo(ctx.pilot, analysisRouteForModel(m)) });
+      if (m && m.source === "trained" && m.training_run_id) out.push({ id: "improve", label: "Improve this model", to: improveRouteForModel(m, `analysis:${id}`, ctx.pilot ? "pilot" : "classic") });
       return [...out, details];
     }
     case "bot":
-      return [{ id: "open", label: "Open bot", to: `/dashboard/bots/${encodeURIComponent(id)}`, primary: true }, details];
+      return [{ id: "open", label: "Open bot", to: scopedPath(ctx.pilot, `/tools/deploy/bots/${encodeURIComponent(id)}`), primary: true }, details];
     default: {
       const r = ctx.run(id);
       return r ? [{ id: "open", label: n.kind === "optimizer" ? "Open label search results" : "Open run", to: ctx.runRoute(r), primary: true }, details] : [details];

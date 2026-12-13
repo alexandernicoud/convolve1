@@ -21,6 +21,8 @@ type Props = {
   helperText?: ReactNode;
   /** Legend / readout label for the movable band (default: "Test period"). */
   bandLabel?: string;
+  /** Selection colour. Optimizer uses mint. The test-data timeline keeps sky. */
+  accent?: "sky" | "mint";
 };
 
 /**
@@ -38,6 +40,7 @@ export default function TestPeriodTimeline({
   heading,
   helperText,
   bandLabel = "Test period",
+  accent = "sky",
 }: Props) {
   const trackRef = useRef<HTMLDivElement | null>(null);
   const [drag, setDrag] = useState<null | "start" | "end">(null);
@@ -70,20 +73,18 @@ export default function TestPeriodTimeline({
 
   const applyPercent = useCallback(
     (which: "start" | "end", rawPct: number) => {
-      const iso = isoFromTimelinePercent(rawPct);
+      // Clamp the active handle only — never rewrite the opposite endpoint.
+      let iso = isoFromTimelinePercent(rawPct);
       if (which === "end") {
-        onTestEndChange(iso);
         const s = parseIsoDate(testStartIso);
         const e = parseIsoDate(iso);
-        if (s && e && s > e) onTestStartChange(iso);
+        if (s && e && e < s) iso = testStartIso;
+        onTestEndChange(iso);
         return;
       }
       const eD = parseIsoDate(testEndIso);
       const sD = parseIsoDate(iso);
-      if (eD && sD && sD > eD) {
-        onTestStartChange(testEndIso);
-        return;
-      }
+      if (eD && sD && sD > eD) iso = testEndIso;
       onTestStartChange(iso);
     },
     [onTestStartChange, onTestEndChange, testStartIso, testEndIso],
@@ -148,7 +149,14 @@ export default function TestPeriodTimeline({
 
   const testBandClass = overlap
     ? "bg-red-500/35 ring-1 ring-red-400/60"
-    : "bg-sky-500/30 ring-1 ring-sky-400/45";
+    : accent === "mint"
+      ? "bg-[#A6ECC8]/40 ring-1 ring-[#A6ECC8]/70"
+      : "bg-sky-500/30 ring-1 ring-sky-400/45";
+  const legendClass = overlap
+    ? "bg-red-400/60 ring-1 ring-red-300/60"
+    : accent === "mint"
+      ? "bg-[#A6ECC8]/70 ring-1 ring-[#A6ECC8]"
+      : "bg-sky-400/45 ring-1 ring-sky-300/50";
 
   const defaultHelper = (
     <>
@@ -178,7 +186,7 @@ export default function TestPeriodTimeline({
       <div className="flex flex-wrap items-center gap-4 text-[10px] uppercase tracking-[0.12em] text-white/55">
         <span className="inline-flex items-center gap-2">
           <span
-            className={`h-2.5 w-6 rounded-sm ${overlap ? "bg-red-400/60 ring-1 ring-red-300/60" : "bg-sky-400/45 ring-1 ring-sky-300/50"}`}
+            className={`h-2.5 w-6 rounded-sm ${legendClass}`}
             aria-hidden
           />
           {bandLabel}

@@ -1,0 +1,109 @@
+import { useMemo, useState } from "react";
+import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import type { ReviewRun } from "@/lib/api";
+import { axisProps, ChartTooltip, gridProps, SeriesLegend } from "@/components/viz/chartKit";
+import { VIZ } from "@/lib/viz/tokens";
+import {
+  ACTIVITY_TOOLS,
+  buildActivityStats,
+  formatComputeTime,
+  type ActivityPeriod,
+} from "../lib/activity";
+import { Chip, cx, surface } from "./primitives";
+import { int, pctFrac } from "../lib/format";
+
+/** Monochrome stacked fills — brighter = more common tool in the legend order. */
+const STACK_FILLS = [
+  "rgba(255,255,255,0.88)",
+  "rgba(255,255,255,0.62)",
+  "rgba(255,255,255,0.42)",
+  "rgba(255,255,255,0.28)",
+  "rgba(200,200,200,0.45)",
+  "rgba(160,160,160,0.4)",
+  "rgba(120,120,120,0.35)",
+];
+
+export function ActivityChart({ runs }: { runs: ReviewRun[] }) {
+  const [period, setPeriod] = useState<ActivityPeriod>(30);
+  const stats = useMemo(() => buildActivityStats(runs, period), [runs, period]);
+
+  const legend = [
+    ...ACTIVITY_TOOLS.map((t, i) => ({ label: t.label, color: STACK_FILLS[i], kind: "area" as const })),
+    { label: "Other", color: STACK_FILLS[6], kind: "area" as const },
+  ];
+
+  return (
+    <section className={cx(surface, "px-4 py-4 sm:px-5")}>
+      <div className="mb-3 flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h2 className="text-[15px] font-medium text-white">Research activity</h2>
+          <p className="mt-0.5 text-[12.5px] text-white/40">Daily runs by tool from persisted timestamps</p>
+        </div>
+        <div className="flex gap-1.5">
+          {([7, 30, 90] as const).map((d) => (
+            <Chip key={d} active={period === d} onClick={() => setPeriod(d)}>
+              {d}d
+            </Chip>
+          ))}
+        </div>
+      </div>
+
+      <div className="mb-3 grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <MiniStat label="Initiated" value={int(stats.initiated)} />
+        <MiniStat label="Completed" value={int(stats.completed)} />
+        <MiniStat label="Compute time" value={formatComputeTime(stats.computeSeconds)} hint="Sum of recorded durations only" />
+        <MiniStat
+          label="Completion rate"
+          value={stats.completionRate == null ? "—" : pctFrac(stats.completionRate, 0)}
+        />
+      </div>
+
+      <SeriesLegend items={legend} className="mb-2" />
+      <div className="h-[200px] w-full">
+        <ResponsiveContainer width="100%" height="100%">
+          <BarChart data={stats.days} margin={{ top: 4, right: 4, bottom: 0, left: 0 }} barCategoryGap="18%">
+            <CartesianGrid {...gridProps} />
+            <XAxis dataKey="label" {...axisProps} minTickGap={period === 7 ? 8 : 28} interval="preserveStartEnd" />
+            <YAxis {...axisProps} allowDecimals={false} width={28} />
+            <Tooltip
+              content={
+                <ChartTooltip
+                  labelFormat={(l) => {
+                    const row = stats.days.find((d) => d.label === String(l));
+                    return row ? row.date : String(l);
+                  }}
+                  format={(v) => (typeof v === "number" ? String(v) : "—")}
+                />
+              }
+              cursor={{ fill: "rgba(255,255,255,0.04)" }}
+            />
+            {ACTIVITY_TOOLS.map((t, i) => (
+              <Bar
+                key={t.key}
+                dataKey={t.key}
+                name={t.label}
+                stackId="a"
+                fill={STACK_FILLS[i]}
+                isAnimationActive={false}
+                maxBarSize={18}
+              />
+            ))}
+            <Bar dataKey="other" name="Other" stackId="a" fill={STACK_FILLS[6]} isAnimationActive={false} maxBarSize={18} />
+          </BarChart>
+        </ResponsiveContainer>
+      </div>
+      {stats.computeSeconds == null && stats.initiated > 0 ? (
+        <p className="mt-2 text-[11.5px] text-white/35">Some runs lack recorded duration; compute time only sums available values.</p>
+      ) : null}
+    </section>
+  );
+}
+
+function MiniStat({ label, value, hint }: { label: string; value: string; hint?: string }) {
+  return (
+    <div title={hint}>
+      <div className="text-[11.5px] text-white/40">{label}</div>
+      <div className="mt-0.5 font-digits text-[18px] font-semibold tabular-nums text-white">{value}</div>
+    </div>
+  );
+}

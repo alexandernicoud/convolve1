@@ -2,15 +2,17 @@ import { useEffect, useState, useRef } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { ChevronRight, ChevronDown, Play, CheckCircle, XCircle, Clock, X, ExternalLink } from 'lucide-react';
 import { useRunsStore } from '@/state/runsStore';
+import { readAccountValue, removeAccountValue, writeAccountValue } from '@/session/accountStorage';
+import { getSessionUserId, registerSessionReset } from '@/session/lifecycle';
 import { useHeaderReveal } from '@/context/HeaderRevealContext';
 import { cancelAnyRun } from '@/lib/api';
 import { toast } from '@/hooks/use-toast';
 import { useSmoothProgress } from '@/lib/smoothProgress';
 
 const LIVE_POLL_MS = 5000;
-const TERMINAL = new Set(['succeeded', 'failed', 'cancelled']);
+const TERMINAL = new Set(['succeeded', 'failed', 'cancelled', 'interrupted']);
 
-const DISMISSED_RUNS_KEY = 'convolve_dismissed_runs';
+const DISMISSED = 'dismissed-runs';
 
 function RunProgress({ runId, progress, labelClassName }: { runId: string; progress: number; labelClassName: string }) {
   const shown = useSmoothProgress(progress, { key: runId });
@@ -24,10 +26,11 @@ function RunProgress({ runId, progress, labelClassName }: { runId: string; progr
   );
 }
 
-// Helper functions for sessionStorage
 const getDismissedRuns = (): string[] => {
+  const userId = getSessionUserId();
+  if (!userId) return [];
   try {
-    const stored = sessionStorage.getItem(DISMISSED_RUNS_KEY);
+    const stored = readAccountValue(userId, DISMISSED, "session");
     return stored ? JSON.parse(stored) : [];
   } catch {
     return [];
@@ -35,12 +38,18 @@ const getDismissedRuns = (): string[] => {
 };
 
 const setDismissedRuns = (runIds: string[]) => {
+  const userId = getSessionUserId();
+  if (!userId) return;
   try {
-    sessionStorage.setItem(DISMISSED_RUNS_KEY, JSON.stringify(runIds));
+    writeAccountValue(userId, DISMISSED, JSON.stringify(runIds), "session");
   } catch (error) {
-    console.warn('Failed to save dismissed runs to sessionStorage:', error);
+    console.warn('Failed to save dismissed runs:', error);
   }
 };
+
+registerSessionReset("dismissed-runs", ({ previousUserId }) => {
+  removeAccountValue(previousUserId, DISMISSED, "session");
+});
 
 const addDismissedRun = (runId: string) => {
   const dismissed = getDismissedRuns();
@@ -376,7 +385,7 @@ export default function ActiveRunBanner() {
                   {getToolLabel(run.tool)}
                 </div>
                 <div className="text-white/60 text-xs">
-                  {run.id.slice(-8)}
+                  {run.display_name || run.auto_name || `${getToolLabel(run.tool)} · ${run.id.slice(-8)}`}
                 </div>
               </div>
             </div>

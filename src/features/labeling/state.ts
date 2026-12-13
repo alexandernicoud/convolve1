@@ -8,7 +8,15 @@ export type Timeseries = { dates?: string[]; strategy_compounded_pct?: number[];
 export type CellIdx = { hi: number; si: number; ti: number };
 export type TabId = "overview" | "search" | "performance" | "robustness" | "findings";
 
-export type RunInfo = { methodology_version?: number; label_engine?: string; periods?: Periods };
+export type RunInfo = {
+  methodology_version?: number;
+  engine_version?: string | null;
+  outcome?: string;
+  label_engine?: string;
+  periods?: Periods;
+  counts?: { simulated?: number; finite?: number; eligible?: number };
+  eligibility?: { applied?: boolean; rule?: string };
+};
 
 export type RunData = {
   loading: boolean;
@@ -112,6 +120,8 @@ export type ResultsCtxValue = RunData & {
   /** Select a grid cell everywhere; optionally switch to the heatmap. */
   select: (c: CellIdx, openHeatmap?: boolean) => void;
   goTab: (t: TabId) => void;
+  /** Pilot workspace. Classic callers leave this unset. */
+  pilot?: boolean;
 };
 
 export const ResultsCtx = createContext<ResultsCtxValue | null>(null);

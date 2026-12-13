@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
-import { fetchApi } from "@/lib/api";
+import { fetchApi, StaleSessionError } from "@/lib/api";
+import { captureSession, sessionOwns } from "@/session/lifecycle";
+import { useSessionGeneration } from "@/session/useSession";
 import type { CreditSummary, PlanCatalogue, PlanState } from "@/features/credits/model";
 import { readError } from "./ui";
 
@@ -49,33 +51,52 @@ export type Usage = {
 export type Loadable<T> = { data: T | null; error: string | null; loading: boolean; reload: () => void };
 
 export function useApi<T>(path: string): Loadable<T> {
-  const [data, setData] = useState<T | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
+  const generation = useSessionGeneration();
+  const [slot, setSlot] = useState<{ generation: number; data: T | null; error: string | null; loading: boolean }>({
+    generation,
+    data: null,
+    error: null,
+    loading: true,
+  });
   const [tick, setTick] = useState(0);
   const reload = useCallback(() => setTick((t) => t + 1), []);
+  const current = slot.generation === generation ? slot : { generation, data: null, error: null, loading: true };
 
   useEffect(() => {
+    const stamp = captureSession();
     let live = true;
-    setLoading(true);
+    setSlot((previous) => ({
+      generation: stamp.generation,
+      data: previous.generation === stamp.generation ? previous.data : null,
+      error: null,
+      loading: true,
+    }));
     fetchApi(path)
       .then(async (res) => {
+        if (!sessionOwns(stamp)) throw new StaleSessionError();
         if (!res.ok) throw new Error(await readError(res));
         return (await res.json()) as T;
       })
       .then((body) => {
-        if (!live) return;
-        setData(body);
-        setError(null);
+        if (!live || !sessionOwns(stamp)) return;
+        setSlot({ generation: stamp.generation, data: body, error: null, loading: false });
       })
-      .catch((e) => live && setError(e instanceof Error ? e.message : "Could not load"))
-      .finally(() => live && setLoading(false));
+      .catch((e) => {
+        if (!live || !sessionOwns(stamp) || e instanceof StaleSessionError) return;
+        if (e instanceof DOMException && e.name === "AbortError") return;
+        setSlot((previous) => ({
+          generation: stamp.generation,
+          data: previous.generation === stamp.generation ? previous.data : null,
+          error: e instanceof Error ? e.message : "Could not load",
+          loading: false,
+        }));
+      });
     return () => {
       live = false;
     };
-  }, [path, tick]);
+  }, [path, tick, generation]);
 
-  return { data, error, loading, reload };
+  return { data: current.data, error: current.error, loading: current.loading, reload };
 }
 
 export const useProfile = () => useApi<AccountProfile>("/api/account");

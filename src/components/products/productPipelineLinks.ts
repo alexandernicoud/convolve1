@@ -48,7 +48,7 @@ export const PRODUCT_PIPELINE_ITEMS: ProductPipelineItem[] = [
   {
     id: "optimize",
     label: "Optimize",
-    href: "/products/labeling-optimizer/technical",
+    href: "/tools/optimizer",
     description:
       "Improve labeling strategy and dataset quality with optimizer runs and reproducible outputs.",
     detail: `Labels quietly determine the ceiling of any supervised pipeline, so optimization is about systematically improving how examples are tagged—not eyeballing a few charts. The labeling optimizer is unique in how it searches labeling strategies while keeping runs comparable, so you can see whether a change actually helped rather than chasing noise. It runs structured experiments, surfaces metrics tied to label quality, and outputs artifacts you can feed back into Generate or Train. You work with it by defining a search space or presets, launching runs, comparing results, and promoting the best configuration into your dataset workflow. Teams use it when accuracy plateaus or when market regimes shift and old labels stop matching reality. Think of it as R&D for the human-in-the-loop part of the stack.`,

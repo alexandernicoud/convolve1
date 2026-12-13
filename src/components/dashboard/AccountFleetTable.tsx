@@ -30,7 +30,7 @@ export function AccountFleetTable({ bots, equityByBot, loading }: Props) {
             Every bot on this account. Open a row for that bot’s own dashboard.
           </p>
         </div>
-        <Link to="/dashboard/bots" className={cn("text-[12px] font-semibold", demoLinkClass)}>
+        <Link to="/tools/deploy/fleet/bots" className={cn("text-[12px] font-semibold", demoLinkClass)}>
           Manage bots →
         </Link>
       </div>
@@ -72,7 +72,7 @@ export function AccountFleetTable({ bots, equityByBot, loading }: Props) {
                 return (
                   <tr key={bot.id} className="border-b border-white/[0.05] last:border-0">
                     <td className="py-1.5 pr-2">
-                      <Link to={`/dashboard/bots/${bot.id}`} className="group block min-w-0">
+                      <Link to={`/tools/deploy/bots/${bot.id}`} className="group block min-w-0">
                         <span className="font-digits text-[11px] font-bold uppercase text-white/80">
                           {bot.symbol}
                         </span>

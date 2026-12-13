@@ -14,6 +14,7 @@
  */
 import type { ChartEstimate } from "@/features/generator/plan";
 import { isRunStartPath } from "@/features/credits/model";
+import { captureSession, linkSessionAbort, sessionOwns, StaleSessionError } from "@/session/lifecycle";
 
 function resolveApiBase(): string {
   const raw = import.meta.env.VITE_API_BASE_URL as string | undefined;
@@ -54,28 +55,48 @@ function networkErrorMessage(cause: unknown, url: string): Error {
  */
 export async function fetchApi(path: string, init?: RequestInit): Promise<Response> {
   const url = apiUrl(path);
+  const stamp = captureSession();
+  let dispose = () => {};
   try {
     const headers = new Headers(init?.headers);
     const { getAccessToken } = await import("@/lib/supabase");
     const token = await getAccessToken();
+    const tracked = Boolean(token);
+    if (tracked && !sessionOwns(stamp)) throw new StaleSessionError();
     if (token && !headers.has("Authorization")) {
       headers.set("Authorization", `Bearer ${token}`);
     }
-    if ((init?.method ?? "GET").toUpperCase() === "POST") {
+    const method = (init?.method ?? "GET").toUpperCase();
+    // A started research job keeps running after sign-out. The response is still discarded.
+    const preserveJob = method === "POST" && isRunStartPath(path);
+    let signal = init?.signal;
+    if (tracked && !preserveJob) {
+      const linked = linkSessionAbort(init?.signal, stamp);
+      dispose = linked.dispose;
+      signal = linked.signal;
+    }
+    if (method === "POST") {
       const { takeRunStartHeaders } = await import("@/state/creditsStore");
       for (const [k, v] of Object.entries(takeRunStartHeaders(path))) headers.set(k, v);
     }
-    const res = await fetch(url, { ...init, headers });
+    const res = await fetch(url, { ...init, headers, signal });
+    if (tracked && !sessionOwns(stamp)) throw new StaleSessionError();
     if (res.status === 402) announceInsufficientCredits(res.clone());
     else if (res.status === 403 || res.status === 409 || res.status === 451) announceBillingBlock(res.clone());
-    if (RUN_REFUSAL_STATUSES.has(res.status) && (init?.method ?? "GET").toUpperCase() === "POST" && isRunStartPath(path)) {
+    if (RUN_REFUSAL_STATUSES.has(res.status) && method === "POST" && isRunStartPath(path)) {
       announceRunRefused(res.clone());
     }
     return res;
   } catch (e) {
+    if (e instanceof StaleSessionError) throw e;
+    if (e instanceof DOMException && e.name === "AbortError") throw e;
     throw networkErrorMessage(e, url);
+  } finally {
+    dispose();
   }
 }
+
+export { StaleSessionError };
 
 export const INSUFFICIENT_CREDITS_EVENT = "convolve:insufficient-credits";
 export const BILLING_BLOCK_EVENT = "convolve:billing-block";
@@ -133,7 +154,7 @@ export interface RunRequest {
   symbol: string;
   start: string;
   end: string;
-  /** Optional — stored with the run; pipeline may use in future */
+  /** Daily only. The engine rejects 1wk and 1mo. */
   timeframe?: string;
   tp_min_pct?: number;
   tp_max_pct?: number;
@@ -157,10 +178,14 @@ export interface RunResponse {
 export interface ProgressResponse {
   phase: string;
   percent: number;
-  elapsed_s: number;
+  elapsed_s?: number | null;
   step: number | null;
   total_steps: number | null;
   error_message?: string;
+  /** Cells the grid simulated. Eligibility is separate and arrives with the finished run. */
+  simulated?: number | null;
+  finite_scored?: number | null;
+  eligible?: number | null;
 }
 
 export interface ArtifactsResponse {
@@ -286,11 +311,29 @@ export interface TrainerRunRequest {
   embargo_bars?: number;
   label_horizon_bars?: number;
   label_timeframe?: '1d' | '1wk' | '1mo';
+  /** internal (default) or external_dataset for a separate chronological validation stream. */
+  validation_source?: ValidationSource;
+  validation_dataset_id?: string;
   optimizer?: OptimizerSettings;
   lr_schedule?: ScheduleSettings;
   regularization?: { dropout?: number | null; l2?: number };
-  early_stopping?: { enabled?: boolean; patience?: number; min_delta?: number };
+  early_stopping?: { enabled?: boolean; patience?: number; min_delta?: number; monitor?: SelectionMetric | string };
+  training_methodology?: 'ml' | 'economic';
+  research_retention?: 'standard' | 'research_efficient' | 'research_full';
+  research_criteria?: SelectionMetric[];
   selection_metric?: SelectionMetric;
+  prediction_threshold?: number;
+  /** Transaction costs for ASV/VTR (Backtester-compatible % per side). */
+  economic_costs?: { commission_pct?: number; slippage_pct?: number };
+  /** VTR portfolio execution settings (Backtester SimConfig fields). */
+  execution?: {
+    starting_capital?: number;
+    position_size_pct?: number;
+    max_exposure_pct?: number;
+    max_concurrent_positions?: number;
+    max_trades_per_day?: number | null;
+    drawdown_halt_pct?: number | null;
+  };
   class_weighting?: 'none' | 'balanced';
   augmentation?: string[];
   transfer?: { mode: TransferMode; trainable_layers?: number };
@@ -305,10 +348,22 @@ export interface TrainerRunRequest {
     variant_key?: string | null;
     replicate?: number;
   };
+  /** Phase 4 research workspace folder id (experiment_folders). */
+  experiment_folder_id?: string;
 }
 
 export type ValidationMethod = 'random' | 'chronological';
-export type SelectionMetric = 'val_loss' | 'val_balanced_accuracy' | 'val_auc' | 'val_pr_auc' | 'val_accuracy';
+export type ValidationSource = 'internal' | 'external_dataset';
+export type SelectionMetric =
+  | 'val_loss'
+  | 'val_balanced_accuracy'
+  | 'val_auc'
+  | 'val_pr_auc'
+  | 'val_accuracy'
+  | 'val_precision'
+  | 'val_f1'
+  | 'val_asv'
+  | 'val_vtr';
 export type TransferMode = 'scratch' | 'frozen' | 'fine_tune';
 export type OptimizerSettings = {
   name: 'adam' | 'adamw' | 'sgd';
@@ -325,6 +380,8 @@ export type ScheduleSettings = {
   min_learning_rate?: number;
   alpha?: number;
   warmup_epochs?: number;
+  /** Reduce-on-plateau only; independent of checkpoint selection. */
+  monitor?: SelectionMetric | string;
 };
 
 export interface TrainerArchitecture {
@@ -355,13 +412,18 @@ export interface TrainerAugmentation {
 
 export interface TrainerOptionsSchema {
   protocol: number;
+  training_objective?: string;
   optimizers: Record<OptimizerSettings['name'], Record<string, number | boolean | null>>;
-  lr_schedules: Record<ScheduleSettings['name'], Record<string, number>>;
+  lr_schedules: Record<ScheduleSettings['name'], Record<string, number | string>>;
   selection_metrics: SelectionMetric[];
+  selection_directions?: Record<string, 'min' | 'max'>;
+  monitor_metrics?: SelectionMetric[];
+  threshold_dependent_metrics?: string[];
   class_weighting: Array<'none' | 'balanced'>;
   augmentations: TrainerAugmentation[];
   transfer_modes: TransferMode[];
-  early_stopping: { patience: number; min_delta: number };
+  early_stopping: { patience: number; min_delta: number; monitor?: SelectionMetric };
+  prediction_threshold?: number;
 }
 
 export interface TrainerCatalog {
@@ -374,6 +436,8 @@ export interface SplitPreviewRequest {
   dataset_id: string;
   generator_run_id?: string;
   validation_method?: ValidationMethod;
+  validation_source?: ValidationSource;
+  validation_dataset_id?: string;
   val_split?: number;
   test_fraction?: number;
   random_seed?: number;
@@ -381,6 +445,44 @@ export interface SplitPreviewRequest {
   embargo_bars?: number;
   label_horizon_bars?: number;
   label_timeframe?: string;
+}
+
+export interface DatasetCompatibilitySummary {
+  compatible?: boolean;
+  reason?: string;
+  mismatches?: { field: string; train: unknown; validation: unknown; issue: string }[];
+  warnings?: string[];
+  symbol_universe?: { train_only: string[]; validation_only: string[]; shared: string[] };
+  natural_stream?: {
+    status?: string;
+    verified?: boolean;
+    reason?: string;
+    blockers?: string[];
+    findings?: string[];
+  };
+  economic_readiness?: {
+    statistical_validation?: boolean;
+    asv?: { compatible?: boolean; reason?: string; has_gross_returns?: boolean };
+    vtr?: { compatible?: boolean; reason?: string; has_ohlcv?: boolean; market_data_missing?: string[] };
+  };
+  train?: {
+    decision_period?: [string, string] | null;
+    symbols?: string[];
+    label_counts?: Record<string, number>;
+    n_sample_records?: number;
+    missing_metadata?: string[];
+    config_sha256?: string;
+  };
+  validation?: {
+    decision_period?: [string, string] | null;
+    symbols?: string[];
+    label_counts?: Record<string, number>;
+    n_sample_records?: number;
+    missing_metadata?: string[];
+    config_sha256?: string;
+    natural_stream?: DatasetCompatibilitySummary['natural_stream'];
+    economic_readiness?: DatasetCompatibilitySummary['economic_readiness'];
+  };
 }
 
 export interface SplitPartition {
@@ -395,13 +497,13 @@ export interface SplitPartition {
 /** runners/data_split.py SplitPlan.summary() */
 export interface SplitSummary {
   split_version: number;
-  method: ValidationMethod;
+  method: ValidationMethod | 'external_chronological' | string;
   partitions: Partial<Record<'train' | 'val' | 'test', SplitPartition>>;
-  boundaries: { val_start?: string | null; test_start?: string | null };
+  boundaries: { val_start?: string | null; test_start?: string | null; train_end?: string | null; val_end?: string | null };
   excluded_total: number;
   excluded_by_reason: Record<string, number>;
   label_purge: 'applied' | 'unverified' | 'not_applicable';
-  metadata_sources: Record<string, number>;
+  metadata_sources: Record<string, number> | { train?: Record<string, number>; validation?: Record<string, number> };
   settings: Record<string, unknown>;
   warnings: string[];
   manifest_sha256: string;
@@ -412,6 +514,18 @@ export interface SplitPreviewResponse {
   plan?: SplitSummary;
   error?: string;
   label_window: { label_horizon_bars?: number; label_timeframe?: string; label_horizon_source: 'user' | 'generator_config' | null };
+  validation_source?: ValidationSource;
+  validation_dataset_id?: string;
+  compatibility?: DatasetCompatibilitySummary;
+  external_validation?: {
+    purged_total?: number;
+    train_decision_period?: [string, string];
+    val_decision_period?: [string, string];
+    natural_stream?: DatasetCompatibilitySummary['natural_stream'];
+    economic_readiness?: DatasetCompatibilitySummary['economic_readiness'];
+    not_independent_test?: boolean;
+    not_independent_test_note?: string;
+  };
 }
 
 /** runners/eval_metrics.py binary_metrics() */
@@ -549,7 +663,47 @@ export interface TrainingEpoch {
   val_precision?: number | null;
   val_recall?: number | null;
   val_f1?: number | null;
+  val_tp?: number | null;
+  val_tn?: number | null;
+  val_fp?: number | null;
+  val_fn?: number | null;
+  val_positive_predictions?: number | null;
+  val_positive_rate?: number | null;
   learning_rate?: number | null;
+  /** ASV (Phase 3) when economic validation is available. */
+  val_asv?: number | null;
+  val_asv_gross?: number | null;
+  val_signal_return_gross?: number | null;
+  val_signal_return_net?: number | null;
+  val_signal_costs?: number | null;
+  val_positive_signals?: number | null;
+  val_econ_positive_signals?: number | null;
+  val_econ_negative_signals?: number | null;
+  val_econ_breakeven_signals?: number | null;
+  val_signal_tp?: number | null;
+  val_signal_sl?: number | null;
+  val_signal_timeout?: number | null;
+  val_asf?: number | null;
+  val_nse?: number | null;
+  val_incremental_asv?: number | null;
+  /** VTR (Phase 4) when portfolio simulation is enabled for the run. */
+  val_vtr?: number | null;
+  val_vtr_total_return?: number | null;
+  val_vtr_initial_equity?: number | null;
+  val_vtr_final_equity?: number | null;
+  val_vtr_executed_trades?: number | null;
+  val_vtr_winning_trades?: number | null;
+  val_vtr_losing_trades?: number | null;
+  val_vtr_breakeven_trades?: number | null;
+  val_vtr_expired_trades?: number | null;
+  val_vtr_avg_trade_return?: number | null;
+  val_vtr_profit_factor?: number | null;
+  val_vtr_max_drawdown?: number | null;
+  val_vtr_sharpe?: number | null;
+  val_vtr_avg_exposure?: number | null;
+  val_vtr_signals_generated?: number | null;
+  val_vtr_signals_skipped?: number | null;
+  val_incremental_vtr?: number | null;
 }
 
 export interface TrainingArchitectureLayer {
@@ -638,16 +792,92 @@ export interface TrainingSession {
     augmentation?: string[];
     transfer?: { mode: TransferMode; trainable_layers?: number };
     regularization?: { dropout?: number | null; l2?: number };
-    early_stopping?: { enabled: boolean; patience: number; min_delta: number };
+    early_stopping?: { enabled: boolean; patience: number; min_delta: number; monitor?: string };
+    prediction_threshold?: number;
+    training_objective?: string;
+    training_methodology?: 'ml' | 'economic';
+    selection_direction?: 'min' | 'max';
     test_fraction?: number;
     evaluate_test?: boolean;
     deterministic_ops?: boolean;
     purge_chart_windows?: boolean;
     embargo_bars?: number;
     validation_method?: ValidationMethod;
+    validation_source?: ValidationSource;
+    validation_dataset_id?: string;
+    research_retention?: 'standard' | 'research_efficient' | 'research_full';
+    research_criteria?: SelectionMetric[];
+    economic_costs?: { commission_pct?: number; slippage_pct?: number };
+    execution?: {
+      starting_capital?: number;
+      position_size_pct?: number;
+      max_exposure_pct?: number;
+      max_concurrent_positions?: number;
+      max_trades_per_day?: number | null;
+    };
   } | null;
   experiment?: ExperimentRecord | null;
+  training_methodology?: 'ml' | 'economic';
   selection_metric?: { name: string; mode: 'min' | 'max' };
+  /** Phase 6 Scientific Research Mode summary (absent for Standard retention / older runs). */
+  research?: {
+    enabled?: boolean;
+    retention?: 'standard' | 'research_efficient' | 'research_full';
+    primary_metric?: string;
+    criteria?: string[];
+    selections?: Record<
+      string,
+      {
+        status?: string;
+        metric?: string;
+        direction?: string;
+        epoch?: number | null;
+        value?: number | null;
+        primary?: boolean;
+        reason?: string;
+        zero_signal_checkpoint?: boolean;
+        zero_trade_checkpoint?: boolean;
+        val_positive_signals?: number | null;
+        val_vtr_executed_trades?: number | null;
+        economic_value?: string;
+      }
+    >;
+    checkpoints?: Record<
+      string,
+      {
+        epoch?: number;
+        status?: string;
+        bytes?: number | null;
+        sha256?: string | null;
+        referenced_by?: string[];
+        weight_format?: string;
+        weight_format_version?: string;
+      }
+    >;
+    predictions_epochs?: number[];
+    n_weight_artifacts?: number;
+    architecture?: Record<string, unknown>;
+    manifest_sha256?: string | null;
+    index_version?: number;
+  } | null;
+  checkpoint_selection?: {
+    status?: string;
+    metric?: string;
+    direction?: string;
+    epoch?: number | null;
+    value?: number | null;
+    reason?: string;
+    fallback_weights?: boolean;
+    fallback_epoch?: number | null;
+    fallback_reason?: string;
+    economic_value?: string;
+    economic_note?: string;
+    zero_signal_checkpoint?: boolean;
+    zero_trade_checkpoint?: boolean;
+    val_positive_signals?: number | null;
+    val_vtr_executed_trades?: number | null;
+  } | null;
+  prediction_threshold?: number | null;
   train_samples?: number | null;
   val_samples?: number | null;
   test_samples?: number | null;
@@ -704,10 +934,11 @@ export interface TrainingSession {
     epochs_configured?: number;
     epochs_trained?: number;
     stopped_early?: boolean;
-    best_epoch?: number;
+    best_epoch?: number | null;
     saved_weights_epoch?: number | null;
     saved_weights_metrics?: TrainingEpoch;
     saved_weights_inferred?: boolean;
+    saved_weights_are_fallback?: boolean;
     summary_version?: number;
     completed_at?: number;
   };
@@ -715,6 +946,10 @@ export interface TrainingSession {
   queue?: TrainerQueueStatus | null;
   /** Failed or cancelled cloud run with a checkpoint: "Resume" continues after this epoch. */
   resumable_from_epoch?: number | null;
+  /** approximate | exact — server states resumed trajectories are not claimed identical when approximate. */
+  continuation_mode?: string | null;
+  /** True when the run failed/was interrupted without a usable recovery checkpoint (restart-based retry only). */
+  retry_only?: boolean | null;
   /** What the trainer actually used (architecture, split, device, resume). */
   training_setup?: {
     architecture?: string;
@@ -791,6 +1026,9 @@ export interface BacktestRunRequest {
   model_id?: string;
   /** Internal trained model: the trainer run that produced it (no upload needed). */
   trainer_run_id?: string;
+  /** Materialise / use a research checkpoint epoch from the trainer run. */
+  research_epoch?: number;
+  research_criterion?: SelectionMetric | string;
   dataset_path: string;
   sample_size: string | number;
   confidence_threshold: number;
@@ -809,6 +1047,8 @@ export interface BacktestRunRequest {
   max_exposure_pct?: number;
   max_concurrent_positions?: number;
   embargo_bars?: number;
+  /** Phase 4 research workspace folder id. */
+  experiment_folder_id?: string;
 }
 
 export interface BacktestStatusResponse {
@@ -879,6 +1119,9 @@ export interface GlobalRun {
   trainer_run_id?: string | null;
   analysis_id?: string | null;
   download_zip_url?: string | null;
+  /** User-facing name; immutable id stays ``id``. */
+  display_name?: string | null;
+  auto_name?: string | null;
 }
 
 export interface RunsState {
@@ -1127,6 +1370,7 @@ export const trainerApi = {
     model_id?: string;
     trainer_run_id?: string;
     dataset_id: string;
+    experiment_folder_id?: string;
   }): Promise<{ run_id: string; analysis_id: string }> {
     return apiRequest<{ run_id: string; analysis_id: string }>(`/trainer/analysis/standalone`, {
       method: 'POST',
@@ -1152,6 +1396,57 @@ export const trainerApi = {
   // Download analysis results
   async downloadAnalysis(runId: string, analysisId: string): Promise<void> {
     await downloadFile(`/trainer/runs/${runId}/analysis/${analysisId}/download`, `cnn_analysis_${runId}_${analysisId}.zip`);
+  },
+
+  async getResearch(runId: string): Promise<{
+    run_id: string;
+    research: TrainingSession['research'];
+    index: Record<string, unknown>;
+    available_weight_epochs: number[];
+  }> {
+    return apiRequest(`/trainer/runs/${encodeURIComponent(runId)}/research`);
+  },
+
+  async materializeResearchCheckpoint(
+    runId: string,
+    body: { epoch: number; criterion?: string; model_name?: string },
+  ): Promise<{
+    status: string;
+    epoch: number;
+    model_name: string;
+    download_url: string;
+    backtester_hint: { trainer_run_id: string; research_epoch: number; research_model: string };
+    lineage: Record<string, unknown>;
+  }> {
+    return apiRequest(`/trainer/runs/${encodeURIComponent(runId)}/research/materialize`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  },
+
+  async researchRetrospective(
+    runId: string,
+    body: { metric: string; prediction_threshold?: number },
+  ): Promise<{
+    status?: string;
+    epoch?: number | null;
+    value?: number | null;
+    weight_available: boolean;
+    available_weight_epochs: number[];
+    limitation?: string | null;
+  }> {
+    return apiRequest(`/trainer/runs/${encodeURIComponent(runId)}/research/retrospective`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  },
+
+  async downloadResearchExport(runId: string, format: 'json' | 'csv' = 'json'): Promise<void> {
+    const ext = format === 'csv' ? 'csv' : 'json';
+    await downloadFile(
+      `/trainer/runs/${encodeURIComponent(runId)}/research/export?export_format=${ext}`,
+      `training_${runId}_research.${ext}`,
+    );
   },
 };
 
@@ -1278,6 +1573,28 @@ export interface ModelTrainingMetadata {
   created_at?: number;
   uploaded_at?: string;
   original_filename?: string;
+  /** Phase 7 methodology / selection / research identity (from summary when available). */
+  training_methodology?: 'ml' | 'economic';
+  selection_metric?: string;
+  selection_metric_label?: string;
+  selected_epoch?: number | null;
+  selected_metric_value?: number | null;
+  prediction_threshold?: number;
+  validation_source?: string;
+  validation_dataset_id?: string;
+  research_retention?: string;
+  economic_costs?: { commission_pct?: number; slippage_pct?: number };
+  execution?: {
+    starting_capital?: number;
+    position_size_pct?: number;
+    max_exposure_pct?: number;
+    max_concurrent_positions?: number;
+    max_trades_per_day?: number | null;
+  };
+  methodology_card?: string;
+  research_lineage?: Record<string, unknown>;
+  identity?: Record<string, unknown>;
+  research?: Record<string, unknown>;
 }
 
 export interface TestDataGeneratorStatusResponse {
@@ -1418,6 +1735,24 @@ export const trainingChartGeneratorApi = {
     window.URL.revokeObjectURL(downloadUrl);
   },
 
+  async listImages(
+    runId: string,
+    params: { offset?: number; limit?: number; label?: string | null; symbol?: string | null } = {},
+  ): Promise<GeneratorImagePage> {
+    const query = new URLSearchParams();
+    query.set("offset", String(params.offset ?? 0));
+    query.set("limit", String(params.limit ?? 24));
+    if (params.label) query.set("label", params.label);
+    if (params.symbol) query.set("symbol", params.symbol);
+    return apiRequest<GeneratorImagePage>(
+      `/api/training-chart-generator/runs/${encodeURIComponent(runId)}/images?${query.toString()}`,
+    );
+  },
+
+  imagePath(runId: string, filename: string): string {
+    return `/api/training-chart-generator/runs/${encodeURIComponent(runId)}/images/${encodeURIComponent(filename)}`;
+  },
+
   /** Fetch generator output as a Blob (e.g. trainer pre-upload). */
   async fetchDatasetZipBlob(runId: string): Promise<Blob> {
     const response = await fetchApi(`/api/training-chart-generator/download/${runId}`);
@@ -1427,6 +1762,25 @@ export const trainingChartGeneratorApi = {
     return response.blob();
   },
 };
+
+export interface GeneratorImageRecord {
+  filename: string;
+  symbol: string | null;
+  label: string | null;
+  window_start: string | null;
+  window_end: string | null;
+  /** True when symbol, label and window were read from the generator filename pattern. */
+  parsed_from_filename: boolean;
+}
+
+export interface GeneratorImagePage {
+  total: number;
+  offset: number;
+  limit: number;
+  symbols: string[];
+  labels: string[];
+  images: GeneratorImageRecord[];
+}
 
 export interface BotRun {
   id: string;
@@ -1791,7 +2145,9 @@ export interface ReviewSummary {
   totalRuns: number;
   runningRuns: number;
   completedRuns: number;
+  interruptedRuns?: number;
   failedRuns: number;
+  cancelledRuns?: number;
   totalModels: number;
   totalDatasets: number;
   totalTrainingRuns: number;
@@ -1799,6 +2155,43 @@ export interface ReviewSummary {
   totalAnalyses: number;
   totalOptimizerRuns?: number;
   totalBots: number;
+  researchRuns?: number;
+  totalExperiments?: number;
+  unassignedAssets?: number;
+}
+
+export interface ExperimentFolderCounts {
+  models: number;
+  datasets: number;
+  runs: number;
+  training_runs?: number;
+  backtests?: number;
+  analyses?: number;
+  other_runs?: number;
+  active?: number;
+  interrupted?: number;
+  total: number;
+}
+
+export interface ExperimentFolder {
+  id: string;
+  name: string;
+  description?: string | null;
+  notes?: string | null;
+  archived?: boolean;
+  created_at?: number | null;
+  updated_at?: number | null;
+  last_activity_at?: number | null;
+  member_ids?: { model: string[]; dataset: string[]; run: string[] };
+  expanded_member_ids?: { model: string[]; dataset: string[]; run: string[] };
+  counts: ExperimentFolderCounts;
+}
+
+export interface ExperimentUnassignedSummary {
+  runs: number;
+  models: number;
+  datasets: number;
+  total: number;
 }
 
 export interface ReviewRunLinks {
@@ -1820,6 +2213,14 @@ export interface ReviewTrainingMetrics {
   val_label_1_accuracy?: number;
   epochs_trained?: number;
   best_epoch?: number;
+  val_asv?: number;
+  val_vtr?: number;
+  val_precision?: number;
+  val_auc?: number;
+  val_f1?: number;
+  val_balanced_accuracy?: number;
+  val_pr_auc?: number;
+  [key: string]: number | undefined;
 }
 
 export interface ReviewTrainingSetup {
@@ -1835,9 +2236,36 @@ export interface ReviewTrainingSetup {
   architecture?: string;
   use_standard_config?: boolean;
   learning_rate?: number;
-  optimizer?: string;
+  /** Recorded optimizer. Older rows are a name; newer rows are the settings object. */
+  optimizer?: string | { name?: string; learning_rate?: number; weight_decay?: number; momentum?: number };
   completed_at?: number;
   metrics?: ReviewTrainingMetrics;
+  training_methodology?: 'ml' | 'economic';
+  training_objective?: string;
+  selection_metric?: string;
+  selection_metric_label?: string;
+  selection_direction?: 'min' | 'max' | string;
+  selected_epoch?: number | null;
+  selected_metric_value?: number | null;
+  prediction_threshold?: number;
+  validation_source?: string;
+  validation_dataset_id?: string;
+  validation_period?: unknown;
+  research_retention?: string;
+  research_enabled?: boolean;
+  research_derived?: boolean;
+  research_lineage?: {
+    parent_research_run_id?: string;
+    source_checkpoint_epoch?: number;
+    selection_criterion?: string;
+    selection_metric_value?: number | null;
+    original_training_methodology?: string;
+    prediction_threshold?: number;
+  } | null;
+  parent_training_methodology?: string;
+  methodology_card?: string;
+  economic_costs?: { commission_pct?: number; slippage_pct?: number };
+  execution?: Record<string, unknown>;
 }
 
 /** Simulated trading outcome; P&L is net of the modelled commission and slippage. */
@@ -1933,6 +2361,21 @@ export interface ReviewLabelFields {
   notes?: string | null;
 }
 
+export interface ReviewRunRecovery {
+  resumable_from_epoch?: number | null;
+  continuation_mode?: "approximate" | string | null;
+  retry_only?: boolean;
+}
+
+export interface ReviewRunResearch {
+  enabled?: boolean;
+  retention?: string | null;
+  primary_metric?: string | null;
+  criteria?: string[] | null;
+  checkpoint_count?: number | null;
+  continuation_mode?: string | null;
+}
+
 export interface ReviewRun extends ReviewLabelFields {
   id: string;
   tool: string;
@@ -1959,6 +2402,12 @@ export interface ReviewRun extends ReviewLabelFields {
   analysis?: { artifact_count?: number };
   /** Trainer runs created with Improve. */
   experiment?: ExperimentSummary;
+  /** Local artifact availability for reopening / recovery UI. */
+  availability?: "complete" | "partial" | "checkpoint" | "metadata" | "missing" | string;
+  recovery?: ReviewRunRecovery;
+  research?: ReviewRunResearch;
+  /** Experiment workspace ids this run belongs to (soft membership). */
+  experiment_ids?: string[];
 }
 
 export interface ExperimentSummary {
@@ -2005,6 +2454,12 @@ export interface ReviewModel extends ReviewLabelFields {
   training_period_end?: string | null;
   metrics?: ReviewTrainingMetrics | null;
   training?: Omit<ReviewTrainingSetup, 'metrics'> | null;
+  training_methodology?: 'ml' | 'economic' | null;
+  selection_metric?: string | null;
+  methodology_card?: string | null;
+  research_retention?: string | null;
+  research_derived?: boolean | null;
+  research_lineage?: ReviewTrainingSetup['research_lineage'];
   byte_size?: number | null;
   download_url?: string | null;
   metadata_available: boolean;
@@ -2012,6 +2467,7 @@ export interface ReviewModel extends ReviewLabelFields {
   catalog_only?: boolean;
   lifecycle?: ModelLifecycle | null;
   improve?: ModelImproveLink | null;
+  experiment_ids?: string[];
 }
 
 /** "model": ordinary model. Improve experiments are candidates until the user keeps or discards them. */
@@ -2059,6 +2515,7 @@ export interface ReviewDataset extends ReviewLabelFields {
   archive_key?: string | null;
   extracted_as?: string[];
   catalog_only?: boolean;
+  experiment_ids?: string[];
 }
 
 export interface ReviewLineageRef {
@@ -2121,6 +2578,9 @@ export interface ReviewOverviewResponse {
   lineages: ReviewLineage[];
   bots: ReviewBot[];
   edges?: ReviewEdge[];
+  experiments?: ExperimentFolder[];
+  unassigned?: ExperimentUnassignedSummary;
+  unassigned_ids?: { runs: string[]; models: string[]; datasets: string[] };
   sources?: { filesystem: boolean; catalog: boolean };
   generated_at?: number;
 }
@@ -2149,6 +2609,8 @@ export interface ReviewAssetDetail {
   generator_config?: Record<string, unknown> | null;
   history?: ReviewHistoryPoint[];
   model_file?: string | null;
+  research_lineage?: Record<string, unknown> | null;
+  research_derived?: boolean;
   sidecar?: Record<string, unknown> | null;
   backtest?: ReviewBacktestSummary & {
     links?: { model_id?: string | null; trainer_run_id?: string | null; dataset_id?: string | null };
@@ -2191,6 +2653,55 @@ export const reviewApi = {
       { method: 'PATCH', body: JSON.stringify(patch) },
     );
   },
+  listExperiments(): Promise<{ experiments: ExperimentFolder[] }> {
+    return apiRequest<{ experiments: ExperimentFolder[] }>('/api/review/experiments');
+  },
+  createExperiment(body: { name: string; description?: string; notes?: string }): Promise<ExperimentFolder> {
+    return apiRequest<ExperimentFolder>('/api/review/experiments', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  },
+  getExperiment(id: string): Promise<ExperimentFolder> {
+    return apiRequest<ExperimentFolder>(`/api/review/experiments/${encodeURIComponent(id)}`);
+  },
+  updateExperiment(
+    id: string,
+    patch: { name?: string; description?: string | null; notes?: string | null; archived?: boolean },
+  ): Promise<ExperimentFolder> {
+    return apiRequest<ExperimentFolder>(`/api/review/experiments/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+  },
+  deleteExperiment(id: string): Promise<{ ok: boolean }> {
+    return apiRequest<{ ok: boolean }>(`/api/review/experiments/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  },
+  addExperimentMember(
+    experimentId: string,
+    body: { kind: 'model' | 'dataset' | 'run'; asset_id: string; from_experiment_id?: string },
+  ): Promise<ExperimentFolder> {
+    return apiRequest<ExperimentFolder>(
+      `/api/review/experiments/${encodeURIComponent(experimentId)}/members`,
+      { method: 'POST', body: JSON.stringify(body) },
+    );
+  },
+  removeExperimentMember(experimentId: string, kind: string, assetId: string): Promise<ExperimentFolder> {
+    return apiRequest<ExperimentFolder>(
+      `/api/review/experiments/${encodeURIComponent(experimentId)}/members/${encodeURIComponent(kind)}/${encodeURIComponent(assetId)}`,
+      { method: 'DELETE' },
+    );
+  },
+  suggestExperiments(refs: { kind: string; asset_id: string }[]): Promise<{
+    experiments: ExperimentFolder[];
+    unambiguous_id: string | null;
+    ambiguous: boolean;
+  }> {
+    const kinds = refs.map((r) => r.kind).join(',');
+    const asset_ids = refs.map((r) => r.asset_id).join(',');
+    const q = new URLSearchParams({ kinds, asset_ids });
+    return apiRequest(`/api/review/experiments/suggest?${q}`);
+  },
 };
 
 // ===== Internal model registry (trained + uploaded, selectable without reupload) =====
@@ -2212,6 +2723,13 @@ export interface InternalModel {
   stop_loss_fraction?: number | null;
   image_dimension?: number | null;
   metrics?: Record<string, number> | null;
+  /** Recorded training setup from the run summary. Absent fields were not stored. */
+  setup?: {
+    architecture?: string | null;
+    val_split?: number | null;
+    validation_method?: string | null;
+    selection_monitor?: string | null;
+  } | null;
   created_at?: number | string | null;
   metadata_available: boolean;
   download_url?: string | null;

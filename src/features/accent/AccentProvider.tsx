@@ -1,10 +1,12 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { getSessionSnapshot } from "@/session/lifecycle";
+import { useSessionPhase, useSessionUserId } from "@/session/useSession";
 import {
   ACCENT_HEX,
   CHART_ACCENT_HEX,
   applyAccentToDocument,
-  readStoredAccent,
-  writeStoredAccent,
+  readAccountAccent,
+  writeAccountAccent,
   type AccentId,
 } from "./model";
 
@@ -18,15 +20,36 @@ type AccentCtx = {
 
 const Ctx = createContext<AccentCtx | null>(null);
 
-export function AccentProvider({ children }: { children: ReactNode }) {
-  const [accent, setAccentState] = useState<AccentId>(() => (typeof document !== "undefined" ? readStoredAccent() : "default"));
+function accentFor(phase: string, userId: string | null): AccentId {
+  if (phase !== "authenticated" || !userId) return "default";
+  return readAccountAccent(userId);
+}
 
-  useEffect(() => {
+export function AccentProvider({ children }: { children: ReactNode }) {
+  const phase = useSessionPhase();
+  const userId = useSessionUserId();
+  const owner = phase === "authenticated" ? userId : null;
+  const [accent, setAccentState] = useState<AccentId>(() => {
+    const snap = getSessionSnapshot();
+    return accentFor(snap.phase, snap.userId);
+  });
+  const seen = useRef(owner);
+  if (seen.current !== owner) {
+    seen.current = owner;
+    setAccentState(accentFor(phase, userId));
+  }
+
+  useLayoutEffect(() => {
     applyAccentToDocument(accent);
-    writeStoredAccent(accent);
   }, [accent]);
 
-  const setAccent = useCallback((id: AccentId) => setAccentState(id), []);
+  const setAccent = useCallback(
+    (id: AccentId) => {
+      setAccentState(id);
+      if (owner) writeAccountAccent(owner, id);
+    },
+    [owner],
+  );
 
   const value = useMemo(
     () => ({

@@ -1,5 +1,6 @@
 import { cx } from "@/features/review/components/primitives";
 import type { AuditDefect } from "../lib";
+import OptimizerFindings from "../pilot/OptimizerFindings";
 import { Card, Disclosure, TONE_DOT, TONE_TEXT } from "../ui";
 import { useResults } from "../state";
 
@@ -18,6 +19,12 @@ function fmtValue(v: unknown): string {
 }
 
 export default function FindingsTab() {
+  const { pilot } = useResults();
+  if (pilot) return <OptimizerFindings />;
+  return <ClassicFindings />;
+}
+
+function ClassicFindings() {
   const { conclusion: c, audit, artifacts } = useResults();
   return (
     <div className="space-y-5">
@@ -124,8 +131,8 @@ export default function FindingsTab() {
               windows; the comparison is not meaningful. Buy &amp; hold over the same window is shown instead.
             </li>
             <li>
-              <span className="text-white/80">Histogram of annual linear P/L.</span> Replaced by the full-grid distribution of compounded scores (label payoff and market-valued)
-              on the Search space tab, which uses the optimizer's actual objective.
+              <span className="text-white/80">Histogram of annual linear P/L.</span> Replaced by the distribution of the recorded ranking score on the Search space tab.
+              Market-valued CAGR is drawn on that same axis only when the ranking score is itself a CAGR.
             </li>
           </ul>
         </Disclosure>

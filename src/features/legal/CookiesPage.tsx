@@ -17,13 +17,13 @@ export default function CookiesPage() {
           rows={[
             ["convolve-auth", "Local storage", "Keeps you signed in (session and refresh token)", "Until you sign out or the session ends"],
             ["convolve-auth-code-verifier", "Local storage", "One-time code that completes sign-in with Google", "Removed when sign-in completes"],
-            ["convolve_runs", "Local storage", "Remembers your active and recent research runs in the workspace", "Until cleared"],
-            ["convolve_paper_wallet_usd", "Local storage", "Size of your simulated paper wallet shown in the workspace", "Until cleared"],
-            ["convolve_profile_name, convolve_profile_email", "Local storage", "Display name and email shown in the workspace interface", "Until cleared"],
-            ["convolve.referral", "Local storage", "The invite code from an ambassador's link, kept until your new account is linked to it", "Removed once used, at most 14 days"],
-            ["convolve-pending-terms", "Session storage", "Carries your acceptance of the Terms through sign-up with Google until it is recorded", "Until the tab is closed"],
-            ["convolve_dismissed_runs", "Session storage", "Run notifications you have dismissed", "Until the tab is closed"],
-            ["convolve:tour-spot", "Session storage", "Which control the guided tour is pointing at, so a reload resumes in place", "Until the tab is closed or the tour ends"],
+            ["convolve.account.<user>.runs", "Local storage", "This account's active and recent research runs on this browser. The server list is authoritative", "Until you clear this browser's storage"],
+            ["convolve.account.<user>.paper-wallet", "Local storage", "This account's simulated paper-wallet figure on this browser. It is not a broker balance or the bot ledger", "Until you clear this browser's storage"],
+            ["convolve.account.<user>.profile-name and profile-email", "Local storage", "Optional display name and email cached in this browser. The account profile on the server is authoritative", "Until you clear this browser's storage"],
+            ["convolve.handoff.referral", "Local storage", "An invite code waiting for the account that signs up with it. Another account cannot claim a code already bound", "Removed once used, or after 14 days"],
+            ["convolve.handoff.terms", "Session storage", "Carries acceptance of the Terms through Google sign-up until it is recorded for the new account", "Until recorded, the tab closes, or 30 minutes"],
+            ["convolve.account.<user>.dismissed-runs", "Session storage", "Run notifications this account has dismissed in this tab", "Until the tab is closed or you sign out"],
+            ["convolve.account.<user>.tour-spot", "Session storage", "Which control this account's guided tour is pointing at", "Until the tab is closed or you sign out"],
           ]}
         />
         <p>

@@ -32,7 +32,7 @@ type FeatResult = {
 
 type SortKey = "d" | "mean" | "active" | "r";
 
-export default function FeaturesView() {
+export default function FeaturesView({ pilot = false }: { pilot?: boolean }) {
   const { context, session } = useLab();
   const [n, setN] = useState(200);
   const [seed, setSeed] = useState(0);
@@ -42,7 +42,7 @@ export default function FeaturesView() {
   const res = result as unknown as FeatResult | null;
   const params = useMemo(() => ({ n, seed, layer, filters: filtersToParams(filters) }), [n, seed, layer, filters]);
   return (
-    <div className="space-y-5">
+    <div className={pilot ? "space-y-3" : "space-y-5"}>
       <JobPanel
         kind="features"
         help="lab-features"
@@ -65,7 +65,7 @@ export default function FeaturesView() {
         </div>
         <FilterEditor value={filters} onChange={setFilters} />
       </JobPanel>
-      {res ? <FeatResults res={res} job={resultJob} /> : <ResultEmpty>No channel profile yet for this session.</ResultEmpty>}
+      {res ? <FeatResults res={res} job={resultJob} /> : <ResultEmpty compact={pilot}>No channel profile yet for this session. Channel numbers are indices, not named trading patterns.</ResultEmpty>}
     </div>
   );
 }

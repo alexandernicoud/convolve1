@@ -9,6 +9,7 @@ import { describeFilters, EMPTY_FILTERS, fmtProp, isActive, type Filters } from 
 import { ChartBackdropCtx, MapCanvas, useAuthedObjectUrl, type Palette } from "./maps";
 import type { LabSessionState } from "./useLabSession";
 import { Bone } from "@/components/skeleton/Skeleton";
+import { NumericInput } from "@/components/forms/NumericInput";
 import { useSmoothProgress } from "@/lib/smoothProgress";
 
 function LabProgress({ jobId, progress }: { jobId: string; progress: number }) {
@@ -66,16 +67,16 @@ export function Field({ label, hint, children, className }: { label: string; hin
 
 export function NumberInput({ value, onChange, min, max, step = 1 }: { value: number; onChange: (v: number) => void; min?: number; max?: number; step?: number }) {
   return (
-    <input
-      type="number"
+    <NumericInput
       className={cx(inputCls, "font-digits tabular-nums")}
-      value={Number.isFinite(value) ? value : ""}
+      value={Number.isFinite(value) ? value : null}
       min={min}
       max={max}
-      step={step}
-      onChange={(e) => {
-        const v = Number(e.target.value);
-        if (Number.isFinite(v)) onChange(max != null ? Math.min(max, min != null ? Math.max(min, v) : v) : v);
+      integer={step === 1}
+      emptyAs="restore"
+      onChange={(v) => {
+        if (v == null) return;
+        onChange(v);
       }}
     />
   );
@@ -95,15 +96,19 @@ export function Select<T extends string>({ value, onChange, options, disabled }:
 
 export function LayerSelect({ value, onChange }: { value: string; onChange: (v: string) => void }) {
   const { context } = useLab();
+  const options = context.model.conv_layers.map((c, i) => ({
+    value: c.name,
+    label: `${c.name} · ${c.output_shape.join("×")}${i === context.model.conv_layers.length - 1 ? " (last)" : ""}`,
+  }));
+  const current = options.find((option) => option.value === value)?.label ?? value;
   return (
-    <Select
-      value={value}
-      onChange={onChange}
-      options={context.model.conv_layers.map((c, i) => ({
-        value: c.name,
-        label: `${c.name} · ${c.output_shape.join("×")}${i === context.model.conv_layers.length - 1 ? " (last)" : ""}`,
-      }))}
-    />
+    <select className={inputCls} title={current} value={value} onChange={(e) => onChange(e.target.value)}>
+      {options.map((option) => (
+        <option key={option.value} value={option.value}>
+          {option.label}
+        </option>
+      ))}
+    </select>
   );
 }
 
@@ -476,7 +481,8 @@ export function Thumb({
   );
 }
 
-export function ResultEmpty({ children }: { children: ReactNode }) {
+export function ResultEmpty({ children, compact = false }: { children: ReactNode; compact?: boolean }) {
+  if (compact) return <p className="text-[13px] text-[#FAFAFA]/50">{children}</p>;
   return <div className="rounded-xl border border-dashed border-white/[0.1] px-6 py-10 text-center text-[13.5px] leading-relaxed text-white/45">{children}</div>;
 }
 

@@ -9,6 +9,8 @@ import { TOOL_LABELS } from "../lib/naming";
 import { useAssetDetail } from "../useAssetDetail";
 import { datasetActions, useRunRoute } from "../components/assets";
 import { modelActions } from "../lib/nodeActions";
+import { useResearchPilot } from "@/features/research/pilotScope";
+import { scopedPath } from "@/features/research/pilotRoutes";
 import { LabelEditor } from "../components/LabelEditor";
 import { btn, KindTag } from "../components/primitives";
 import { LinkedAssets, Section } from "./sections";
@@ -49,6 +51,7 @@ export function Inspector() {
 function InspectorPanel() {
   const { inspected, inspect, find, titleOf, names, canLabel, patchLabel, compare, toggleCompare, showLineage } = useReview();
   const routeFor = useRunRoute();
+  const pilot = useResearchPilot();
   const panelRef = useRef<HTMLElement>(null);
   const asset = inspected ? find(inspected) : null;
 
@@ -110,7 +113,7 @@ function InspectorPanel() {
         </AuthorizedDownloadLink>,
       );
   } else if (asset.kind === "model") {
-    for (const a of modelActions(asset.item))
+    for (const a of modelActions(asset.item, pilot))
       if (a.to)
         actions.push(
           <Link key={a.id} to={a.to} className={btn}>
@@ -124,7 +127,7 @@ function InspectorPanel() {
         </AuthorizedDownloadLink>,
       );
   } else if (asset.kind === "dataset") {
-    for (const a of datasetActions(asset.item))
+    for (const a of datasetActions(asset.item, pilot))
       actions.push(
         <Link key={a.to} to={a.to} className={btn}>
           {a.label}
@@ -138,7 +141,7 @@ function InspectorPanel() {
       );
   } else if (asset.kind === "bot") {
     actions.push(
-      <Link key="bot" to={`/dashboard/bots/${asset.item.id}`} className={btn}>
+      <Link key="bot" to={scopedPath(pilot, `/tools/deploy/bots/${encodeURIComponent(asset.item.id)}`)} className={btn}>
         Open bot
       </Link>,
     );

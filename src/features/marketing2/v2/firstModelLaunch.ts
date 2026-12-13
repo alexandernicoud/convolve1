@@ -1,5 +1,10 @@
 /** First-model onboarding: intent persistence, catalog, and launch path. */
+import { bindHandoff, clearHandoff, readHandoff, writeHandoff } from "@/session/handoff";
 
+const HANDOFF = "first-model";
+const TTL_MS = 2 * 60 * 60 * 1000;
+
+/** Legacy unscoped keys. They are not read. */
 export const FIRST_MODEL_INTENT_KEY = "convolve.firstModel.intent";
 export const FIRST_MODEL_PREVIEW_KEY = "convolve.firstModel.preview";
 
@@ -50,49 +55,50 @@ const LOGOS: Record<string, string> = {
   COST: "/marketing/logos/costco.svg",
 };
 
-export function saveFirstModelIntent(partial: Omit<FirstModelIntent, "at"> & { at?: number }): void {
-  try {
-    const payload: FirstModelIntent = {
-      symbol: partial.symbol.toUpperCase(),
-      years: partial.years,
-      action: "beginner-train",
-      at: partial.at ?? Date.now(),
-      launchKey: partial.launchKey,
-    };
-    sessionStorage.setItem(FIRST_MODEL_INTENT_KEY, JSON.stringify(payload));
-    sessionStorage.setItem(
-      FIRST_MODEL_PREVIEW_KEY,
-      JSON.stringify({ symbol: payload.symbol, years: payload.years, at: payload.at })
-    );
-  } catch {
-    /* private mode */
-  }
+function asIntent(payload: Partial<FirstModelIntent> | null | undefined): FirstModelIntent | null {
+  if (!payload || typeof payload.symbol !== "string" || typeof payload.years !== "number") return null;
+  return {
+    symbol: payload.symbol,
+    years: payload.years,
+    action: "beginner-train",
+    at: typeof payload.at === "number" ? payload.at : 0,
+    launchKey: typeof payload.launchKey === "string" ? payload.launchKey : undefined,
+  };
 }
 
-export function readFirstModelIntent(): FirstModelIntent | null {
-  try {
-    const raw = sessionStorage.getItem(FIRST_MODEL_INTENT_KEY);
-    if (!raw) return null;
-    const p = JSON.parse(raw) as Partial<FirstModelIntent>;
-    if (typeof p.symbol !== "string" || typeof p.years !== "number") return null;
-    return {
-      symbol: p.symbol,
-      years: p.years,
-      action: "beginner-train",
-      at: typeof p.at === "number" ? p.at : 0,
-      launchKey: typeof p.launchKey === "string" ? p.launchKey : undefined,
-    };
-  } catch {
-    return null;
-  }
+export function saveFirstModelIntent(
+  partial: Omit<FirstModelIntent, "at"> & { at?: number },
+  accountId: string | null = null,
+): void {
+  const payload: FirstModelIntent = {
+    symbol: partial.symbol.toUpperCase(),
+    years: partial.years,
+    action: "beginner-train",
+    at: partial.at ?? Date.now(),
+    launchKey: partial.launchKey,
+  };
+  writeHandoff(HANDOFF, payload, { storage: "session", accountId, at: payload.at });
+}
+
+/** Read the intent for this account, or an unbound sign-up continuation. Another account's intent is hidden. */
+export function readFirstModelIntent(accountId: string | null = null): FirstModelIntent | null {
+  const record = readHandoff<Partial<FirstModelIntent>>(HANDOFF, {
+    storage: "session",
+    accountId,
+    ttlMs: TTL_MS,
+    allowUnbound: true,
+  });
+  return asIntent(record?.payload);
+}
+
+/** Bind an unbound intent to the account that is starting training. */
+export function claimFirstModelIntent(accountId: string): FirstModelIntent | null {
+  if (!bindHandoff(HANDOFF, accountId, { storage: "session", ttlMs: TTL_MS })) return readFirstModelIntent(accountId);
+  return readFirstModelIntent(accountId);
 }
 
 export function clearFirstModelIntent(): void {
-  try {
-    sessionStorage.removeItem(FIRST_MODEL_INTENT_KEY);
-  } catch {
-    /* */
-  }
+  clearHandoff(HANDOFF, "session");
 }
 
 export function firstModelLaunchPath(symbol: string, years: number): string {
@@ -105,8 +111,8 @@ export function firstModelTrainerPath(symbol: string, years: number): string {
   return firstModelLaunchPath(symbol, years);
 }
 
-export function saveFirstModelPreview(symbol: string, years: number): void {
-  saveFirstModelIntent({ symbol, years, action: "beginner-train" });
+export function saveFirstModelPreview(symbol: string, years: number, accountId: string | null = null): void {
+  saveFirstModelIntent({ symbol, years, action: "beginner-train" }, accountId);
 }
 
 export function readFirstModelPreview(): { symbol: string; years: number; at: number } | null {

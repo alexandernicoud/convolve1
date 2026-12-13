@@ -10,6 +10,8 @@ import {
 import type { Session, User } from "@supabase/supabase-js";
 import { canonicalDevOrigin, confirmCallbackPath, oauthRedirectTo, safeAppPath } from "@/lib/authRedirect";
 import { getSupabaseClient, isSupabaseConfigured } from "@/lib/supabase";
+import { applyAuthenticatedIdentity } from "@/session/lifecycle";
+import "@/session/install";
 
 type AuthContextValue = {
   session: Session | null;
@@ -42,6 +44,30 @@ function originUrl(path: string) {
   return `${window.location.origin}${path}`;
 }
 
+async function endSupabaseSession(scope?: "global" | "local"): Promise<void> {
+  const client = getSupabaseClient();
+  let failure: unknown = null;
+  try {
+    const result = await client.auth.signOut(scope ? { scope } : undefined);
+    failure = result.error;
+  } catch (thrown) {
+    failure = thrown;
+  }
+  if (!failure) return;
+  try {
+    await client.auth.signOut({ scope: "local" });
+  } catch {
+    /* the stored credential is removed below */
+  }
+  try {
+    window.localStorage.removeItem("convolve-auth");
+  } catch {
+    /* storage unavailable */
+  }
+  if (failure instanceof Error) throw failure;
+  throw new Error("Sign-out failed");
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<Session | null>(null);
   const [loading, setLoading] = useState(true);
@@ -65,11 +91,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     void supabase.auth.getSession().then(({ data, error }) => {
       if (cancelled) return;
-      setSession(error ? null : data.session ?? null);
+      const next = error ? null : data.session ?? null;
+      applyAuthenticatedIdentity(next?.user?.id ?? null, false);
+      setSession(next);
       setLoading(false);
     });
 
     const { data: sub } = supabase.auth.onAuthStateChange((_event, next) => {
+      applyAuthenticatedIdentity(next?.user?.id ?? null, false);
       setSession(next);
       setLoading(false);
     });
@@ -109,8 +138,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const signOut = useCallback(async () => {
-    const { error } = await getSupabaseClient().auth.signOut();
-    if (error) throw error;
+    applyAuthenticatedIdentity(null, false);
+    setSession(null);
+    await endSupabaseSession();
   }, []);
 
   const requestPasswordReset = useCallback(async (email: string) => {
@@ -155,8 +185,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const signOutEverywhere = useCallback(async () => {
-    const { error } = await getSupabaseClient().auth.signOut({ scope: "global" });
-    if (error) throw error;
+    applyAuthenticatedIdentity(null, false);
+    setSession(null);
+    await endSupabaseSession("global");
   }, []);
 
   const user = session?.user ?? null;

@@ -228,12 +228,12 @@ export function analysisPromptInput(args: {
 // Labeling optimizer
 // ------------------------------------------------------------------
 
-type SurfaceLike = { tp: number[]; sl: number[]; horizons: number[]; label: (number | null)[][][]; mtm: (number | null)[][][] | null; best: { tp: number; sl: number; h: number } };
+type SurfaceLike = { tp: number[]; sl: number[]; horizons: number[]; label: (number | null)[][][]; cagr?: (number | null)[][][] | null; mtm: (number | null)[][][] | null; best: { tp: number; sl: number; h: number } | null; score?: { label: string; kind: string; lower_is_better?: boolean } };
 
-function argmax(grid: (number | null)[][] | undefined) {
+function argbest(grid: (number | null)[][] | undefined, lowerIsBetter: boolean) {
   let best: { si: number; ti: number; v: number } | null = null;
   grid?.forEach((row, si) => row.forEach((v, ti) => {
-    if (v != null && Number.isFinite(v) && (!best || v > best.v)) best = { si, ti, v };
+    if (v != null && Number.isFinite(v) && (!best || (lowerIsBetter ? v < best.v : v > best.v))) best = { si, ti, v };
   }));
   return best as { si: number; ti: number; v: number } | null;
 }
@@ -241,11 +241,13 @@ function argmax(grid: (number | null)[][] | undefined) {
 export function perHorizonBest(surface: SurfaceLike | null) {
   if (!surface) return null;
   return surface.horizons.map((h, hi) => {
-    const lab = argmax(surface.label[hi]);
-    const mtm = argmax(surface.mtm?.[hi]);
+    const lab = argbest(surface.label[hi], surface.score?.lower_is_better === true);
+    const cagr = argbest(surface.cagr?.[hi] ?? (surface.score?.kind === "cagr" || !surface.score ? surface.label[hi] : undefined), false);
+    const mtm = argbest(surface.mtm?.[hi], false);
     return {
       h,
-      label_payoff_best: lab ? { tp: surface.tp[lab.ti], sl: surface.sl[lab.si], cagr_pct: lab.v } : null,
+      ranking_best: lab ? { tp: surface.tp[lab.ti], sl: surface.sl[lab.si], value: lab.v } : null,
+      label_payoff_best: cagr ? { tp: surface.tp[cagr.ti], sl: surface.sl[cagr.si], cagr_pct: cagr.v } : null,
       market_valued_best: mtm ? { tp: surface.tp[mtm.ti], sl: surface.sl[mtm.si], cagr_pct: mtm.v } : null,
     };
   });
@@ -290,7 +292,7 @@ export function optimizerPromptInput(args: {
       { title: "Run settings and periods", data: runInfo },
       { title: "Methodology audit", note: "Best cell, exits, market-valued check, buy & hold, robustness, walk-forward holdout, configuration check, defects and the top candidates.", data: audit },
       { title: "Research candidates (methodology v2)", data: cand },
-      { title: "Best cell per horizon", note: "Values are CAGR % over the research period.", data: surface ? { tp_grid: surface.tp, sl_grid: surface.sl, horizons: surface.horizons, best: surface.best, per_horizon: perHorizonBest(surface) } : null },
+      { title: "Best cell per horizon", note: surface?.score ? `ranking_best uses ${surface.score.label}. label_payoff_best is label-payoff CAGR and is not the ranking objective unless the run selected CAGR. Blank cells were not eligible.` : "Values are label-payoff CAGR % over the research period. This run did not record a separate objective.", data: surface ? { tp_grid: surface.tp, sl_grid: surface.sl, horizons: surface.horizons, best: surface.best, per_horizon: perHorizonBest(surface) } : null },
       { title: "Metrics", data: metrics },
       { title: "Best system time series", data: timeseries ? compact(timeseries) : null },
     ],

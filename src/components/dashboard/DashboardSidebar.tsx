@@ -7,6 +7,7 @@ import {
   Tags,
   LineChart,
   Rocket,
+  Ship,
   Network,
   Settings,
   User,
@@ -41,15 +42,16 @@ const formatCreditsCompact = (n: number): string => {
 };
 
 export const nav = [
-  { to: "/dashboard", label: "Overview", tag: "Manage", icon: LayoutDashboard, tour: "nav-monitor" },
-  { to: "/tools/run-log", label: "Search Hub", tag: "Search", icon: Network, tour: "nav-review" },
+  { to: "/dashboard", label: "Overview", tag: "Overview", icon: LayoutDashboard, tour: "nav-monitor" },
+  { to: "/tools/run-log", label: "Search Hub", tag: "Experiments", icon: Network, tour: "nav-review" },
   { to: "/tools/generator", label: "Datasets", tag: "Generate", icon: Database, tour: "nav-generate" },
   { to: "/tools/trainer", label: "Models", tag: "Train", icon: Brain, tour: "nav-train" },
   { to: "/tools/improve", label: "Improve", tag: "Improve", icon: FlaskConical, tour: "nav-improve" },
   { to: "/tools/analysis", label: "Analysis", tag: "Analyse", icon: Microscope, tour: "nav-analyze" },
   { to: "/tools/backtester", label: "Backtesting", tag: "Test", icon: LineChart, tour: "nav-backtest" },
-  { to: "/products/labeling-optimizer/technical", label: "Labeling", tag: "Optimize", icon: Tags, tour: "nav-labeling" },
+  { to: "/tools/optimizer", label: "Labeling", tag: "Optimize", icon: Tags, tour: "nav-labeling" },
   { to: "/tools/deploy", label: "Deploy (paper)", tag: "Deploy", icon: Rocket, tour: "nav-deploy" },
+  { to: "/tools/deploy/fleet", label: "Fleet", tag: "Fleet", icon: Ship, tour: "nav-fleet" },
 ] as const;
 
 /** Rail button chrome per density (selection is a shared sliding indicator). */
@@ -59,7 +61,7 @@ function railBtn(d: SidebarDensity): string {
     : "relative z-[1] flex w-full flex-col items-center gap-0.5 rounded-xl px-0.5 py-1.5 transition-colors";
 }
 
-const tagCls = "text-center text-[7px] font-semibold uppercase leading-tight tracking-wide";
+const tagCls = "text-center text-[10px] font-semibold uppercase leading-tight tracking-wide";
 
 /** Visible text under or beside a rail icon; hidden in compact mode (the sr-only label remains). */
 function RailText({ d, tag, label, className }: { d: SidebarDensity; tag: string; label: string; className?: string }) {
@@ -109,12 +111,18 @@ function SideLink({
 
 export function sidebarLinkActive(pathname: string, to: string): boolean {
   if (to === "/dashboard") return pathname === "/dashboard";
-  if (to === "/products/labeling-optimizer/technical") return pathname.startsWith("/products/labeling-optimizer/");
+  if (to === "/tools/optimizer") {
+    return pathname.startsWith("/tools/optimizer") || pathname.startsWith("/products/labeling-optimizer/");
+  }
   if (to === "/tools/trainer") {
     if (pathname.startsWith("/products/trainer/analysis/")) return false;
-    return pathname === "/tools/trainer" || pathname.startsWith("/products/trainer/");
+    return pathname === "/tools/trainer" || pathname.startsWith("/tools/trainer/") || pathname.startsWith("/products/trainer/");
   }
   if (to === "/tools/analysis") return pathname.startsWith("/tools/analysis") || pathname.startsWith("/products/trainer/analysis/");
+  if (to === "/tools/deploy") {
+    if (pathname.startsWith("/tools/deploy/fleet")) return false;
+    return pathname === "/tools/deploy" || pathname.startsWith("/tools/deploy/");
+  }
   return pathname === to || pathname.startsWith(`${to}/`);
 }
 
@@ -170,7 +178,7 @@ export function DashboardSidebar() {
   const enforced = mode === "enforce";
   const cheapest = Math.min(...Object.values(costs).filter((c) => c > 0), Infinity);
   const low = enforced && balance != null && balance < cheapest;
-  const creditsLabel = !loaded ? "…" : enforced && balance != null ? formatCreditsCompact(balance) : "Beta";
+  const creditsLabel = !loaded ? "…" : mode == null || balance == null ? "—" : enforced ? formatCreditsCompact(balance) : "Beta";
   const usageActive = pathname === "/account" && /tab=usage/.test(search);
 
   const linkActive = (to: string) => sidebarLinkActive(pathname, to);
@@ -281,18 +289,18 @@ export function DashboardSidebar() {
                     >
                       <Icon className="h-[20px] w-[20px] shrink-0 stroke-[1.75]" aria-hidden />
                       {density === "stacked" ? (
-                        <span className={cn("max-w-[5.5rem] text-center text-[8px] font-semibold uppercase leading-tight tracking-wide", active ? "accent-text" : "text-white/55")}>
+                        <span className={cn("max-w-[5.5rem] text-center text-[10px] font-semibold uppercase leading-tight tracking-wide", active ? "accent-text" : "text-white/55")}>
                           {tag}
                         </span>
                       ) : density === "wide" ? (
                         <span className="flex min-w-0 flex-col">
                           <span className={cn("truncate text-[12.5px] font-medium leading-tight", active ? "accent-text" : "text-white/85")}>{label}</span>
-                          <span className={cn("truncate text-[9px] font-semibold uppercase tracking-wide", active ? "accent-text opacity-80" : "text-white/40")}>{tag}</span>
+                          {tag !== label ? (
+                            <span className={cn("truncate text-[9px] font-semibold uppercase tracking-wide", active ? "accent-text opacity-80" : "text-white/40")}>{tag}</span>
+                          ) : null}
                         </span>
                       ) : null}
-                      <span className="sr-only">
-                        {label} · {tag}
-                      </span>
+                      <span className="sr-only">{label === tag ? label : `${label} · ${tag}`}</span>
                     </Link>
                   </TooltipTrigger>
                   <TooltipContent side="right" className="border-white/10 bg-[#0a0a0a] text-neutral-200">
@@ -311,7 +319,7 @@ export function DashboardSidebar() {
               hideLabel={density === "compact"}
               className={density === "wide" ? "gap-2.5 px-2.5 py-2 text-[12.5px] font-medium" : undefined}
             />
-            <SideLink to="/account?tab=earn" active={earnActive} icon={Gift} label="Earn" tip="Earn bonus credits: answer the feedback questionnaire or cite Convolve" accent density={density} />
+            <SideLink to="/account?tab=earn" active={earnActive} icon={Gift} label="Earn" tip="Earn bonus credits: answer the feedback questionnaire or cite Convolve" density={density} />
             <Tooltip delayDuration={200}>
               <TooltipTrigger asChild>
                 <Link
@@ -325,7 +333,7 @@ export function DashboardSidebar() {
                 </Link>
               </TooltipTrigger>
               <TooltipContent side="right" className="max-w-[220px] border-white/10 bg-black text-white">
-                {enforced ? `${(balance ?? 0).toLocaleString()} credits available. Open usage and credits.` : "Runs are not charged yet. Open usage and credits."}
+                {!loaded ? "Checking the credit balance." : balance == null ? "Credit balance is unavailable." : enforced ? `${balance.toLocaleString()} credits available. Open usage and credits.` : "Runs are not charged yet. Open usage and credits."}
               </TooltipContent>
             </Tooltip>
             <Tooltip delayDuration={200}>

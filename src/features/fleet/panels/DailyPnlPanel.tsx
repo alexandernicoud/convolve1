@@ -1,6 +1,7 @@
 import { Bar, BarChart, CartesianGrid, Cell, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { axisProps, gridProps } from "@/components/viz/chartKit";
 import { SEMANTIC } from "@/lib/viz/tokens";
+import { FLEET_LOSS, FLEET_MINT, useFleetWorkspaceSkin } from "../skin";
 import type { FleetPayload } from "../api";
 import { dailyRows, emptyDailyRows, fmtMoney, FRAME_DOMAIN, FRAME_TICKS, isInactive, isNum, type DailyRow } from "../lib";
 import { BASELINE_STROKE, FrameNote, Panel, TipRow, TooltipBox, useElementSize } from "../ui";
@@ -20,6 +21,9 @@ function Tip({ active, payload, ccy }: { active?: boolean; payload?: { payload: 
 }
 
 export function DailyPnlPanel({ p }: { p: FleetPayload }) {
+  const skin = useFleetWorkspaceSkin();
+  const up = skin ? FLEET_MINT : SEMANTIC.positive;
+  const down = skin ? FLEET_LOSS : SEMANTIC.negative;
   const [ref, size] = useElementSize<HTMLDivElement>();
   const ccy = p.currency.base;
   const maxBars = Math.max(5, Math.floor((size.width - 56) / 13));
@@ -53,7 +57,7 @@ export function DailyPnlPanel({ p }: { p: FleetPayload }) {
               <ReferenceLine y={0} stroke="rgba(255,255,255,0.22)" />
               <Bar dataKey="bar" isAnimationActive={false} minPointSize={0}>
                 {rows.map((r) => (
-                  <Cell key={r.date} fill={(r.pnl ?? 0) >= 0 ? SEMANTIC.positive : SEMANTIC.negative} fillOpacity={r.complete ? 0.85 : 0.4} />
+                  <Cell key={r.date} fill={(r.pnl ?? 0) >= 0 ? up : down} fillOpacity={r.complete ? 0.85 : 0.4} />
                 ))}
               </Bar>
               <Tooltip content={<Tip ccy={ccy} />} cursor={{ fill: "rgba(255,255,255,0.05)" }} isAnimationActive={false} />

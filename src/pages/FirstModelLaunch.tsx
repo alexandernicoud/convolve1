@@ -4,6 +4,7 @@ import { Loader2 } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
 import { confirmRun, chargeRunCredits, takeRunStartHeaders } from "@/state/creditsStore";
 import {
+  claimFirstModelIntent,
   clearFirstModelIntent,
   launchFirstModel,
   readFirstModelIntent,
@@ -22,8 +23,10 @@ export default function FirstModelLaunch() {
   const [error, setError] = useState<string | null>(null);
   const started = useRef(false);
 
-  const symbol = (params.get("symbol") || readFirstModelIntent()?.symbol || "").toUpperCase();
-  const years = Number(params.get("years") || readFirstModelIntent()?.years || 0);
+  const userId = session?.user?.id ?? null;
+  const remembered = readFirstModelIntent(userId);
+  const symbol = (params.get("symbol") || remembered?.symbol || "").toUpperCase();
+  const years = Number(params.get("years") || remembered?.years || 0);
 
   useEffect(() => {
     if (loading) return;
@@ -42,12 +45,12 @@ export default function FirstModelLaunch() {
     const run = async () => {
       try {
         setStatus("Confirming training cost…");
-        const intent = readFirstModelIntent();
+        const intent = userId ? claimFirstModelIntent(userId) : null;
         const launchKey =
           intent?.launchKey && intent.symbol === symbol && intent.years === years
             ? intent.launchKey
             : crypto.randomUUID();
-        saveFirstModelIntent({ symbol, years, action: "beginner-train", launchKey });
+        saveFirstModelIntent({ symbol, years, action: "beginner-train", launchKey }, userId);
 
         const ok = await confirmRun("trainer", {
           architecture: "convolve-cnn-compact-v1",
@@ -88,7 +91,7 @@ export default function FirstModelLaunch() {
               Prepared datasets may not be provisioned yet. Return to the homepage configurator when ready.
             </p>
             <Link
-              to="/homepage-v2#first-model"
+              to="/#first-model"
               className="mt-8 inline-flex h-11 items-center justify-center rounded-full border border-white/20 px-6 text-[14px] text-white/70 hover:border-white/40 hover:text-white"
             >
               Back to first model

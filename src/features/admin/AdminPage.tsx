@@ -5,6 +5,7 @@ import { DashboardTopBar } from "@/components/dashboard/DashboardTopBar";
 import { AsyncBoundary, SkeletonPanel } from "@/components/skeleton/Skeleton";
 import { useApi } from "@/features/account/data";
 import { Empty, Notice } from "@/features/account/ui";
+import { AdminOnly } from "@/features/admin/useIsAdmin";
 import { FeedbackReviewContent } from "@/features/feedback/FeedbackReviewPage";
 import { cn } from "@/lib/utils";
 
@@ -70,17 +71,27 @@ const TOOL_LABELS: Record<string, string> = {
   analysis: "Analysis",
 };
 
-/** Administrators only: every request answers 404 to other accounts, so the page shows nothing to them. */
+/** Administrators only. The server still answers 404 to every other account. */
 export default function AdminPage() {
+  return (
+    <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden font-sans">
+      <DashboardTopBar title="Admin console" className="mb-2" />
+      <div className="min-h-0 flex-1 overflow-y-auto p-3 md:p-4">
+        <AdminOnly>
+          <AdminConsole />
+        </AdminOnly>
+      </div>
+    </div>
+  );
+}
+
+function AdminConsole() {
   const [params, setParams] = useSearchParams();
   const tab = (TABS.find(([id]) => id === params.get("tab"))?.[0] ?? "overview") as Tab;
   const data = useApi<Overview>("/api/admin/overview");
 
   return (
-    <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden font-sans">
-      <DashboardTopBar title="Admin console" className="mb-2" />
-      <div className="min-h-0 flex-1 overflow-y-auto p-3 md:p-4">
-        <div className="mx-auto w-full max-w-6xl space-y-5">
+    <div className="mx-auto w-full max-w-6xl space-y-5">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div role="tablist" aria-label="Admin sections" className="flex flex-wrap gap-2">
               {TABS.map(([id, label]) => (
@@ -118,14 +129,12 @@ export default function AdminPage() {
           ) : tab === "messages" ? (
             <Messages />
           ) : data.error && !data.data ? (
-            <Notice kind="error">This page is only available to the administrator.</Notice>
+            <Notice kind="error">The admin overview could not be loaded.</Notice>
           ) : (
             <AsyncBoundary state={data} label="Loading the admin overview" skeleton={<SkeletonPanel rows={6} />}>
               {(d) => (tab === "users" ? <Users users={d.users} /> : tab === "runs" ? <Runs d={d} /> : <OverviewTab d={d} />)}
             </AsyncBoundary>
           )}
-        </div>
-      </div>
     </div>
   );
 }
@@ -322,7 +331,7 @@ function Runs({ d }: { d: Overview }) {
 
 function Messages() {
   const list = useApi<{ total: number; messages: Message[] }>("/api/admin/contact");
-  if (list.error && !list.data) return <Notice kind="error">This page is only available to the administrator.</Notice>;
+  if (list.error && !list.data) return <Notice kind="error">Messages could not be loaded.</Notice>;
   return (
     <AsyncBoundary
       state={list}

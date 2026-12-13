@@ -26,7 +26,9 @@ export function getCompactShellTopPx(revealMode: boolean, headerRevealed: boolea
  * All other routes keep the header fully visible at all times.
  */
 export function isCompactHeaderPathname(pathname: string): boolean {
+  if (pathname === "/archive/homepage") return false;
   if (pathname === "/dashboard" || pathname.startsWith("/dashboard/")) return true;
+  if (pathname.startsWith("/archive")) return true;
   if (pathname === "/credits" || pathname === "/account") return true;
   if (pathname.startsWith("/tools/")) return true;
   if (pathname.startsWith("/products/labeling-optimizer/")) return true;
@@ -39,7 +41,7 @@ export function isCompactHeaderPathname(pathname: string): boolean {
  * down, so hovering the header never resizes (reflows) the page layout.
  */
 export function isOverlayHeaderPathname(pathname: string): boolean {
-  return pathname === "/dashboard";
+  return pathname === "/dashboard" || pathname === "/archive/dashboard";
 }
 
 type Ctx = {

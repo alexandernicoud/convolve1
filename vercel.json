@@ -1,6 +1,7 @@
 {
   "redirects": [
-    { "source": "/index.html", "destination": "/", "permanent": true }
+    { "source": "/index.html", "destination": "/", "permanent": true },
+    { "source": "/homepage-v2", "destination": "/", "permanent": true }
   ],
   "rewrites": [
     { "source": "/products", "destination": "/seo/products.html" },
@@ -21,11 +22,13 @@
     { "source": "/dashboard/:path*", "destination": "/index.html" },
     { "source": "/account", "destination": "/index.html" },
     { "source": "/auth/:path*", "destination": "/index.html" },
-    { "source": "/(login|forgot-password|reset-password|credits|docs|vision|home2|home3|homepage-v2|about2|products2|founder|pricing|datenschutz|impressum)", "destination": "/index.html" }
+    { "source": "/archive", "destination": "/index.html" },
+    { "source": "/archive/:path*", "destination": "/index.html" },
+    { "source": "/(login|forgot-password|reset-password|credits|docs|vision|home2|home3|about2|products2|founder|pricing|datenschutz|impressum)", "destination": "/index.html" }
   ],
   "headers": [
     {
-      "source": "/(dashboard|account|tools|auth|login|forgot-password|reset-password|credits|docs|vision|home3|homepage-v2|seo)(/.*)?",
+      "source": "/(dashboard|account|tools|auth|login|forgot-password|reset-password|credits|docs|vision|home3|archive|seo)(/.*)?",
       "headers": [{ "key": "X-Robots-Tag", "value": "noindex" }]
     },
     {

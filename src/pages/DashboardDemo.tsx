@@ -370,7 +370,7 @@ export default function DashboardDemo() {
                 <div className="min-h-0 flex-1">
                   <DemoLastPredictionPanel />
                 </div>
-                <Link to="/dashboard/bots" className={cn("mt-auto inline-flex shrink-0 pt-0.5 text-[13px] font-semibold", demoLinkClass)}>
+                <Link to="/archive/dashboard/bots" className={cn("mt-auto inline-flex shrink-0 pt-0.5 text-[13px] font-semibold", demoLinkClass)}>
                   View all bots →
                 </Link>
               </div>

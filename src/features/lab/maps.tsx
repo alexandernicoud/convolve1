@@ -1,5 +1,8 @@
 import { createContext, useContext, useEffect, useRef, useState } from "react";
 import { fetchApi } from "@/lib/api";
+import { captureImageSession, imageSessionCurrent, openAccountImageUrl, releaseAccountObjectUrl } from "@/session/imageBlobs";
+import { registerSessionReset } from "@/session/lifecycle";
+import { HEAT_SCALE, heatRgb, heatScaleCss } from "@/lib/viz/heatScale";
 import type { EncodedMap } from "./api";
 
 /**
@@ -11,14 +14,15 @@ import type { EncodedMap } from "./api";
  * never flattened: dark by default, or white ("model" view) to show the exact input.
  *
  * Palettes avoid the chart's own colours (green/red candles, black wicks):
- *  - sequential: transparent → blue → violet → near-white (attention, saliency)
+ *  - sequential: transparent → blue → violet → near-white (Grad-CAM / attention)
+ *  - heat: transparent → purple → magenta → orange → yellow (saliency / SmoothGrad; shared with LO)
  *  - diverging: blue (negative) ↔ transparent ↔ orange (positive) (occlusion Δp, group differences)
  *  - gray: black → white (feature maps, shown on their own)
  *
  * Zero renders as fully transparent overlay (surface shows through); a missing map renders a dashed
  * placeholder instead of an empty surface.
  */
-export type Palette = "sequential" | "diverging" | "gray";
+export type Palette = "sequential" | "heat" | "diverging" | "gray";
 export type Surface = "light" | "dark";
 export type ChartBackdrop = "dark" | "model";
 
@@ -48,30 +52,40 @@ const POS_DARK: [number, number, number] = [251, 146, 60];
 
 function rampColor(stops: Stop[], t: number): [number, number, number] {
   for (let i = 1; i < stops.length; i++) {
-    if (t <= stops[i][0]) {
-      const [t0, r0, g0, b0] = stops[i - 1];
-      const [t1, r1, g1, b1] = stops[i];
+    if (t <= stops[i]![0]) {
+      const [t0, r0, g0, b0] = stops[i - 1]!;
+      const [t1, r1, g1, b1] = stops[i]!;
       const f = (t - t0) / (t1 - t0 || 1);
       return [r0 + (r1 - r0) * f, g0 + (g1 - g0) * f, b0 + (b1 - b0) * f];
     }
   }
-  const last = stops[stops.length - 1];
+  const last = stops[stops.length - 1]!;
   return [last[1], last[2], last[3]];
 }
 
 export const PALETTE_CSS: Record<Palette, string> = {
   sequential: "linear-gradient(90deg, rgba(147,197,253,0) 0%, rgb(147,197,253) 15%, rgb(59,130,246) 50%, rgb(91,33,182) 100%)",
+  heat: heatScaleCss("90deg"),
   diverging: "linear-gradient(90deg, rgb(37,99,235) 0%, rgba(37,99,235,0) 50%, rgba(234,88,12,0) 50%, rgb(234,88,12) 100%)",
   gray: "linear-gradient(90deg, #000 0%, #fff 100%)",
 };
 
 export const PALETTE_CSS_DARK: Record<Palette, string> = {
   sequential: `linear-gradient(90deg, ${DARK_SURFACE} 0%, rgb(30,58,138) 12%, rgb(59,130,246) 40%, rgb(167,139,250) 72%, rgb(245,240,255) 100%)`,
+  heat: `linear-gradient(90deg, ${DARK_SURFACE} 0%, ${HEAT_SCALE.map(([t, c]) => `${c} ${Math.max(8, t * 100).toFixed(0)}%`).join(", ")})`,
   diverging: `linear-gradient(90deg, rgb(96,165,250) 0%, ${DARK_SURFACE} 50%, rgb(251,146,60) 100%)`,
   gray: "linear-gradient(90deg, #000 0%, #fff 100%)",
 };
 
 const decoded = new Map<string, Promise<ImageData>>();
+
+export function clearDecodedMaps(): void {
+  decoded.clear();
+}
+
+registerSessionReset("attribution-maps", () => {
+  clearDecodedMaps();
+});
 
 /** Decode a base64 grayscale PNG into ImageData (cached by content). */
 export function decodeMap(png: string): Promise<ImageData> {
@@ -108,6 +122,9 @@ function colourize(src: ImageData, palette: Palette, opacity: number, surface: S
     if (palette === "sequential") {
       [r, g, b] = rampColor(dark ? SEQ_DARK : SEQ, v);
       a = (dark ? Math.min(1, v * 1.4) ** 0.7 : Math.min(1, v * 1.25) ** 0.85) * opacity;
+    } else if (palette === "heat") {
+      [r, g, b] = heatRgb(v);
+      a = (dark ? Math.min(1, v * 1.35) ** 0.65 : Math.min(1, v * 1.2) ** 0.8) * opacity;
     } else if (palette === "diverging") {
       const s = v * 2 - 1;
       [r, g, b] = s < 0 ? (dark ? NEG_DARK : NEG) : dark ? POS_DARK : POS;
@@ -134,19 +151,23 @@ export function useAuthedObjectUrl(path: string | null): string | null {
     }
     let objectUrl: string | null = null;
     let cancelled = false;
+    const stamp = captureImageSession();
     void (async () => {
       try {
-        const res = await fetchApi(path);
+        const res = await fetchApi(path, { cache: "no-store" });
         if (!res.ok) throw new Error(String(res.status));
-        objectUrl = URL.createObjectURL(await res.blob());
-        if (!cancelled) setUrl(objectUrl);
+        const next = openAccountImageUrl(await res.blob(), stamp);
+        if (!next) return;
+        objectUrl = next;
+        if (!cancelled && imageSessionCurrent(stamp)) setUrl(objectUrl);
+        else releaseAccountObjectUrl(objectUrl);
       } catch {
         if (!cancelled) setUrl(null);
       }
     })();
     return () => {
       cancelled = true;
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
+      releaseAccountObjectUrl(objectUrl);
     };
   }, [path]);
   return url;

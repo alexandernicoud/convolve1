@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { internalModelsApi, type InternalModel } from "@/lib/api";
 import { cx, PanelTitle, surface } from "@/features/review/components/primitives";
+import { modelListLabel } from "@/features/review/lib/naming";
 import { fmtDateTime } from "@/lib/viz/format";
 import { createdMs, libraryModels } from "./libraryModels";
 
@@ -45,7 +46,7 @@ export function YourModels({ limit = 6 }: { limit?: number }) {
               <li key={m.model_id} className="border-t border-white/[0.06] py-2.5">
                 <div className="flex items-baseline justify-between gap-3">
                   <Link to={`/tools/trainer/runs/${encodeURIComponent(run)}`} className="min-w-0 truncate text-[13.5px] text-white/85 hover:text-white">
-                    {m.display_name || m.name || run}
+                    {modelListLabel(m)}
                   </Link>
                   <span className="shrink-0 text-[12px] text-white/40">
                     {m.lifecycle === "kept" ? "Kept · " : ""}

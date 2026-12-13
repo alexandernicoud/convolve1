@@ -104,7 +104,7 @@ export default function PrivacyPage() {
         </p>
         <p>
           <strong>Browser storage.</strong> The website stores your sign-in session and workspace preferences in your
-          browser&apos;s local storage, and a few short-lived interface states in session storage. It sets no cookies. Details are in the <Link to="/cookies">cookie and storage notice</Link>.
+          browser&apos;s local storage, and a few short-lived interface states in session storage. Account-specific values are kept separately for each signed-in account on this browser. It sets no cookies. Details are in the <Link to="/cookies">cookie and storage notice</Link>.
         </p>
         <p>
           <strong>Usage and credits.</strong> We record which tools you run, when, and how long each run takes, together

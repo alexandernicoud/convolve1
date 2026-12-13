@@ -16,9 +16,14 @@ type Row = { i: number; t: number; equity: number };
 type Props = {
   points: BotEquityPoint[];
   title?: string;
+  /** Defaults keep the classic dashboard chart unchanged. */
+  line?: string;
+  tickFill?: string;
+  tickSize?: number;
+  className?: string;
 };
 
-export function SingleBotEquityChart({ points, title = "Equity" }: Props) {
+export function SingleBotEquityChart({ points, title = "Equity", line = "#E5E7EB", tickFill = "#D1D5DB", tickSize = 9, className }: Props) {
   const rows = useMemo(() => {
     return points.map((p, idx) => ({
       i: idx + 1,
@@ -28,8 +33,8 @@ export function SingleBotEquityChart({ points, title = "Equity" }: Props) {
   }, [points]);
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-2">
-      <h3 className="font-sans text-[13px] font-semibold tracking-wide text-white">{title}</h3>
+    <div className={`flex min-h-0 flex-1 flex-col gap-2 ${className ?? ""}`}>
+      {title ? <h3 className="font-sans text-[13px] font-semibold tracking-wide text-white">{title}</h3> : null}
       <div className="min-h-[200px] w-full flex-1 rounded border border-white/[0.07] bg-[#0a0a0a]/80">
         {rows.length === 0 ? (
           <div className="flex h-full min-h-[160px] items-center justify-center text-[13px] text-neutral-300">
@@ -44,7 +49,7 @@ export function SingleBotEquityChart({ points, title = "Equity" }: Props) {
                 type="linear"
                 dataKey="equity"
                 name="Equity"
-                stroke="#E5E7EB"
+                stroke={line}
                 strokeWidth={2}
                 dot={false}
                 isAnimationActive={false}
@@ -52,13 +57,13 @@ export function SingleBotEquityChart({ points, title = "Equity" }: Props) {
               />
               <XAxis
                 dataKey="i"
-                tick={{ fill: "#D1D5DB", fontSize: 9 }}
+                tick={{ fill: tickFill, fontSize: tickSize }}
                 axisLine={{ stroke: "rgba(255,255,255,0.12)" }}
                 tickLine={{ stroke: "rgba(255,255,255,0.1)" }}
                 minTickGap={8}
               />
               <YAxis
-                tick={{ fill: "#D1D5DB", fontSize: 9 }}
+                tick={{ fill: tickFill, fontSize: tickSize }}
                 axisLine={{ stroke: "rgba(255,255,255,0.12)" }}
                 tickLine={{ stroke: "rgba(255,255,255,0.1)" }}
                 width={52}

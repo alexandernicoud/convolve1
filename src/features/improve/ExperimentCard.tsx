@@ -6,13 +6,16 @@ import { btnPrimary, btnSm, cx, StatusPill } from "@/features/review/components/
 import { fmtInt, fmtNum, fmtPct, MISSING } from "@/lib/viz/format";
 import { VARIANT_COPY } from "./variants";
 import { changeLines, experimentTitle, resultCopy } from "./workspace";
+import { workspaceSurface } from "@/features/workspace";
 import { delta, RestoreButton, VerdictBadge } from "./ImproveParts";
+import { useImproveNav } from "./improveNav";
 
-const anchorLink = (runId: string) => `/tools/improve?model=${encodeURIComponent(`trained:${runId}`)}&anchor=self`;
+const anchorLink = (runId: string, home: string) => `${home}?model=${encodeURIComponent(`trained:${runId}`)}&anchor=self`;
 
-export function RunningCard({ e }: { e: ImproveExperiment }) {
+export function RunningCard({ e, pilot = false }: { e: ImproveExperiment; pilot?: boolean }) {
+  const { train } = useImproveNav();
   return (
-    <article className="flex flex-col gap-2 rounded-xl border border-white/[0.1] bg-white/[0.02] p-4">
+    <article className={cx("flex h-full flex-col gap-2 rounded-xl p-4", pilot ? workspaceSurface : "border border-white/[0.1] bg-white/[0.02]")}>
       <div className="flex items-start justify-between gap-3">
         <p className="min-w-0 truncate text-[14.5px] font-medium text-white">{experimentTitle(e, VARIANT_COPY)}</p>
         <StatusPill status={e.status} />
@@ -23,7 +26,7 @@ export function RunningCard({ e }: { e: ImproveExperiment }) {
       </div>
       <p className="text-[12px] text-white/40">
         Training on the original's data and split. The result is compared automatically when it finishes; you can leave this page.{" "}
-        <Link to={`/tools/trainer/runs/${e.run_id}`} className="text-white/65 underline-offset-2 hover:underline">
+        <Link to={train(e.run_id)} className="text-white/65 underline-offset-2 hover:underline">
           Watch training
         </Link>
       </p>
@@ -38,6 +41,7 @@ export function ExperimentCard({
   onSeedOriginal,
   onRepeat,
   busy,
+  pilot = false,
 }: {
   e: ImproveExperiment;
   ws: ImproveSession;
@@ -45,7 +49,9 @@ export function ExperimentCard({
   onSeedOriginal: () => void;
   onRepeat: (() => void) | null;
   busy: boolean;
+  pilot?: boolean;
 }) {
+  const { home, train } = useImproveNav();
   const [open, setOpen] = useState(false);
   const [confirming, setConfirming] = useState<"keep" | "discard" | null>(null);
   const [preferred, setPreferred] = useState(false);
@@ -106,8 +112,14 @@ export function ExperimentCard({
   return (
     <article
       className={cx(
-        "flex flex-col rounded-xl border p-4 transition-colors",
-        c.tone === "good" && awaiting ? "border-emerald-300/25 bg-emerald-300/[0.025]" : "border-white/[0.1] bg-white/[0.015]",
+        "flex h-full flex-col rounded-xl border p-4 transition-colors",
+        pilot
+          ? c.tone === "good" && awaiting
+            ? "border-[#FAFAFA]/40 bg-[#0D0D0D]"
+            : workspaceSurface
+          : c.tone === "good" && awaiting
+            ? "border-emerald-300/25 bg-emerald-300/[0.025]"
+            : "border-white/[0.1] bg-white/[0.015]",
         e.group === "archived" && "opacity-70",
       )}
       data-help="improve-verdict"
@@ -195,7 +207,7 @@ export function ExperimentCard({
           ) : null}
           {e.group === "archived" ? <RestoreButton runId={e.run_id} onDone={onDone} /> : null}
           {e.group === "kept" ? (
-            <Link className={btnSm} to={anchorLink(e.run_id)} title="Opens a new session in which this kept model is the fixed original">
+            <Link className={btnSm} to={anchorLink(e.run_id, home)} title="Opens a new session in which this kept model is the fixed original">
               Start new session with this model
             </Link>
           ) : null}
@@ -287,7 +299,7 @@ function Detail({ e, a }: { e: ImproveExperiment; a: ImproveMetrics | null }) {
           {e.seed != null ? ` · seed ${e.seed}` : ""}
           {e.origin ? ` · opened from ${e.origin}` : ""}
         </p>
-        <Link to={`/tools/trainer/runs/${e.run_id}`} className="mt-1 inline-flex items-center gap-1 text-white/60 hover:text-white">
+        <Link to={train(e.run_id)} className="mt-1 inline-flex items-center gap-1 text-white/60 hover:text-white">
           Training results <ExternalLink className="h-3 w-3" aria-hidden />
         </Link>
       </div>

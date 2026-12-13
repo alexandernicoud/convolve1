@@ -25,6 +25,8 @@ import {
   startOfLocalDay,
   subtractTimeframeSteps,
 } from "@/lib/generatorDates";
+import { DateIsoInput } from "@/components/forms/DateIsoInput";
+import { NumericInput } from "@/components/forms/NumericInput";
 import { countTradingDays } from "@/lib/tradingCalendar";
 import { parseGeneratorTransfer, RANK_MODES, transferProvenance, type ParsedTransfer } from "@/features/labeling/research";
 import {
@@ -94,9 +96,6 @@ function fieldA11y(field: FieldKey, message?: string) {
     "aria-required": true,
   } as const;
 }
-
-const numOrNaN = (raw: string, parse: (s: string) => number) => (raw.trim() === "" ? NaN : parse(raw));
-const shown = (n: number) => (Number.isFinite(n) ? n : "");
 
 const defaultConfig: GeneratorConfig = {
   symbols: "",
@@ -469,7 +468,7 @@ export default function Generator() {
   useEffect(() => {
     const q = searchParams.get("runId")?.trim();
     if (!q) return;
-    navigate(`/tools/generator/runs/${encodeURIComponent(q)}`, { replace: true });
+    navigate(`/archive/tools/generator/runs/${encodeURIComponent(q)}`, { replace: true });
   }, [searchParams, navigate]);
 
   const pricingParams = useMemo(
@@ -513,7 +512,7 @@ export default function Generator() {
         route: `/tools/generator/runs/${newRunId}`,
       });
 
-      navigate(`/tools/generator/runs/${encodeURIComponent(newRunId)}`);
+      navigate(`/archive/tools/generator/runs/${encodeURIComponent(newRunId)}`);
     } catch (err) {
       if (err instanceof ApiError) {
         if (err.refusal) {
@@ -655,15 +654,15 @@ export default function Generator() {
           }
         />
       </label>
-      <input
-        type="number"
-        min="1"
-        step="1"
+      <NumericInput
         {...fieldA11y("chartsPerLabel", visibleErrors.chartsPerLabel)}
-        value={shown(config.chartsPerLabel)}
-        onChange={(e) => {
+        integer
+        min={1}
+        emptyAs="nan"
+        value={config.chartsPerLabel}
+        onChange={(v) => {
           chartsTyped.current = true;
-          setConfig({ ...config, chartsPerLabel: numOrNaN(e.target.value, Number) });
+          setConfig({ ...config, chartsPerLabel: v == null ? Number.NaN : v });
         }}
         onBlur={touch("chartsPerLabel")}
         className={inputCls(!!visibleErrors.chartsPerLabel, "max-w-xs")}
@@ -831,12 +830,11 @@ export default function Generator() {
                 Training start <span className="text-[#e5e5e5]">*</span>
                 <FieldTip text="Same as the left timeline handle. The earliest price any chart may show. Edit here or drag — both stay in sync." />
               </label>
-              <input
-                type="date"
+              <DateIsoInput
                 {...fieldA11y("trainingStart", visibleErrors.trainingStart)}
                 value={trainingStartIso}
-                max={referenceEndIso}
-                onChange={(e) => setTrainingStartIso(e.target.value)}
+                max={todayIsoMax}
+                onChange={setTrainingStartIso}
                 onBlur={touch("trainingStart")}
                 className={inputCls(!!visibleErrors.trainingStart, "font-mono")}
               />
@@ -855,21 +853,11 @@ export default function Generator() {
                 }
               />
             </label>
-            <input
-              type="date"
+            <DateIsoInput
               {...fieldA11y("referenceEnd", visibleErrors.referenceEnd)}
               value={referenceEndIso}
-              min={volumeMode === "by_period" ? trainingStartIso : undefined}
               max={todayIsoMax}
-              onChange={(e) => {
-                const v = e.target.value;
-                setReferenceEndIso(v);
-                if (volumeMode === "by_period") {
-                  const s = parseIsoDate(trainingStartIso);
-                  const en = parseIsoDate(v);
-                  if (s && en && s > en) setTrainingStartIso(v);
-                }
-              }}
+              onChange={setReferenceEndIso}
               onBlur={touch("referenceEnd")}
               className={inputCls(!!visibleErrors.referenceEnd, "font-mono")}
             />
@@ -1098,13 +1086,13 @@ export default function Generator() {
                 Future Horizon (bars) <span className="text-[#e5e5e5]">*</span>
                 <FieldTip text="How many future bars define the label horizon for each sample." />
               </label>
-              <input
-                type="number"
-                min="1"
-                step="1"
+              <NumericInput
                 {...fieldA11y("horizonBars", visibleErrors.horizonBars)}
-                value={shown(config.horizonBars)}
-                onChange={(e) => setConfig({ ...config, horizonBars: numOrNaN(e.target.value, Number) })}
+                integer
+                min={1}
+                emptyAs="nan"
+                value={config.horizonBars}
+                onChange={(v) => setConfig({ ...config, horizonBars: v == null ? Number.NaN : v })}
                 onBlur={touch("horizonBars")}
                 className={inputCls(!!visibleErrors.horizonBars)}
               />
@@ -1115,14 +1103,14 @@ export default function Generator() {
                 Take Profit (%) <span className="text-[#e5e5e5]">*</span>
                 <FieldTip text="Up move as a percentage of the entry price — e.g. 2 means a +2% take-profit threshold." />
               </label>
-              <input
-                type="number"
-                step="0.1"
-                min="0.1"
-                max="100"
+              <NumericInput
                 {...fieldA11y("takeProfit", visibleErrors.takeProfit)}
-                value={shown(Number((config.takeProfitFraction * 100).toFixed(4)))}
-                onChange={(e) => setConfig({ ...config, takeProfitFraction: numOrNaN(e.target.value, (v) => parseFloat(v) / 100) })}
+                min={0.1}
+                max={100}
+                scale={100}
+                emptyAs="nan"
+                value={config.takeProfitFraction}
+                onChange={(v) => setConfig({ ...config, takeProfitFraction: v == null ? Number.NaN : v })}
                 onBlur={touch("takeProfit")}
                 className={inputCls(!!visibleErrors.takeProfit)}
               />
@@ -1133,14 +1121,14 @@ export default function Generator() {
                 Stop Loss (%) <span className="text-[#e5e5e5]">*</span>
                 <FieldTip text="Down move as a percentage of the entry price — e.g. 1 means a −1% stop-loss threshold." />
               </label>
-              <input
-                type="number"
-                step="0.1"
-                min="0.1"
-                max="100"
+              <NumericInput
                 {...fieldA11y("stopLoss", visibleErrors.stopLoss)}
-                value={shown(Number((config.stopLossFraction * 100).toFixed(4)))}
-                onChange={(e) => setConfig({ ...config, stopLossFraction: numOrNaN(e.target.value, (v) => parseFloat(v) / 100) })}
+                min={0.1}
+                max={100}
+                scale={100}
+                emptyAs="nan"
+                value={config.stopLossFraction}
+                onChange={(v) => setConfig({ ...config, stopLossFraction: v == null ? Number.NaN : v })}
                 onBlur={touch("stopLoss")}
                 className={inputCls(!!visibleErrors.stopLoss)}
               />
@@ -1328,13 +1316,13 @@ export default function Generator() {
                   <label htmlFor={FIELD_IDS.endOffset} className="mb-1 block text-xs text-[#F5F5F5]/60">
                     endOffset (bars from today)
                   </label>
-                  <input
-                    type="number"
-                    min={0}
-                    step={1}
+                  <NumericInput
                     {...fieldA11y("endOffset", visibleErrors.endOffset)}
-                    value={shown(config.endOffset)}
-                    onChange={(e) => setConfig({ ...config, endOffset: numOrNaN(e.target.value, Number) })}
+                    integer
+                    min={0}
+                    emptyAs="nan"
+                    value={config.endOffset}
+                    onChange={(v) => setConfig({ ...config, endOffset: v == null ? Number.NaN : v })}
                     onBlur={touch("endOffset")}
                     className={`w-full max-w-xs rounded-lg border bg-[#0a0a0a]/70 px-3 py-2 text-sm text-white ${
                       visibleErrors.endOffset ? "border-red-400/80 ring-1 ring-red-400/40" : "border-white/10"

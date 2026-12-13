@@ -2,24 +2,18 @@ import { useEffect, useState } from "react";
 import { ArrowRight, Check } from "lucide-react";
 import { fetchApi } from "@/lib/api";
 import { formatMinor, tierLines, type BillingCatalog, type Tier } from "@/features/billing/model";
+import { adoptOwnedValue, readAccountValue, writeAccountValue } from "@/session/accountStorage";
 import { BetaStrip, foundingOfferText, useBetaInfo } from "./BetaUI";
 
-const seenKey = (userId: string) => `convolve:beta-offers-seen:${userId}`;
+const SEEN = "beta-offers-seen";
 
 export function offersSeen(userId: string): boolean {
-  try {
-    return window.localStorage.getItem(seenKey(userId)) === "1";
-  } catch {
-    return false;
-  }
+  adoptOwnedValue(userId, SEEN, `convolve:beta-offers-seen:${userId}`);
+  return readAccountValue(userId, SEEN) === "1";
 }
 
 function markSeen(userId: string): void {
-  try {
-    window.localStorage.setItem(seenKey(userId), "1");
-  } catch {
-    /* private mode: shown again next visit */
-  }
+  writeAccountValue(userId, SEEN, "1");
 }
 
 function PlannedTier({ tier, featured }: { tier: Tier; featured: boolean }) {

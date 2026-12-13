@@ -5,6 +5,8 @@ import { btn, btnPrimary, cx, surface } from "@/features/review/components/primi
 import { labelingOptimizerApi, type ProgressResponse } from "@/lib/api";
 import { useRunsStore } from "@/state/runsStore";
 import { StatusBadge } from "./ui";
+import { OptimizerProgressAssist } from "./pilot/optimizerAssistance";
+import { scopedPath } from "@/features/research/pilotRoutes";
 
 /**
  * Live view of a labeling-optimizer run. The optimizer reports measurable progress only during the
@@ -62,9 +64,12 @@ function fmtClock(s: number): string {
   return h ? `${h}:${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}` : `${m}:${String(sec).padStart(2, "0")}`;
 }
 
-export default function RunProgressPage() {
+export default function RunProgressPage({ pilot = false }: { pilot?: boolean }) {
   const { runId } = useParams<{ runId: string }>();
   const navigate = useNavigate();
+  const home = scopedPath(pilot, "/tools/optimizer");
+  const resultsPath = (id: string) => scopedPath(pilot, `/tools/optimizer/results/${id}`);
+  const runPath = (id: string) => scopedPath(pilot, `/tools/optimizer/run/${id}`);
   const [progress, setProgress] = useState<ProgressResponse | null>(null);
   const [fetchError, setFetchError] = useState<string | null>(null);
   const [cancelling, setCancelling] = useState(false);
@@ -96,10 +101,10 @@ export default function RunProgressPage() {
         progress: frac,
         stage: p.phase || "running",
         message: p.error_message || p.phase || "Running",
-        route: outcome === "done" ? `/products/labeling-optimizer/results/${runId}` : `/products/labeling-optimizer/run/${runId}`,
+        route: outcome === "done" ? resultsPath(runId) : runPath(runId),
       });
       if (outcome === "done") {
-        navigate(`/products/labeling-optimizer/results/${runId}`, { replace: true });
+        navigate(resultsPath(runId), { replace: true });
         return true;
       }
       return outcome !== "running";
@@ -107,7 +112,7 @@ export default function RunProgressPage() {
       setFetchError(e instanceof Error ? e.message : "Could not reach the optimization service");
       return false;
     }
-  }, [runId, navigate]);
+  }, [runId, navigate, pilot]);
 
   useEffect(() => {
     if (!runId) return;
@@ -168,17 +173,19 @@ export default function RunProgressPage() {
   const elapsed = progress ? progress.elapsed_s + (running && sinceUpdate != null ? sinceUpdate : 0) : null;
 
   return (
-    <div className="mx-auto w-full max-w-[100rem] space-y-5 pb-10">
+    <div className={pilot ? "cv-workspace w-full space-y-4 pb-8" : "mx-auto w-full max-w-[100rem] space-y-5 pb-10"}>
       <header className="flex flex-wrap items-start justify-between gap-4 pt-1">
         <div className="min-w-0">
+          {pilot ? null : (
           <div className="flex items-center gap-2 text-[13px] text-white/45">
-            <Link to="/products/labeling-optimizer/technical" className="transition hover:text-white">
+            <Link to={home} className="transition hover:text-white">
               Labeling optimizer
             </Link>
             <span>/</span>
             <span>Run</span>
           </div>
-          <h1 className="mt-1.5 truncate text-[26px] font-semibold tracking-tight text-white">Label search</h1>
+          )}
+          {pilot ? null : <h1 className="mt-1.5 truncate text-[26px] font-semibold tracking-tight text-white">Label search</h1>}
           <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[13.5px] text-white/55">
             <OutcomeBadge outcome={outcome} stage={idx >= 0 ? STAGES[idx]!.label : progress?.phase} connected={!!progress} />
             <span className="font-mono text-[12px] text-white/35" title="Run id">
@@ -187,7 +194,7 @@ export default function RunProgressPage() {
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Link to="/products/labeling-optimizer/technical" className={btn}>
+          <Link to={home} className={btn}>
             <ArrowLeft className="h-4 w-4" /> Back
           </Link>
           {running && progress ? (
@@ -196,7 +203,7 @@ export default function RunProgressPage() {
             </button>
           ) : null}
           {!running ? (
-            <Link to="/products/labeling-optimizer/technical" className={btnPrimary}>
+            <Link to={home} className={btnPrimary}>
               <Plus className="h-4 w-4" /> New optimization
             </Link>
           ) : null}
@@ -212,13 +219,13 @@ export default function RunProgressPage() {
             {progress?.error_message || (outcome === "cancelled" ? "Stopped before results were written. No partial results are shown." : "No error message was reported.")}
           </p>
           <div className="mt-4 flex flex-wrap gap-2">
-            <Link to="/products/labeling-optimizer/technical" className={btnPrimary}>
+            <Link to={home} className={btnPrimary}>
               Start a new optimization
             </Link>
           </div>
         </section>
       ) : progress ? (
-        <ProgressPanel progress={progress} idx={idx} elapsed={elapsed} sinceUpdate={sinceUpdate} gridObs={gridObs.current} done={outcome === "done"} runId={runId} />
+        <ProgressPanel progress={progress} idx={idx} elapsed={elapsed} sinceUpdate={sinceUpdate} gridObs={gridObs.current} done={outcome === "done"} runId={runId} resultsHref={resultsPath(runId)} />
       ) : (
         <section className={cx(surface, "px-6 py-6")}>
           <p className="text-[14px] text-white/75">{fetchError ? "Waiting for the optimization service…" : "Connecting to the optimization service…"}</p>
@@ -232,6 +239,12 @@ export default function RunProgressPage() {
       {progress && fetchError && running ? <p className="text-[12.5px] text-amber-200/80">Connection problem: {fetchError}. Showing the last reported state; retrying.</p> : null}
 
       {running ? <p className="text-[12.5px] text-white/40">You can leave this page; the run continues on the server and can be reopened from Run history.</p> : null}
+      {pilot ? (
+        <OptimizerProgressAssist
+          phase={outcome}
+          error={outcome === "failed" || outcome === "cancelled" ? progress?.error_message || (outcome === "cancelled" ? "Stopped before results were written. No partial results are shown." : "No error message was reported.") : null}
+        />
+      ) : null}
     </div>
   );
 }
@@ -299,6 +312,7 @@ function ProgressPanel({
   gridObs,
   done,
   runId,
+  resultsHref,
 }: {
   progress: ProgressResponse;
   idx: number;
@@ -307,6 +321,7 @@ function ProgressPanel({
   gridObs: { step: number; at: number }[];
   done: boolean;
   runId: string;
+  resultsHref: string;
 }) {
   const total = p.total_steps ?? null;
   const step = typeof p.step === "number" ? p.step : null;
@@ -335,7 +350,7 @@ function ProgressPanel({
           <div className="mt-5 space-y-4 pl-3.5">
             <p className="text-[14.5px] leading-relaxed text-white/80">{done ? "Opening results…" : stage ? STAGE_DETAIL[stage.id] : `Reported phase: ${p.phase}`}</p>
             {done ? (
-              <Link to={`/products/labeling-optimizer/results/${runId}`} className={btn}>
+              <Link to={resultsHref} className={btn}>
                 View results
               </Link>
             ) : percent != null ? (
@@ -372,9 +387,15 @@ function ProgressPanel({
             sub={remaining != null ? "From the optimizer's measured cell rate; exports and audit not included" : idx > 1 ? "Grid search finished" : stale && measurable ? "Withheld: no update from the optimizer for over 30 s" : "Needs two progress updates during the grid search"}
           />
           <Figure
-            label="Cells evaluated"
+            label="Cells simulated"
             value={evaluated != null ? evaluated.toLocaleString("en-US") : "—"}
-            sub={total != null ? `of ${total.toLocaleString("en-US")} TP × SL × horizon cells` : undefined}
+            sub={
+              p.eligible != null
+                ? `${p.eligible.toLocaleString("en-US")} eligible · ${p.finite_scored != null ? `${p.finite_scored.toLocaleString("en-US")} finite` : "finite count recorded"} · simulated cells are not all ranked`
+                : total != null
+                  ? `of ${total.toLocaleString("en-US")} TP × SL × horizon cells. Eligibility is applied after the grid.`
+                  : undefined
+            }
           />
           <Figure label="Current best" value="—" sub="Not reported while the run is in progress; shown on the results page." />
         </div>

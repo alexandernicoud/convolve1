@@ -1,18 +1,19 @@
-/** Persist "don't show the Manage starting screen again". */
-export const HIDE_RESEARCH_START_KEY = "convolve:hide-research-start";
+/** Persist "don't show the Manage starting screen again" for one account. */
+import { accountStorageKey, adoptOwnedValue, readAccountValue, writeAccountValue } from "@/session/accountStorage";
 
-export function readHideResearchStart(): boolean {
-  try {
-    return localStorage.getItem(HIDE_RESEARCH_START_KEY) === "1";
-  } catch {
-    return false;
-  }
+const NAME = "hide-research-start";
+
+export function hideResearchStartKey(accountId: string): string {
+  return accountStorageKey(accountId, NAME);
 }
 
-export function writeHideResearchStart(v: boolean): void {
-  try {
-    localStorage.setItem(HIDE_RESEARCH_START_KEY, v ? "1" : "0");
-  } catch {
-    /* ignore */
-  }
+export function readHideResearchStart(accountId: string | null | undefined): boolean {
+  if (!accountId) return false;
+  adoptOwnedValue(accountId, NAME, `convolve:hide-research-start:${accountId}`);
+  return readAccountValue(accountId, NAME) === "1";
+}
+
+export function writeHideResearchStart(accountId: string | null | undefined, v: boolean): void {
+  if (!accountId) return;
+  writeAccountValue(accountId, NAME, v ? "1" : "0");
 }

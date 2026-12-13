@@ -2,6 +2,7 @@ import { useState, useEffect } from "react";
 import { Download, RotateCcw, ArrowRight, Play, Eye, Zap } from "lucide-react";
 import { Link } from "react-router-dom";
 import ToolLayout from "@/components/ToolLayout";
+import { NumericInput } from "@/components/forms/NumericInput";
 import { trainerApi, ApiError, type TrainerRunRequest } from "@/lib/api";
 
 interface TrainerConfig {
@@ -272,69 +273,32 @@ export default function TrainerTechnicalPage() {
           <h3 className="text-sm font-semibold text-[#F5F5F5]">Custom Configuration</h3>
 
           <div className="grid grid-cols-2 gap-4">
-            <div>
-              <label className="block text-sm text-[#F5F5F5]/62 mb-2">Image Height</label>
-              <input
-                type="number"
-                min="32"
-                max="1024"
-                value={config.image_height}
-                onChange={(e) => setConfig({ ...config, image_height: parseInt(e.target.value) || 224 })}
-                className="w-full px-3 py-2 bg-[#0a0a0a]/60 border border-white/8 rounded-lg text-[#F5F5F5] focus:border-white/30 focus:ring-1 focus:ring-white/50"
-              />
-            </div>
-            <div>
-              <label className="block text-sm text-[#F5F5F5]/62 mb-2">Image Width</label>
-              <input
-                type="number"
-                min="32"
-                max="1024"
-                value={config.image_width}
-                onChange={(e) => setConfig({ ...config, image_width: parseInt(e.target.value) || 224 })}
-                className="w-full px-3 py-2 bg-[#0a0a0a]/60 border border-white/8 rounded-lg text-[#F5F5F5] focus:border-white/30 focus:ring-1 focus:ring-white/50"
-              />
-            </div>
-            <div>
-              <label className="block text-sm text-[#F5F5F5]/62 mb-2">Batch Size</label>
-              <input
-                type="number"
-                min="1"
-                value={config.batch_size}
-                onChange={(e) => setConfig({ ...config, batch_size: parseInt(e.target.value) || 16 })}
-                className="w-full px-3 py-2 bg-[#0a0a0a]/60 border border-white/8 rounded-lg text-[#F5F5F5] focus:border-white/30 focus:ring-1 focus:ring-white/50"
-              />
-            </div>
-            <div>
-              <label className="block text-sm text-[#F5F5F5]/62 mb-2">Epochs</label>
-              <input
-                type="number"
-                min="1"
-                value={config.epochs}
-                onChange={(e) => setConfig({ ...config, epochs: parseInt(e.target.value) || 30 })}
-                className="w-full px-3 py-2 bg-[#0a0a0a]/60 border border-white/8 rounded-lg text-[#F5F5F5] focus:border-white/30 focus:ring-1 focus:ring-white/50"
-              />
-            </div>
-            <div>
-              <label className="block text-sm text-[#F5F5F5]/62 mb-2">Val Split</label>
-              <input
-                type="number"
-                step="0.1"
-                min="0"
-                max="0.9"
-                value={config.val_split}
-                onChange={(e) => setConfig({ ...config, val_split: parseFloat(e.target.value) || 0.2 })}
-                className="w-full px-3 py-2 bg-[#0a0a0a]/60 border border-white/8 rounded-lg text-[#F5F5F5] focus:border-white/30 focus:ring-1 focus:ring-white/50"
-              />
-            </div>
-            <div>
-              <label className="block text-sm text-[#F5F5F5]/62 mb-2">Random Seed</label>
-              <input
-                type="number"
-                value={config.random_seed}
-                onChange={(e) => setConfig({ ...config, random_seed: parseInt(e.target.value) || 7 })}
-                className="w-full px-3 py-2 bg-[#0a0a0a]/60 border border-white/8 rounded-lg text-[#F5F5F5] focus:border-white/30 focus:ring-1 focus:ring-white/50"
-              />
-            </div>
+            {(
+              [
+                ["Image Height", "image_height", { min: 32, max: 1024, integer: true }],
+                ["Image Width", "image_width", { min: 32, max: 1024, integer: true }],
+                ["Batch Size", "batch_size", { min: 1, integer: true }],
+                ["Epochs", "epochs", { min: 1, integer: true }],
+                ["Val Split", "val_split", { min: 0, max: 0.9 }],
+                ["Random Seed", "random_seed", { integer: true }],
+              ] as const
+            ).map(([label, key, attrs]) => (
+              <div key={key}>
+                <label className="mb-2 block text-sm text-[#F5F5F5]/62">{label}</label>
+                <NumericInput
+                  value={config[key]}
+                  min={"min" in attrs ? attrs.min : undefined}
+                  max={"max" in attrs ? attrs.max : undefined}
+                  integer={"integer" in attrs && attrs.integer}
+                  emptyAs="restore"
+                  onChange={(v) => {
+                    if (v == null) return;
+                    setConfig({ ...config, [key]: v });
+                  }}
+                  className="w-full rounded-lg border border-white/8 bg-[#0a0a0a]/60 px-3 py-2 text-[#F5F5F5] focus:border-white/30 focus:ring-1 focus:ring-white/50"
+                />
+              </div>
+            ))}
           </div>
         </div>
       )}

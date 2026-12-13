@@ -6,6 +6,8 @@ import type { ExperimentKind } from "./api";
 import { useLab } from "./components";
 import { allZeroCounts, diagnose, GUIDED_PARAMS, improveLink, type DiagState, type Diagnostic, type LabResults } from "./diagnostics";
 import { isActive } from "./lib";
+import { BalancedRows } from "@/features/workspace/layout";
+import { toArchive } from "@/features/research/pilotRoutes";
 
 const KINDS: ExperimentKind[] = ["atlas", "sensitivity", "faithfulness", "features", "embedding", "stability"];
 
@@ -28,7 +30,7 @@ const STATE: Record<DiagState, { label: string; cls: string }> = {
   unavailable: { label: "Not available", cls: "border-white/[0.1] text-white/40" },
 };
 
-export default function DiagnosticsView() {
+export default function DiagnosticsView({ pilot = false }: { pilot?: boolean }) {
   const { context, ref, sessionId, session, run, goTab } = useLab();
   const [busy, setBusy] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
@@ -80,19 +82,35 @@ export default function DiagnosticsView() {
         {sessionId == null ? <p className="mt-3 text-[13px] text-white/45">The first experiment creates a lab session for this model and dataset.</p> : null}
       </Panel>
 
-      <div className="grid gap-4 lg:grid-cols-2">
-        {diags.map((d) => (
-          <DiagnosticCard
-            key={d.id}
-            d={d}
-            running={d.kinds.some(live)}
-            busy={busy === d.id}
-            onRun={() => void start([d.kinds[0]], d.id)}
-            onOpen={() => goTab(d.tab)}
-            improveTo={d.improve ? improveLink(ref.model_kind, ref.model_id, sessionId, d.improve.preset) : null}
-          />
-        ))}
-      </div>
+      {pilot ? (
+        <BalancedRows min={280} gap={8} max={2}>
+          {diags.map((d) => (
+            <DiagnosticCard
+              key={d.id}
+              d={d}
+              running={d.kinds.some(live)}
+              busy={busy === d.id}
+              onRun={() => void start([d.kinds[0]], d.id)}
+              onOpen={() => goTab(d.tab)}
+              improveTo={d.improve ? improveLink(ref.model_kind, ref.model_id, sessionId, d.improve.preset) : null}
+            />
+          ))}
+        </BalancedRows>
+      ) : (
+        <div className="grid gap-4 lg:grid-cols-2">
+          {diags.map((d) => (
+            <DiagnosticCard
+              key={d.id}
+              d={d}
+              running={d.kinds.some(live)}
+              busy={busy === d.id}
+              onRun={() => void start([d.kinds[0]], d.id)}
+              onOpen={() => goTab(d.tab)}
+              improveTo={d.improve ? toArchive(improveLink(ref.model_kind, ref.model_id, sessionId, d.improve.preset) || "") || null : null}
+            />
+          ))}
+        </div>
+      )}
 
       <AllZeroNote zeros={zeros} />
     </div>
@@ -103,7 +121,7 @@ function DiagnosticCard({ d, running, busy, onRun, onOpen, improveTo }: { d: Dia
   const st = STATE[d.state];
   const canRun = d.state === "missing" || d.state === "rerun";
   return (
-    <article className={cx(surface, "flex flex-col gap-3 px-5 py-4")}>
+    <article className={cx(surface, "flex h-full flex-col gap-3 px-5 py-4")}>
       <header className="flex items-start justify-between gap-3">
         <h3 className="text-[15px] font-medium leading-snug text-white">{d.title}</h3>
         <span className={cx("shrink-0 rounded-md border px-1.5 py-0.5 text-[11.5px]", st.cls)}>{running ? "Running…" : st.label}</span>

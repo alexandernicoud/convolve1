@@ -72,11 +72,35 @@ export function isoDateString(d: Date): string {
   return `${y}-${m}-${day}`;
 }
 
+/** Inclusive calendar-year bounds for user-entered generator / research dates. */
+export const ISO_DATE_MIN_YEAR = 1900;
+export const ISO_DATE_MAX_YEAR = 2100;
+
+/**
+ * True when `s` is YYYY-MM-DD with a plausible year (rejects mid-edit values like 0002-…).
+ * Does not mutate or rewrite any paired date.
+ */
+export function isPlausibleIsoDate(s: string): boolean {
+  if (!s || !/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+  const y = Number(s.slice(0, 4));
+  return Number.isInteger(y) && y >= ISO_DATE_MIN_YEAR && y <= ISO_DATE_MAX_YEAR;
+}
+
+/**
+ * Parse a calendar ISO date as a local midnight Date.
+ * Rejects malformed strings, impossible days (e.g. 2024-02-31), and years outside 1900–2100.
+ * Uses setFullYear so years 0–99 are not remapped to 1900–1999.
+ */
 export function parseIsoDate(s: string): Date | null {
-  if (!s || !/^\d{4}-\d{2}-\d{2}$/.test(s)) return null;
+  if (!isPlausibleIsoDate(s)) return null;
   const [y, m, d] = s.split("-").map(Number);
-  if (!y || !m || !d) return null;
-  return startOfLocalDay(new Date(y, m - 1, d));
+  if (!Number.isFinite(y) || !Number.isFinite(m) || !Number.isFinite(d)) return null;
+  if (m < 1 || m > 12 || d < 1 || d > 31) return null;
+  const dt = new Date(0);
+  dt.setFullYear(y, m - 1, d);
+  dt.setHours(0, 0, 0, 0);
+  if (dt.getFullYear() !== y || dt.getMonth() !== m - 1 || dt.getDate() !== d) return null;
+  return dt;
 }
 
 const PAST_TIMELINE_START_YEAR = 1960;

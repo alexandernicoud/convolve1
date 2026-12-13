@@ -1,9 +1,9 @@
-import { useMemo, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import Plot from "react-plotly.js";
 import type { Data, PlotMouseEvent } from "plotly.js";
 import { btnSm, cx } from "@/features/review/components/primitives";
-import { cellProfile, classifyRegion, fmtFrac, fmtPct, maxAbs, nearestIndex, neighbourhood2D, percentileInSlice, REGION_COPY, signedLog, signedLogTicks, sliceFor, type Model, type Tone } from "../lib";
-import { axis, baseLayout, Card, DIVERGING, horizonAxis, Legend, MethodTag, PLOT_CONFIG, Segmented, SEQUENTIAL, T, TONE_TEXT, Unavailable } from "../ui";
+import { cellProfile, classifyRegion, fmtFrac, fmtPct, formatScore, LEGACY_SCORE, maxAbs, nearestIndex, neighbourhood2D, percentileInSlice, REGION_COPY, signedLog, signedLogTicks, sliceFor, type Model, type ScoreMeta, type Tone } from "../lib";
+import { axis, baseLayout, Card, horizonAxis, Legend, MethodTag, palette, PLOT_CONFIG, Segmented, TONE_TEXT, Unavailable } from "../ui";
 import { useResults } from "../state";
 import { RANK_MODES, type RankMode } from "../research";
 import { CandidateTable, CellDiagnostics, GenerateDatasetLink } from "./ResearchPanels";
@@ -27,7 +27,7 @@ function signTone(v: number | null | undefined): Tone {
 }
 
 function SurfaceExplorer() {
-  const { surface: s, model, setModel, hIndex, setHIndex, cell, setCell, bestIdx, goTab, rankMode, setRankMode, research, candidates } = useResults();
+  const { surface: s, model, setModel, hIndex, setHIndex, cell, setCell, bestIdx, goTab, rankMode, setRankMode, research, candidates, pilot } = useResults();
   const surface = s!;
   const effModel: Model = model === "mtm" && !surface.mtm ? "label" : model;
   const otherModel: Model = effModel === "label" ? "mtm" : "label";
@@ -39,12 +39,16 @@ function SurfaceExplorer() {
   const ticks = useMemo(() => signedLogTicks(limit), [limit]);
   const h = surface.horizons[hIndex]!;
 
+  const score = surface.score ?? LEGACY_SCORE;
+  const activeScore: ScoreMeta = effModel === "mtm" ? { ...LEGACY_SCORE, label: "Market-valued CAGR" } : score;
+  const otherScore: ScoreMeta = effModel === "mtm" ? score : { ...LEGACY_SCORE, label: "Market-valued CAGR" };
   const scoreGrid = rankMode !== "profitability" ? research?.metrics[rankMode]?.[hIndex] ?? null : null;
   const shareGrid = research?.metrics.label1_share?.[hIndex] ?? null;
   const samplesGrid = research?.metrics.samples?.[hIndex] ?? null;
+  const lower = !scoreGrid && activeScore.lower_is_better === true;
   const zLog = useMemo(
-    () => (scoreGrid ? scoreGrid.map((row) => row.slice()) : grid?.map((row) => row.map((v) => (v == null ? null : signedLog(v)))) ?? []),
-    [grid, scoreGrid],
+    () => (scoreGrid ? scoreGrid.map((row) => row.slice()) : grid?.map((row) => row.map((v) => (v == null ? null : signedLog(lower ? -v : v)))) ?? []),
+    [grid, scoreGrid, lower],
   );
   const customdata = useMemo(
     () =>
@@ -55,9 +59,11 @@ function SurfaceExplorer() {
           scoreGrid?.[si]?.[ti] ?? NaN,
           shareGrid?.[si]?.[ti] != null ? shareGrid[si]![ti]! * 100 : NaN,
           samplesGrid?.[si]?.[ti] ?? NaN,
+          v == null ? "Simulated, not ranked. Not a measured zero." : formatScore(activeScore, v),
+          other?.[si]?.[ti] == null ? "—" : formatScore(otherScore, other[si]![ti]),
         ]),
       ) ?? [],
-    [grid, other, scoreGrid, shareGrid, samplesGrid],
+    [grid, other, scoreGrid, shareGrid, samplesGrid, activeScore, otherScore],
   );
   const scoreName = RANK_MODES.find((m) => m.value === rankMode)!.label;
 
@@ -71,6 +77,38 @@ function SurfaceExplorer() {
 
   const profLabel = cellProfile(surface, "label", sel.si, sel.ti);
   const profMtm = surface.mtm ? cellProfile(surface, "mtm", sel.si, sel.ti) : [];
+  const { theme, diverging, sequential } = palette(pilot);
+  const scale = scoreGrid ? sequential : diverging;
+  const bothProfiles = score.kind === "cagr" && profMtm.length > 0;
+  const profileLabel = pilot && !bothProfiles ? theme.mtm : theme.label;
+  const plotRef = useRef<HTMLDivElement>(null);
+  const [plotH, setPlotH] = useState(420);
+  useEffect(() => {
+    if (!pilot) return;
+    const measure = () => {
+      const el = plotRef.current;
+      if (!el) return;
+      let scroller: HTMLElement | null = el.parentElement;
+      while (scroller) {
+        const s = getComputedStyle(scroller);
+        if ((s.overflowY === "auto" || s.overflowY === "scroll") && scroller.scrollHeight > scroller.clientHeight + 8) break;
+        scroller = scroller.parentElement;
+      }
+      const rect = el.getBoundingClientRect();
+      const naturalTop = scroller ? rect.top + scroller.scrollTop : rect.top + window.scrollY;
+      const bottom = scroller ? scroller.getBoundingClientRect().bottom : window.innerHeight;
+      const room = bottom - naturalTop - 36;
+      const next = Math.max(300, Math.min(640, Math.round(room)));
+      setPlotH((cur) => (cur === next ? cur : next));
+    };
+    measure();
+    const frame = requestAnimationFrame(measure);
+    window.addEventListener("resize", measure);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.removeEventListener("resize", measure);
+    };
+  }, [pilot]);
 
   const traces: Data[] = [
     {
@@ -79,35 +117,36 @@ function SurfaceExplorer() {
       y: slPct,
       z: zLog,
       customdata: customdata as unknown as number[][],
-      colorscale: scoreGrid ? SEQUENTIAL : DIVERGING,
+      colorscale: scale,
       zmin: scoreGrid ? 0 : -signedLog(limit),
       zmax: scoreGrid ? 100 : signedLog(limit),
       xgap: 1,
       ygap: 1,
+      hoverongaps: true,
       hovertemplate:
-        `TP %{x:.2f}% · SL %{y:.2f}% · ${h} d` +
+        `TP %{x:.2f}% · SL %{y:.2f}% · ${h} bars` +
         (scoreGrid ? `<br>${scoreName}: %{customdata[2]:.0f} / 100` : "") +
-        `<br>${MODEL_LABEL[effModel]}: %{customdata[0]:.1f}% CAGR` +
-        (other ? `<br>${MODEL_LABEL[otherModel]}: %{customdata[1]:.1f}%` : "") +
+        `<br>${activeScore.label}: %{customdata[5]}` +
+        (other ? `<br>${otherScore.label}: %{customdata[6]}` : "") +
         (shareGrid ? "<br>Label 1: %{customdata[3]:.0f}% of %{customdata[4]:,} samples" : "") +
         "<extra></extra>",
       colorbar: scoreGrid
         ? {
-            title: { text: `${scoreName} (0–100)`, side: "right", font: { size: 11, color: T.title } },
+            title: { text: `${scoreName} (0–100)`, side: "right", font: { size: 11, color: theme.title } },
             thickness: 9,
             len: 0.9,
             outlinewidth: 0,
             tickvals: [0, 25, 50, 75, 100],
-            tickfont: { size: 10.5, color: T.tick },
+            tickfont: { size: 10.5, color: theme.tick },
           }
         : {
-            title: { text: "CAGR (signed log scale)", side: "right", font: { size: 11, color: T.title } },
+            title: { text: activeScore.kind === "cagr" ? "CAGR (signed log scale)" : activeScore.label, side: "right", font: { size: 11, color: theme.title } },
             thickness: 9,
             len: 0.9,
             outlinewidth: 0,
             tickvals: ticks.vals,
             ticktext: ticks.text,
-            tickfont: { size: 10.5, color: T.tick },
+            tickfont: { size: 10.5, color: theme.tick },
           },
     } as Data,
   ];
@@ -126,7 +165,7 @@ function SurfaceExplorer() {
     mode: "markers",
     x: [tpPct[sel.ti]],
     y: [slPct[sel.si]],
-    marker: { symbol: "square-open", size: 17, color: T.select, line: { width: 2 } },
+    marker: { symbol: "square-open", size: 17, color: theme.select, line: { width: 2 } },
     hoverinfo: "skip",
   });
 
@@ -140,17 +179,21 @@ function SurfaceExplorer() {
   };
 
   const profileTraces: Data[] = [
-    { type: "scatter", mode: "lines", x: surface.horizons, y: profLabel, name: "Label payoff", line: { color: T.label, width: 1.5, dash: "dash" }, hovertemplate: "%{x} d · %{y:.1f}%<extra>Label payoff</extra>" },
+    { type: "scatter", mode: "lines", x: surface.horizons, y: profLabel, name: score.label, customdata: profLabel.map((v) => formatScore(score, v)), line: { color: profileLabel, width: 1.5, dash: "dash" }, hovertemplate: `%{x} bars · %{customdata}<extra>${score.label}</extra>` },
   ];
-  if (profMtm.length) {
-    profileTraces.push({ type: "scatter", mode: "lines", x: surface.horizons, y: profMtm, name: "Market-valued", line: { color: T.mtm, width: 1.6 }, hovertemplate: "%{x} d · %{y:.1f}%<extra>Market-valued</extra>" });
+  if (bothProfiles) {
+    profileTraces.push({ type: "scatter", mode: "lines", x: surface.horizons, y: profMtm, name: "Market-valued", line: { color: theme.mtm, width: 1.6 }, hovertemplate: "%{x} bars · %{y:.1f}%<extra>Market-valued CAGR</extra>" });
   }
 
   return (
     <div id="tp-sl-heatmap" className="scroll-mt-24">
       <Card
         title="TP × SL score at a fixed horizon"
-        note={`Each cell is one take-profit / stop-loss pair at the chosen holding horizon, coloured by its ${scoreGrid ? `${scoreName.toLowerCase()} score (0–100)` : `${MODEL_LABEL[effModel].toLowerCase()} CAGR`}. Scores are in-sample${candidates?.periods.evaluation ? " (research period)" : ""}.`}
+        note={
+          pilot
+            ? `Recorded take-profit × stop-loss at this horizon, coloured by ${scoreGrid ? `${scoreName.toLowerCase()} (0–100)` : activeScore.label}. A blank cell was simulated and not ranked. It is not a measured zero.`
+            : `Each cell is one take-profit / stop-loss pair at this horizon, coloured by ${scoreGrid ? `${scoreName.toLowerCase()} (0–100)` : activeScore.label}. A blank cell was simulated and not ranked. It is not a measured zero. Scores are in-sample${candidates?.periods.evaluation ? " (research period)" : ""}.`
+        }
         aside={
           <>
             {candidates ? (
@@ -166,8 +209,8 @@ function SurfaceExplorer() {
               value={effModel}
               onChange={setModel}
               options={[
-                { value: "label", label: "Label payoff", title: "The optimizer's own objective: expiries booked at 0%" },
-                { value: "mtm", label: "Market-valued", disabled: !surface.mtm, title: surface.mtm ? "Audit: expiries valued at the close" : "Not available for this run" },
+                { value: "label", label: score.kind === "cagr" ? "Label payoff" : score.label, title: score.definition ?? "The objective that ranked this run" },
+                { value: "mtm", label: "Market-valued", disabled: !surface.mtm, title: surface.mtm ? "CAGR with expiries valued at the close. This does not re-rank the run." : "Not available for this run" },
               ]}
             />
           </>
@@ -186,7 +229,7 @@ function SurfaceExplorer() {
               aria-label="Holding horizon"
             />
             <span className="w-16 shrink-0 text-right font-digits text-[13px] tabular-nums text-white">
-              {h} day{h === 1 ? "" : "s"}
+              {h} bar{h === 1 ? "" : "s"}
             </span>
           </label>
           <div className="flex items-center gap-1.5">
@@ -214,9 +257,9 @@ function SurfaceExplorer() {
           ) : null}
         </div>
 
-        <div className="mt-3 grid gap-5 lg:grid-cols-[minmax(0,1fr)_300px]">
+        <div className={pilot ? "mt-3 grid items-stretch gap-3 lg:grid-cols-[minmax(0,1fr)_20rem]" : "mt-3 grid gap-5 lg:grid-cols-[minmax(0,1fr)_300px]"}>
           <div className="min-w-0 overflow-x-auto">
-            <div className="h-[360px] min-w-[420px] sm:h-[420px]">
+            <div ref={plotRef} className={pilot ? "min-w-[420px]" : "h-[360px] min-w-[420px] sm:h-[420px]"} style={pilot ? { height: plotH } : undefined}>
               <Plot
                 data={traces}
                 layout={baseLayout({
@@ -235,31 +278,32 @@ function SurfaceExplorer() {
               <Legend
                 items={[
                   { label: `highest ${RANK_LABEL[rankMode]}`, color: "#fff", kind: "star" },
-                  { label: "selected", color: T.select, kind: "ring" },
+                  { label: "selected", color: theme.select, kind: "ring" },
                 ]}
               />
               <span className="inline-flex items-center gap-1.5">
                 <span
                   className="inline-block h-2 w-8 rounded-sm"
-                  style={{ background: `linear-gradient(90deg, ${(scoreGrid ? SEQUENTIAL : DIVERGING).map(([p, c]) => `${c} ${p * 100}%`).join(", ")})` }}
+                  style={{ background: `linear-gradient(90deg, ${scale.map(([p, c]) => `${c} ${p * 100}%`).join(", ")})` }}
                 />
-                {scoreGrid ? "0 · 100" : "loss · 0 · gain"}
+                {scoreGrid ? "0 · 100" : lower ? "worse · better" : score.kind === "cagr" ? "loss · 0 · gain" : "lower · higher"}
               </span>
             </div>
           </div>
 
-          <div className="flex min-w-0 flex-col gap-3">
+          <div className={pilot ? "flex min-h-0 min-w-0 flex-col gap-3" : "flex min-w-0 flex-col gap-3"}>
             <div className="rounded-lg border border-white/[0.08] p-3.5">
               <div className="flex items-center justify-between gap-2">
                 <p className="text-[12.5px] text-white/45">Selected cell</p>
                 {isBest ? <MethodTag>Highest {rankMode === "profitability" ? "score" : RANK_LABEL[rankMode]}</MethodTag> : null}
               </div>
               <p className="mt-1.5 font-digits text-[14px] tabular-nums text-white">
-                TP {fmtFrac(surface.tp[sel.ti])} · SL {fmtFrac(surface.sl[sel.si])} · {h} d
+                TP {fmtFrac(surface.tp[sel.ti])} · SL {fmtFrac(surface.sl[sel.si])} · {h} bar{h === 1 ? "" : "s"}
               </p>
+              {selVal == null ? <p className="mt-2 text-[12px] leading-relaxed text-white/55">This cell was simulated and is not eligible. It is not the recommended configuration.</p> : null}
               <dl className="mt-2.5 space-y-1.5 text-[12.5px]">
-                <Row k={`${MODEL_LABEL[effModel]} CAGR`} v={fmtPct(selVal, 1, true)} tone={signTone(selVal)} />
-                {other ? <Row k={`${MODEL_LABEL[otherModel]} CAGR`} v={fmtPct(selOther, 1, true)} tone={signTone(selOther)} /> : null}
+                <Row k={activeScore.label} v={formatScore(activeScore, selVal)} tone={signTone(selVal)} />
+                {other ? <Row k={otherScore.label} v={formatScore(otherScore, selOther)} tone={signTone(selOther)} /> : null}
                 <Row k="Beats share of this slice" v={selPct != null ? `${selPct.toFixed(0)}%` : "—"} />
                 <Row k="Neighbours at this horizon" v={selNb ? `${Math.round(selNb.median_ratio * 100)}% of cell` : "—"} />
                 <Row k="Shape at this horizon" v={REGION_COPY[selRegion].label} tone={selRegion === "isolated" ? "bad" : "neutral"} />
@@ -270,19 +314,19 @@ function SurfaceExplorer() {
                 Locate in 3D search space →
               </button>
             </div>
-            <div className="rounded-lg border border-white/[0.08] p-3.5">
+            <div className={pilot ? "flex min-h-0 flex-1 flex-col rounded-lg border border-white/[0.08] p-3.5" : "rounded-lg border border-white/[0.08] p-3.5"}>
               <div className="flex items-center justify-between">
                 <p className="text-[12.5px] text-white/45">This cell across horizons</p>
                 <span className="text-[11.5px] text-white/35">click to jump</span>
               </div>
-              <div className="mt-1 h-[160px]">
+              <div className={pilot ? "mt-1 min-h-[10rem] flex-1" : "mt-1 h-[160px]"}>
                 <Plot
                   data={profileTraces}
                   layout={baseLayout({
                     margin: { l: 44, r: 6, t: 6, b: 30 },
-                    xaxis: axis("", horizonAxis(surface.horizons, { tickfont: { size: 10, color: T.tick } })),
-                    yaxis: axis("", { tickfont: { size: 10, color: T.tick }, ticksuffix: "%" }),
-                    shapes: [{ type: "line", xref: "x", yref: "paper", x0: h, x1: h, y0: 0, y1: 1, line: { color: T.select, width: 1, dash: "dot" } }],
+                    xaxis: axis("", horizonAxis(surface.horizons, { tickfont: { size: 10, color: theme.tick } })),
+                    yaxis: axis("", { tickfont: { size: 10, color: theme.tick }, ...(score.kind === "cagr" ? { ticksuffix: "%" } : {}) }),
+                    shapes: [{ type: "line", xref: "x", yref: "paper", x0: h, x1: h, y0: 0, y1: 1, line: { color: theme.select, width: 1, dash: "dot" } }],
                     hovermode: "x unified",
                   })}
                   config={PLOT_CONFIG}
@@ -294,11 +338,11 @@ function SurfaceExplorer() {
               <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
                 <Legend
                   items={[
-                    { label: "Label payoff", color: T.label, dash: "dash" },
-                    ...(profMtm.length ? [{ label: "Market-valued", color: T.mtm }] : []),
+                    { label: score.label, color: profileLabel, dash: "dash" },
+                    ...(bothProfiles ? [{ label: "Market-valued CAGR", color: theme.mtm }] : []),
                   ]}
                 />
-                <span className="text-[11.5px] text-white/35">Horizon (days{surface.horizons.length > 20 ? ", log" : ""})</span>
+                <span className="text-[11.5px] text-white/35">Horizon (bars{surface.horizons.length > 20 ? ", log" : ""})</span>
               </div>
             </div>
           </div>

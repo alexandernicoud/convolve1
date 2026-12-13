@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { captureSession, sessionOwns } from "@/session/lifecycle";
+import { useSessionGeneration } from "@/session/useSession";
 import { fetchFleet, type FleetPayload, type FleetRange } from "./api";
 
 const POLL_MS = 15_000;
@@ -29,6 +31,8 @@ async function loadFixture(name: string, range: FleetRange): Promise<FleetPayloa
 
 /** Polls the fleet endpoint, keeps the last good payload on failure and backs off while failing. */
 export function useFleet(range: FleetRange): FleetState {
+  const generation = useSessionGeneration();
+  const [held, setHeld] = useState(generation);
   const [data, setData] = useState<FleetPayload | null>(null);
   const [okAt, setOkAt] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -42,12 +46,14 @@ export function useFleet(range: FleetRange): FleetState {
   const loadedOnce = useRef(false);
 
   const run = useCallback(async () => {
+    const stamp = captureSession();
     const my = ++seq.current;
     if (timer.current) clearTimeout(timer.current);
     try {
       if (failAfterFirst && loadedOnce.current) throw new Error("Simulated API failure (dev fixture)");
       const p = fixture ? await loadFixture(fixture, range) : await fetchFleet(range);
-      if (my !== seq.current) return;
+      if (my !== seq.current || !sessionOwns(stamp)) return;
+      setHeld(stamp.generation);
       setData(p);
       setOkAt(Date.now());
       setError(null);
@@ -55,7 +61,7 @@ export function useFleet(range: FleetRange): FleetState {
       failures.current = 0;
       loadedOnce.current = true;
     } catch (e) {
-      if (my !== seq.current) return;
+      if (my !== seq.current || !sessionOwns(stamp)) return;
       failures.current += 1;
       setError(e instanceof Error ? e.message.slice(0, 200) : "Request failed");
       setErrorAt(Date.now());
@@ -66,7 +72,7 @@ export function useFleet(range: FleetRange): FleetState {
         if (!fixture || failAfterFirst) timer.current = setTimeout(run, failAfterFirst ? 3000 : delay);
       }
     }
-  }, [range, fixture, failAfterFirst]);
+  }, [range, fixture, failAfterFirst, generation]);
 
   useEffect(() => {
     setLoading(true);
@@ -75,7 +81,16 @@ export function useFleet(range: FleetRange): FleetState {
       seq.current += 1;
       if (timer.current) clearTimeout(timer.current);
     };
-  }, [run]);
+  }, [run, generation]);
 
-  return { data, okAt, error, errorAt, loading, fixture, refresh: () => void run() };
+  const visible = held === generation;
+  return {
+    data: visible ? data : null,
+    okAt: visible ? okAt : null,
+    error: visible ? error : null,
+    errorAt: visible ? errorAt : null,
+    loading: visible ? loading : true,
+    fixture,
+    refresh: () => void run(),
+  };
 }

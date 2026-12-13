@@ -2,7 +2,7 @@ import type { TrainerProgressResponse, TrainingSession } from "@/lib/api";
 
 export type ApiStatus = "running" | "done" | "failed" | "cancelled" | string;
 
-export const TERMINAL_STATUSES = new Set(["done", "failed", "cancelled"]);
+export const TERMINAL_STATUSES = new Set(["done", "succeeded", "failed", "cancelled", "interrupted"]);
 
 export const isTerminal = (status?: string | null) => !!status && TERMINAL_STATUSES.has(status);
 
@@ -35,9 +35,10 @@ export const STAGE_DETAIL: Record<string, string> = {
 export function stageOf(resp?: TrainerProgressResponse | null): string {
   if (!resp) return "preparing";
   if (resp.session?.stage) return resp.session.stage;
-  if (resp.status === "done") return "completed";
+  if (resp.status === "done" || resp.status === "succeeded") return "completed";
   if (resp.status === "failed") return "failed";
   if (resp.status === "cancelled") return "cancelled";
+  if (resp.status === "interrupted") return "failed";
   const phase = resp.progress?.phase;
   if (phase === "queued") return "queued";
   if (phase === "building") return "initializing";
@@ -148,10 +149,12 @@ export function nextPollDelay(failures: number, hidden: boolean): number {
 }
 
 /** Map API status onto the runs store vocabulary. */
-export function storeStatus(status: ApiStatus): "running" | "succeeded" | "failed" | "cancelled" | "queued" {
-  if (status === "done") return "succeeded";
+export function storeStatus(status: ApiStatus): "running" | "succeeded" | "failed" | "cancelled" | "interrupted" | "queued" {
+  if (status === "done" || status === "succeeded") return "succeeded";
   if (status === "failed") return "failed";
   if (status === "cancelled") return "cancelled";
+  if (status === "interrupted") return "interrupted";
+  if (status === "queued") return "queued";
   return "running";
 }
 
