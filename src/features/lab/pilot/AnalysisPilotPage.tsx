@@ -844,6 +844,7 @@ function Configure({
             </div>
           ) : null}
           {!(datasetId && !selectedDatasetRow && !inheritedDatasetCancelled) ? (
+          <>
           <select id="analysis-dataset" className={fieldClass} value={datasetId ?? ""} disabled={!selectedModel} onChange={(e) => onDataset(e.target.value || null)} aria-label="Dataset">
             <option value="">{selectedModel ? "Select a dataset…" : "Select a model first"}</option>
             {datasetId && !datasets.some((d) => d.dataset_id === datasetId) ? <option value={datasetId}>{datasetId}</option> : null}
@@ -856,6 +857,7 @@ function Configure({
           <button type="button" className={`${fieldSubtle} mt-2`} disabled={!selectedModel} onClick={() => setDatasetPickerOpen(true)}>
             Browse research library
           </button>
+          </>
           ) : null}
           <LazyResearchArtifactPicker
             open={datasetPickerOpen}

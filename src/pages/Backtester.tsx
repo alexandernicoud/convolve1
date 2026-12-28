@@ -2152,7 +2152,7 @@ const DEFAULT_MODEL_DERIVED_CONFIG = {
                           Upload local .keras
                         </button>
                       </div>
-                    )}
+                    ) : null}
 
                     {/* Subordinate manual fallback (secondary to research library picker) */}
                     {internalModels.length > 0 || (!pilot && trainerRunsFromActivity.length > 0) ? (
@@ -2328,7 +2328,7 @@ const DEFAULT_MODEL_DERIVED_CONFIG = {
                           {!selectedInternalModel ? "Select a model first" : testDataBusy ? "Generating…" : "Generate matching test set"}
                         </button>
                       </div>
-                    )}
+                    ) : null}
 
                     <LazyResearchArtifactPicker
                       open={datasetLibraryOpen}
