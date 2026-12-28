@@ -24,6 +24,7 @@ import {
 import { PilotInfo } from "./PilotInfo";
 import { PilotGroup, PilotSection } from "./PilotSection";
 import { WorkflowCue } from "@/features/workflow/navigator";
+import { NextRequiredTarget } from "@/features/workspace/nextRequired";
 
 const PILOT_PATH = "/tools/trainer";
 
@@ -267,6 +268,7 @@ function DatasetSources({ s }: { s: TrainerConfigState }) {
     : null;
 
   return (
+    <NextRequiredTarget id="dataset">
     <div className="space-y-3" data-tour="train-dataset" data-help="train-dataset">
       {ingestingGenZip && !manualUploadedDataset ? (
         <p className="flex items-center gap-2 rounded-lg border border-[#2E2E2E] bg-[#141414] px-3.5 py-3 text-[13.5px] text-[#FAFAFA]/70">
@@ -543,6 +545,7 @@ function DatasetSources({ s }: { s: TrainerConfigState }) {
         />
       ) : null}
     </div>
+    </NextRequiredTarget>
   );
 }
 

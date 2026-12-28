@@ -237,6 +237,11 @@ def charge_for_run(
     if expected is not None and cost > expected:
         raise PriceChanged(expected, cost)
     uid = _uuid(user_id)
+    from app.services.unlimited import is_unlimited
+
+    # Administrators bypass credit charging while remaining subject to global safety limits.
+    if is_unlimited(uid):
+        return 0
     if request_key:
         key = request_charge_key(uid, request_key)
         prior = db.query(CreditLedgerEntry.run_id).filter(CreditLedgerEntry.idempotency_key == key).first()
@@ -754,10 +759,28 @@ def summary(user_id: str, days: int = 30) -> Dict[str, Any]:
             if d in daily:
                 daily[d] += -delta
 
+        from app.services.unlimited import is_unlimited
+
+        unlimited = is_unlimited(uid)
+        balance = int(acct.balance) if acct else 0
+        beta_status = str((beta_state or {}).get("state") or "")
+        zero_reason = None
+        if not unlimited and balance <= 0:
+            if beta_status in ("pending", "registered"):
+                zero_reason = "awaiting_admission"
+            elif beta_status == "suspended":
+                zero_reason = "suspended"
+            elif policy_snap.admission_required() and beta_status != "admitted" and beta_status != "administrator":
+                zero_reason = "awaiting_admission"
+            else:
+                zero_reason = "exhausted"
+
         return {
             "mode": "enforce" if enforced() else "off",
             "billing_mode": config.BILLING_MODE,
-            "balance": int(acct.balance) if acct else 0,
+            "balance": balance,
+            "unlimited": unlimited,
+            "zero_credit_reason": zero_reason,
             "buckets": buckets,
             "plan": plan_state(db, uid),
             "beta_access": beta_state,
@@ -809,6 +832,10 @@ def quote(user_id: Optional[str], tool: str, params: Optional[Dict[str, Any]] = 
         "pricing": priced.as_dict(),
     }
     if user_id and enforced():
+        from app.services.unlimited import is_unlimited
+
+        unlimited = is_unlimited(user_id)
+        out["unlimited"] = unlimited
         ensure_allocations(user_id)
         db = SessionLocal()
         try:
@@ -816,9 +843,10 @@ def quote(user_id: Optional[str], tool: str, params: Optional[Dict[str, Any]] = 
             out["balance"] = int(acct.balance) if acct else 0
         finally:
             db.close()
-        out["sufficient"] = out["balance"] >= cost
+        out["sufficient"] = True if unlimited else out["balance"] >= cost
     else:
         out["sufficient"] = True
+        out["unlimited"] = False
     if user_id and billing_enabled():
         from app.billing import BillingError, entitlements
 
@@ -835,9 +863,12 @@ def quote(user_id: Optional[str], tool: str, params: Optional[Dict[str, Any]] = 
         finally:
             db.close()
     # Ask for confirmation on large runs, or on runs that would use most of the balance.
-    out["confirm"] = cost >= pricing.CONFIRM_ABOVE or (
-        out["balance"] is not None and cost > 0 and cost * 2 > out["balance"]
-    )
+    if out.get("unlimited"):
+        out["confirm"] = cost >= pricing.CONFIRM_ABOVE
+    else:
+        out["confirm"] = cost >= pricing.CONFIRM_ABOVE or (
+            out["balance"] is not None and cost > 0 and cost * 2 > out["balance"]
+        )
     return out
 
 

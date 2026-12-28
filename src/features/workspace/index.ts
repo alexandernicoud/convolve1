@@ -9,4 +9,5 @@ export { ConfigGroup, ConfigSection } from "./section";
 export { fieldClass, fieldHint, fieldLabel, fieldSubtle, KeyValueGrid, NumberField, OptionCard, SegmentedControl, WarningNote } from "./fields";
 export { WorkspaceInfo } from "./info";
 export { ExpandableCollection, type ExpandableCollectionProps, type ExpandablePreview } from "./collections";
+export { NextRequiredProvider, NextRequiredTarget, nextRequiredClass, useNextRequiredId, type NextRequiredStep } from "./nextRequired";
 export { GuidedHeaderSlots, GuidedNextAction, openAssistance, useGuided, useGuidedPublication, type GuidedDialog, type GuidedPublication, type ResearchLocation } from "./guided";

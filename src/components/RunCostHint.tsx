@@ -77,13 +77,15 @@ export function RunCostHint({ tool, params, className = "" }: Props) {
   const enforced = quote.mode === "enforce";
   const remainingAfter = quote.balance != null ? Math.max(quote.balance - quote.cost, 0) : null;
   const status = enforced
-    ? quote.sufficient
-      ? remainingAfter != null
-        ? `Run cost ${quote.cost} credits · ${remainingAfter} credits remaining`
-        : `Run cost ${quote.cost} credits`
-      : quote.balance != null
-        ? `Insufficient credits: requires ${quote.cost}, ${quote.balance} remaining.`
-        : "Insufficient credits for this run."
+    ? quote.unlimited
+      ? `Run cost ${quote.cost} credits · Unlimited`
+      : quote.sufficient
+        ? remainingAfter != null
+          ? `Run cost ${quote.cost} credits · ${remainingAfter} credits remaining`
+          : `Run cost ${quote.cost} credits`
+        : quote.balance != null
+          ? `Insufficient credits: requires ${quote.cost}, ${quote.balance} remaining.`
+          : "Insufficient credits for this run."
     : `Estimated ${quote.cost} credits · Credit charging disabled on this server.`;
 
   return (

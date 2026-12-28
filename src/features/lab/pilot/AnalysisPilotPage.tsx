@@ -25,6 +25,7 @@ import { KeyValueGrid, OptionCard, WarningNote, fieldClass, fieldSubtle } from "
 import { MetricStrip } from "@/features/workspace/metrics";
 import { WorkspaceInfo } from "@/features/workspace/info";
 import { BalancedRows, configGridClass, configOverviewClass, workspaceSurface } from "@/features/workspace/layout";
+import { NextRequiredProvider, NextRequiredTarget } from "@/features/workspace/nextRequired";
 import { AnalysisAssistance, analysisAssistance } from "./analysisAssistance";
 import { InterpretationView } from "./InterpretationView";
 import { useConfigurationGuidance } from "@/features/workflow/guidance/controller";
@@ -490,6 +491,7 @@ function AnalysisWorkspace() {
   ];
 
   return (
+    <NextRequiredProvider steps={[{ id: "model", done: Boolean(selectedModel) }, { id: "dataset", done: Boolean(datasetId) }]}>
     <div className="pb-8 font-sans text-[#FAFAFA]">
       {preview ? <FixtureMonitor /> : null}
       <div className="mb-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
@@ -648,6 +650,7 @@ function AnalysisWorkspace() {
         </LabCtx.Provider>
       )}
     </div>
+    </NextRequiredProvider>
   );
 }
 
@@ -725,6 +728,7 @@ function Configure({
   return (
     <div className={configGridClass}>
       <div className="space-y-3">
+        <NextRequiredTarget id="model">
         <ConfigSection tour="lab-select" index="01" title="Model" description="A trained or uploaded network. The lab reads its file; it does not retrain it.">
           <WorkflowCue active={!selectedModel}>Select a compatible model.</WorkflowCue>
           {selectedModelRow ? (
@@ -788,6 +792,8 @@ function Configure({
             emptyLabel="No compatible models found."
           />
         </ConfigSection>
+        </NextRequiredTarget>
+        <NextRequiredTarget id="dataset">
         <ConfigSection index="02" title="Analysis data" description="Charts in the format this model was trained to read. The training dataset is selected when one is recorded.">
           {selectedDatasetRow ? (
             <div className="mb-3 rounded-xl border border-[#2E2E2E] bg-[#141414] px-3.5 py-3">
@@ -845,6 +851,7 @@ function Configure({
           {context?.dataset && !context.dataset.layout.verified ? <div className="mt-3"><WarningNote>Chart layout is assumed, not verified as a Convolve generator dataset. Time is left to right and price is bottom to top only when that layout holds.</WarningNote></div> : null}
           {context?.dataset && context.dataset.split.status === "unknown" ? <div className="mt-3"><WarningNote>Validation membership is unknown, so training and held-out charts cannot be separated.</WarningNote></div> : null}
         </ConfigSection>
+        </NextRequiredTarget>
         <ConfigSection
           id="analysis-method"
           index="03"
@@ -870,9 +877,11 @@ function Configure({
         </ConfigSection>
         <ConfigSection tour="lab-modules" index="04" title="Analysis modules" description="Multi-image analysis runs live in Investigate. Each module keeps its own sample size, seed, layer and filters, and runs only when launched explicitly.">
           <p className="text-[13px] text-[#FAFAFA]/55">There is no single analysis price on this page. Single-chart maps and multi-image analysis runs use the existing lab billing gate when computation starts.</p>
+          <NextRequiredTarget id="cta">
           <button type="button" disabled={!context?.dataset} onClick={onInspect} className="mt-3 inline-flex items-center gap-2 rounded-full bg-[#FAFAFA] px-4 py-2 text-[13.5px] font-semibold text-black disabled:opacity-40">
             Inspect charts <ArrowRight className="h-3.5 w-3.5" />
           </button>
+          </NextRequiredTarget>
         </ConfigSection>
       </div>
       <aside className={configOverviewClass}>

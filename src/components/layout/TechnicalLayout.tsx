@@ -78,7 +78,7 @@ export function TechnicalLayout({ children, variant = "scroll" }: Props) {
             {variant === "dashboard" ? (
               archive ? children : <div className="flex h-full min-h-0 min-w-0 flex-col px-3 sm:px-5 md:px-8 lg:px-10">{children}</div>
             ) : (
-              <div className="mx-auto w-full min-h-full min-w-0 max-w-[100rem] px-3 pb-6 pt-0 sm:px-5 md:px-8 lg:px-10 lg:pb-8">
+              <div className="mx-auto w-full min-h-full min-w-0 max-w-none px-3 pb-6 pt-0 sm:px-5 md:px-8 lg:px-10 lg:pb-8">
                 <BetaLimitsNote />
                 {/* Content grows; this column scrolls. Do not use h-full/overflow-hidden traps here. */}
                 <div className="min-w-0">{children}</div>

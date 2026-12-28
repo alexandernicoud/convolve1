@@ -115,13 +115,13 @@ export function OverviewFleetPerformance({
         </div>
       </div>
 
-      {fleet.loading && !p ? (
-        <div className="mt-3 flex flex-1 items-center justify-center text-[12.5px] text-[#FAFAFA]/55">
+      {fleet.loading && !p && !fleet.error ? (
+        <div className="mt-3 flex min-h-[8rem] items-center justify-center text-[12.5px] text-[#FAFAFA]/55">
           Loading paper fleet…
         </div>
       ) : null}
 
-      {unavailable ? (
+      {unavailable || (fleet.error && !p) ? (
         <div className="mt-3 flex flex-1 flex-col items-start justify-center gap-2 rounded-lg border border-[#2E2E2E] bg-[#141414]/40 px-4 py-3">
           <p className="text-[12.5px] text-[#FCA5A5]">Fleet performance could not be loaded.</p>
           <button

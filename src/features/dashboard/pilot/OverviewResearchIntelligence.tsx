@@ -166,7 +166,7 @@ export function ResearchCompositionPanel({
   return (
     <section
       aria-label="Research composition"
-      className={`${workspaceSurface} flex min-h-0 flex-1 flex-col justify-between p-3.5`}
+      className={`${workspaceSurface} flex min-w-0 flex-col p-3.5`}
     >
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5">
@@ -186,12 +186,12 @@ export function ResearchCompositionPanel({
       </div>
 
       {totalExecutions === 0 && !loading ? (
-        <div className="mt-2.5 flex flex-1 items-center justify-center rounded-lg border border-dashed border-[#2E2E2E] px-3 py-4 text-center text-[12px] text-[#FAFAFA]/50">
+        <div className="mt-2.5 rounded-lg border border-dashed border-[#2E2E2E] px-3 py-3 text-center text-[12px] text-[#FAFAFA]/50">
           No recorded instrument executions yet.
         </div>
       ) : (
         <ul className="mt-2 space-y-1">
-          {buckets.slice(0, 5).map((bucket) => {
+          {buckets.map((bucket) => {
             const widthPct = bucket.count > 0 ? Math.max(4, Math.round((bucket.count / maxCount) * 100)) : 0;
             return (
               <li key={bucket.id}>

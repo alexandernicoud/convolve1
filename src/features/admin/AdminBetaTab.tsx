@@ -215,6 +215,7 @@ export function AdminBetaTab() {
   const [grantTarget, setGrantTarget] = useState<Participant | null>(null);
   const [grantDelta, setGrantDelta] = useState("50");
   const [grantNote, setGrantNote] = useState("");
+  const [grantKey, setGrantKey] = useState<string | null>(null);
   const [filterState, setFilterState] = useState<"all" | "pending" | "admitted" | "suspended">("all");
   const [modeDialog, setModeDialog] = useState<null | { target: "closed_beta" | "commercial"; preview: { consequences: string[]; requires_subscription_acknowledgement: boolean; paid_subscriptions: number; payment_readiness: OperatingModeState["payment_readiness"] } }>(null);
   const [ackSubscriptions, setAckSubscriptions] = useState(false);
@@ -328,15 +329,18 @@ export function AdminBetaTab() {
       return;
     }
     const target = grantTarget;
+    const key = grantKey ?? crypto.randomUUID();
+    setGrantKey(key);
     void runAction(
       `grant:${target.user_id}`,
       async () => {
         await apiJson(`/api/admin/beta/users/${encodeURIComponent(target.user_id)}/credits`, {
           method: "POST",
-          body: JSON.stringify({ delta, note: grantNote.trim() }),
+          body: JSON.stringify({ delta, note: grantNote.trim(), idempotency_key: key }),
         });
         setGrantTarget(null);
         setGrantNote("");
+        setGrantKey(null);
       },
       `Applied ${delta > 0 ? `+${delta}` : delta} credits for ${target.email || target.user_id.slice(0, 8)}.`,
     );

@@ -115,7 +115,7 @@ export function OverviewView() {
   ];
 
   return (
-    <div className="flex flex-col gap-2.5 pb-6">
+    <div className="flex min-h-0 w-full flex-1 flex-col gap-2.5 pb-4">
       <header className="flex flex-wrap items-end justify-between gap-3 px-0.5">
         <div className="min-w-0">
           <p className="text-[13px] text-[#FAFAFA]/70">
@@ -321,7 +321,7 @@ export function OverviewView() {
           id="hub-recent-runs"
           title="Recent runs"
           count={data.runs.length}
-          preview="one"
+          preview="few"
           persistenceScope="search-hub-overview"
           aside={
             <button type="button" className={panelLink} onClick={() => setTab("runs")}>
@@ -362,7 +362,7 @@ export function OverviewView() {
             id="hub-recent-experiments"
             title="Research projects"
             count={recentExperiments.length}
-            preview={recentExperiments.length ? "one" : "none"}
+            preview={recentExperiments.length ? "few" : "none"}
             persistenceScope="search-hub-overview"
             status={unassignedTotal > 0 ? `${int(unassignedTotal)} unorganised` : undefined}
             aside={

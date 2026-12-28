@@ -303,7 +303,7 @@ export function computeResearchComposition(entries: ReconciledRunEntry[]): Instr
       sharePct: total > 0 ? Math.round((count / total) * 100) : 0,
       href: b.href,
     };
-  }).filter((b) => b.count > 0 || ["generator", "trainer", "backtester", "analysis"].includes(b.id));
+  });
 
   if (otherCount > 0) {
     out.push({

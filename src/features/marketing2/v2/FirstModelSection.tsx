@@ -63,12 +63,8 @@ export function FirstModelSection({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const yearReady =
-    stock.ready &&
-    Array.isArray(stock.yearsReady) &&
-    stock.yearsReady.length > 0 &&
-    stock.yearsReady.includes(years);
-  const canTrain = Boolean(yearReady && !launching);
+  const featured = ["AAPL", "MSFT", "NVDA", "AMZN", "GOOGL", "META", "TSLA", "AMD", "JPM", "COST"].includes(stock.ticker);
+  const canTrain = Boolean(featured && !launching);
 
   const onPick = (t: string) => {
     const s = stocks.find((x) => x.ticker === t);
@@ -149,8 +145,7 @@ export function FirstModelSection({
                         "focus-visible:ring-2 focus-visible:ring-[color:var(--convolve-focus-ring)] focus-visible:ring-offset-2 focus-visible:ring-offset-black",
                         on
                           ? "border-[#a6ecc8]/45 bg-[#a6ecc8]/[0.08]"
-                          : "border-white/[0.08] bg-white/[0.02] hover:border-white/20 hover:bg-white/[0.04]",
-                        !s.ready && "opacity-70"
+                          : "border-white/[0.08] bg-white/[0.02] hover:border-white/20 hover:bg-white/[0.04]"
                       )}
                     >
                       <span
@@ -228,10 +223,8 @@ export function FirstModelSection({
                 )}
               </button>
               {!stock.ready ? (
-                <p className="mt-1.5 text-[13px] text-white/55">This instrument is not available for training yet.</p>
-              ) : !yearReady ? (
                 <p className="mt-1.5 text-[13px] text-white/55">
-                  {years} years is not prepared for {stock.name} yet. Choose a ready history span.
+                  Chart preview and model training are separate. You can continue with {stock.ticker} even if a prepared beginner dataset is not published yet.
                 </p>
               ) : null}
             </div>

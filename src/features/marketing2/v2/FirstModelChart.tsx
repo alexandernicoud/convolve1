@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
+import { apiUrl } from "@/lib/api";
 
 export type OhlcBar = { d: string; o: number; h: number; l: number; c: number };
 
@@ -24,7 +25,7 @@ async function loadSeries(symbol: string): Promise<SeriesPayload | null> {
   const req = (async () => {
     // Public marketing endpoint — same-origin fetch (no auth required).
     const res = await fetch(
-      `/api/first-model/chart?symbol=${encodeURIComponent(key)}&years=40&aggregate=0`,
+      apiUrl(`/api/first-model/chart?symbol=${encodeURIComponent(key)}&years=40&aggregate=0`),
       { credentials: "include" }
     );
     if (!res.ok) return null;

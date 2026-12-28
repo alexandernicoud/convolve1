@@ -16,6 +16,7 @@ import { KeyValueGrid, OptionCard, SegmentedControl, WarningNote, fieldClass, fi
 import { MetricStrip } from "@/features/workspace/metrics";
 import { WorkspaceInfo } from "@/features/workspace/info";
 import { ConfigColumns, configPageClass, workspaceSurface } from "@/features/workspace/layout";
+import { NextRequiredProvider, NextRequiredTarget } from "@/features/workspace/nextRequired";
 import { closeAssistance, configAssistance, GeneratorAssistance } from "./generatorAssistance";
 import { DatasetPreviewPanel, FinalReviewDatasetSummary } from "./DatasetPreviewPanel";
 import { resolveNaturalDistribution } from "../datasetPreview";
@@ -217,6 +218,7 @@ export function GeneratorPilot() {
         : "Waiting for market data";
 
   return (
+    <NextRequiredProvider steps={[{ id: "symbols", done: form.selectedSymbols.length > 0 }]}>
     <div className={`${configPageClass} font-sans text-[#FAFAFA]`}>
       {preview ? <FixtureMonitor /> : null}
       <ExperimentContextBar experimentFolderId={form.experimentFolderId || null} className="mb-3" />
@@ -241,7 +243,7 @@ export function GeneratorPilot() {
       </div>
 
       <ConfigColumns
-        action={<GenerateActions form={form} blocking={blocking} />}
+        action={<NextRequiredTarget id="cta"><GenerateActions form={form} blocking={blocking} /></NextRequiredTarget>}
         main={<div className="space-y-5">
           {form.transfer ? (
             <section className={`${workspaceSurface} px-4 py-3`} aria-label="Settings from the Labeling Optimizer">
@@ -272,6 +274,7 @@ export function GeneratorPilot() {
             description="Each symbol is a listed ticker. The run downloads that symbol’s prices for the window below."
             info={<WorkspaceInfo title="Symbols">Search by company name or ticker. Crypto pairs and invented codes are not market data for this generator.</WorkspaceInfo>}
           >
+            <NextRequiredTarget id="symbols">
             <div data-field="symbols">
               <WorkflowCue active={form.selectedSymbols.length === 0}>Choose a market instrument.</WorkflowCue>
               <SymbolBasket
@@ -284,6 +287,7 @@ export function GeneratorPilot() {
                 layout="split"
               />
             </div>
+            </NextRequiredTarget>
           </ConfigSection>
 
           <ConfigSection
@@ -651,6 +655,7 @@ export function GeneratorPilot() {
         </div>}
       />
     </div>
+    </NextRequiredProvider>
   );
 }
 

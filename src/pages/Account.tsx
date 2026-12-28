@@ -6,9 +6,7 @@ import { LEGAL_LINKS } from "@/features/legal/meta";
 import { initialsFromName } from "@/lib/userProfile";
 import { useCreditSummary, usePlans, useProfile, useUsage, type AccountProfile } from "@/features/account/data";
 import { Button, Card, Empty, Input, Notice, Row, Stat, formatDate, readError } from "@/features/account/ui";
-import { PlanTab } from "@/features/account/PlanTab";
 import { UsageTab } from "@/features/account/UsageTab";
-import { EarnTab } from "@/features/rewards/EarnTab";
 import type { CreditSummary } from "@/features/credits/model";
 import { AccentPicker } from "@/features/accent/AccentPicker";
 import { NotificationPreferencesCard } from "@/features/notifications/NotificationPreferencesCard";
@@ -201,15 +199,9 @@ export default function Account() {
           )}
 
           {tab === "billing" && (
-            <>
-              <div data-help="account-usage">
-                <UsageTab credits={credits} usage={usage} plans={plans} />
-              </div>
-              <div data-help="account-plan">
-                <PlanTab profile={profile} plans={plans} credits={credits} />
-              </div>
-              <EarnTab />
-            </>
+            <div data-help="account-usage">
+              <UsageTab credits={credits} usage={usage} plans={plans} profile={profile} />
+            </div>
           )}
 
           {tab === "preferences" && (
@@ -281,15 +273,17 @@ function OverviewSummary({
       <Stat label="Plan" value={planName ?? "—"} hint={verified ? "Email verified" : "Email not verified"} />
       <Stat
         label="Available credits"
-        value={c ? (enforced ? c.balance.toLocaleString() : "—") : creditsUnavailable ? "—" : "…"}
+        value={c ? (c.unlimited ? "Unlimited" : enforced ? c.balance.toLocaleString() : "—") : creditsUnavailable ? "—" : "…"}
         hint={
           creditsUnavailable
             ? "Balance unavailable — not shown as zero"
-            : c && !enforced
-              ? "Not charged while enforcement is off"
-              : periodEnd
-                ? `Next allocation ${formatDate(periodEnd)}`
-                : undefined
+            : c?.unlimited
+              ? "Administrator credit exemption"
+              : c && !enforced
+                ? "Not charged while enforcement is off"
+                : periodEnd
+                  ? `Next allocation ${formatDate(periodEnd)}`
+                  : undefined
         }
       />
       <Stat

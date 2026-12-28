@@ -17,6 +17,7 @@ import { SplitPreviewView } from "@/features/trainer/SplitPreview";
 import { STANDARD, useTrainerConfig, type TrainerConfigState } from "@/features/trainer/state";
 import { fmtInt } from "@/lib/viz/format";
 import { PilotDataSection } from "./PilotDataSection";
+import { NextRequiredProvider, NextRequiredTarget } from "@/features/workspace/nextRequired";
 import { PilotChoice, PilotMetaRows, PilotNumField, PilotSegmented, PilotWarning, pilotField, pilotHint, pilotLabel } from "./PilotFields";
 import { PilotInfo } from "./PilotInfo";
 import { PilotResearchSection } from "./PilotResearchSection";
@@ -518,6 +519,7 @@ function TrainerPilot() {
   } = s;
 
   return (
+    <NextRequiredProvider steps={[{ id: "dataset", done: Boolean(s.trainingDataset) }]}>
     <div className={`${configPageClass} font-sans text-[#FAFAFA]`}>
       {preview ? <FixtureMonitor /> : null}
       <ExperimentContextBar experimentFolderId={s.experimentFolderId || null} className="mb-3" />
@@ -540,7 +542,7 @@ function TrainerPilot() {
       ) : null}
 
       <ConfigColumns
-        action={<TrainerRunActions s={s} framed={!wide} />}
+        action={<NextRequiredTarget id="cta"><TrainerRunActions s={s} framed={!wide} /></NextRequiredTarget>}
         main={<div className="space-y-5">
           <MethodologySection s={s} />
           <ComponentErrorBoundary label="Training and validation data" resetKey="pilot-data">
@@ -577,6 +579,7 @@ function TrainerPilot() {
         }}
       />
     </div>
+    </NextRequiredProvider>
   );
 }
 

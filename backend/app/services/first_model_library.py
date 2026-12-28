@@ -109,6 +109,82 @@ def _ohlcv_span_years(daily: List[Dict[str, Any]]) -> int:
     return min(40, max(1, int(years)))
 
 
+FEATURED_OHLCV = ("AAPL", "MSFT", "NVDA", "AMZN", "GOOGL", "META", "TSLA", "AMD", "JPM", "COST")
+_OHLCV_LOCKS: Dict[str, Any] = {}
+_OHLCV_LOCKS_GUARD = None
+
+
+def _ohlcv_lock(symbol: str):
+    import threading
+
+    global _OHLCV_LOCKS_GUARD
+    if _OHLCV_LOCKS_GUARD is None:
+        _OHLCV_LOCKS_GUARD = threading.Lock()
+    with _OHLCV_LOCKS_GUARD:
+        lock = _OHLCV_LOCKS.get(symbol)
+        if lock is None:
+            lock = threading.Lock()
+            _OHLCV_LOCKS[symbol] = lock
+        return lock
+
+
+def _write_ohlcv_csv(symbol: str, rows: List[Dict[str, Any]]) -> None:
+    import csv
+
+    OHLCV_DIR.mkdir(parents=True, exist_ok=True)
+    path = OHLCV_DIR / f"{symbol}.csv"
+    tmp = path.with_suffix(".csv.tmp")
+    with tmp.open("w", newline="", encoding="utf-8") as fh:
+        wr = csv.writer(fh)
+        wr.writerow(["timestamp", "Open", "High", "Low", "Close"])
+        for row in rows:
+            wr.writerow([row["d"], row["o"], row["h"], row["l"], row["c"]])
+    tmp.replace(path)
+
+
+def ensure_ohlcv_daily(symbol: str) -> Optional[List[Dict[str, Any]]]:
+    """Return cached genuine daily OHLC, downloading once into the persistent cache when missing.
+
+    Never fabricates prices. Slider changes reuse the cached series.
+    """
+    daily = load_ohlcv_daily(symbol)
+    if daily:
+        return daily
+    sym = symbol.upper().strip()
+    if sym not in FEATURED_OHLCV:
+        return None
+    with _ohlcv_lock(sym):
+        daily = load_ohlcv_daily(sym)
+        if daily:
+            return daily
+        try:
+            import yfinance as yf
+
+            df = yf.Ticker(sym).history(period="max", interval="1d", auto_adjust=True)
+        except Exception:
+            return None
+        if df is None or getattr(df, "empty", True):
+            return None
+        rows: List[Dict[str, Any]] = []
+        for ts, rec in df.iterrows():
+            try:
+                o = float(rec["Open"])
+                h = float(rec["High"])
+                low = float(rec["Low"])
+                c = float(rec["Close"])
+            except (TypeError, ValueError, KeyError):
+                continue
+            rows.append({"d": str(ts)[:10], "o": o, "h": h, "l": low, "c": c})
+        if not rows:
+            return None
+        rows.sort(key=lambda r: r["d"])
+        try:
+            _write_ohlcv_csv(sym, rows)
+        except OSError:
+            return rows
+        return rows
+
+
 def load_ohlcv_daily(symbol: str) -> Optional[List[Dict[str, Any]]]:
     """Load cached daily OHLC from ``shared/first_model/ohlcv/<SYMBOL>.csv``.
 
@@ -442,7 +518,7 @@ def aggregate_ohlc(window: List[Dict[str, Any]], years: int) -> Tuple[List[Dict[
 def chart_bars(symbol: str, years: int, *, aggregate: bool = True) -> Optional[Dict[str, Any]]:
     """Load cached OHLC for homepage charting. Never fabricates prices."""
     sym = symbol.upper().strip()
-    daily = load_ohlcv_daily(sym)
+    daily = ensure_ohlcv_daily(sym)
     if not daily:
         return None
 

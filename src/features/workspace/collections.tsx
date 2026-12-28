@@ -11,7 +11,7 @@ import { WORKSPACE } from "./tokens";
 const PAGE_SIZE = 50;
 const PERSIST_PREFIX = "convolve:expand:v2:";
 
-export type ExpandablePreview = "none" | "one";
+export type ExpandablePreview = "none" | "one" | "few";
 
 export type ExpandableCollectionProps = {
   /** Stable id for expanded-state persistence within the current research context. */
@@ -49,7 +49,8 @@ function resolvePreview(preview: ExpandablePreview | undefined, previewCount: nu
   if (preview) return preview;
   if (typeof previewCount === "number") {
     if (previewCount <= 0) return "none";
-    return "one";
+    if (previewCount === 1) return "one";
+    return "few";
   }
   return "none";
 }
@@ -103,12 +104,12 @@ export function ExpandableCollection({
   }, [id, forceExpanded, expanded, items.length]);
 
   const open = forceExpanded || expanded;
-  const previewLimit = previewMode === "one" ? 1 : 0;
+  const previewLimit = previewMode === "few" ? 5 : previewMode === "one" ? 1 : 0;
 
   const shown = useMemo(() => {
     if (!open) {
       if (previewLimit === 0) return [];
-      return items.slice(0, 1);
+      return items.slice(0, previewLimit);
     }
     if (items.length <= PAGE_SIZE) return items;
     const start = page * PAGE_SIZE;

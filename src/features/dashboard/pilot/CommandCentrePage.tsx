@@ -337,9 +337,9 @@ function Centre() {
         />
 
         {/* Band 2: Prominent Fleet Performance + Two-Part Research Intelligence */}
-        <div className="grid min-h-0 flex-1 items-stretch gap-2.5 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]">
+        <div className="grid items-start gap-2.5 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]">
           <OverviewFleetPerformance fleet={fleet} range={fleetRange} onRange={setFleetRange} />
-          <div className="flex min-h-0 flex-col gap-2.5">
+          <div className="flex min-w-0 flex-col gap-2.5">
             <EvaluationCoveragePanel coverage={coverage} loading={overviewLoading} />
             <ResearchCompositionPanel
               buckets={composition}

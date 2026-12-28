@@ -39,6 +39,7 @@ import TestPeriodTimeline from "@/components/generator/TestPeriodTimeline";
 import { isoDateString, parseIsoDate, startOfLocalDay } from "@/lib/generatorDates";
 import { DateIsoInput } from "@/components/forms/DateIsoInput";
 import { ConfigSide, KeyValueGrid, WarningNote, configGridClass, configMainClass, configPageClass, useConfigViewport, workspaceSurface } from "@/features/workspace";
+import { NextRequiredProvider, NextRequiredTarget } from "@/features/workspace/nextRequired";
 import { WorkspaceInfo } from "@/features/workspace/info";
 import { OptimizerConfigAssist } from "@/features/labeling/pilot/optimizerAssistance";
 import { useConfigurationGuidance } from "@/features/workflow/guidance/controller";
@@ -489,6 +490,7 @@ export default function LabelingOptimizerTechnical({ pilot = false }: { pilot?: 
   const labelClass = toolUI.label;
 
   return (
+    <NextRequiredProvider steps={[{ id: "symbol", done: selectedSymbols.length > 0 }]}>
     <div className={pilot ? `cv-workspace ${configPageClass} text-[#FAFAFA]` : "relative pb-8 text-white"}>
       <form onSubmit={handleSubmit(onSubmit)} className={pilot ? configGridClass : "space-y-4"}>
           <div className={pilot ? configMainClass : "contents"}>
@@ -496,6 +498,7 @@ export default function LabelingOptimizerTechnical({ pilot = false }: { pilot?: 
             {pilot ? null : <ToolIntro>Pick a symbol, set the calendar window, tune the TP/SL and horizon search grid, then run.</ToolIntro>}
             <ExperimentContextBar experimentFolderId={experimentFolderId || null} pilot={pilot} className="mb-3" />
 
+            <NextRequiredTarget id="symbol">
             <div id="optimizer-symbol">
             <StepSection
               step={1}
@@ -522,6 +525,7 @@ export default function LabelingOptimizerTechnical({ pilot = false }: { pilot?: 
               {errors.symbol && <p className="mt-2 text-xs text-red-400">{errors.symbol.message}</p>}
             </StepSection>
             </div>
+            </NextRequiredTarget>
 
             <StepSection
               step={2}
@@ -797,6 +801,7 @@ export default function LabelingOptimizerTechnical({ pilot = false }: { pilot?: 
                       busy={isSubmitting}
                     />
                   </div>
+                  <NextRequiredTarget id="cta">
                   <button
                     type="submit"
                     data-help="opt-run"
@@ -815,6 +820,7 @@ export default function LabelingOptimizerTechnical({ pilot = false }: { pilot?: 
                       </>
                     )}
                   </button>
+                  </NextRequiredTarget>
                   <RunCostHint tool="labeling-optimizer" params={pricingParams} className="text-center" />
                 </div>
               }
@@ -872,6 +878,7 @@ export default function LabelingOptimizerTechnical({ pilot = false }: { pilot?: 
                 onDismiss={() => setOperationConflict(null)}
                 busy={isSubmitting}
               />
+              <NextRequiredTarget id="cta">
               <button
                 type="submit"
                 data-help="opt-run"
@@ -890,11 +897,13 @@ export default function LabelingOptimizerTechnical({ pilot = false }: { pilot?: 
                   </>
                 )}
               </button>
+              </NextRequiredTarget>
               <RunCostHint tool="labeling-optimizer" params={pricingParams} className="text-center" />
             </div>
           )}
       </form>
       {pilot ? <OptimizerConfigAssist /> : null}
     </div>
+    </NextRequiredProvider>
   );
 }

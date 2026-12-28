@@ -68,6 +68,7 @@ import DatasetUploader from "@/components/DatasetUploader";
 import TestDataGeneratorModal from "@/components/TestDataGeneratorModal";
 import RecentBacktestsPanel from "@/features/backtest/components/RecentBacktestsPanel";
 import StepSection from "@/components/generator/StepSection";
+import { NextRequiredProvider, NextRequiredTarget } from "@/features/workspace/nextRequired";
 import { CheckList, Field, FieldGroup, Note, Segmented, StepGrid, ToolIntro, toolUI, type CheckItem } from "@/components/workspace/ToolUI";
 import { datasetListLabel, datasetName, modelListLabel } from "@/features/review/lib/naming";
 import {
@@ -1841,6 +1842,7 @@ const DEFAULT_MODEL_DERIVED_CONFIG = {
       />
       {error ? <Note tone="bad">{error}</Note> : null}
       {disabledReasonNotice}
+      <NextRequiredTarget id="cta">
       <button
         type="submit"
         data-help="bt-run"
@@ -1859,6 +1861,7 @@ const DEFAULT_MODEL_DERIVED_CONFIG = {
           </>
         )}
       </button>
+      </NextRequiredTarget>
       <RunCostHint tool="backtester" params={pricingParams} className="text-center" />
     </div>
   );
@@ -1992,6 +1995,7 @@ const DEFAULT_MODEL_DERIVED_CONFIG = {
     searchParams.get("analysisDatasetRole") === "non_test";
 
   return (
+    <NextRequiredProvider steps={[{ id: "model", done: hasModel }, { id: "dataset", done: hasDataset }]}>
     <div className={pilot ? "cv-workspace relative flex min-h-0 flex-1 flex-col gap-3 text-[#FAFAFA] lg:overflow-hidden" : "relative pb-8 text-white"}>
         {preview ? <FixtureMonitor /> : null}
         <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
@@ -2039,6 +2043,7 @@ const DEFAULT_MODEL_DERIVED_CONFIG = {
             <StepGrid stack={pilot}>
             {sourceMode === "library" ? (
               <>
+                <NextRequiredTarget id="model">
                 <div id="backtest-model">
                 <StepSection
                   step={1}
@@ -2191,7 +2196,9 @@ const DEFAULT_MODEL_DERIVED_CONFIG = {
                   </div>
                 </StepSection>
                 </div>
+                </NextRequiredTarget>
 
+                <NextRequiredTarget id="dataset">
                 <div id="backtest-data">
                 <StepSection
                   step={2}
@@ -2457,9 +2464,11 @@ const DEFAULT_MODEL_DERIVED_CONFIG = {
                   </div>
                 </StepSection>
                 </div>
+                </NextRequiredTarget>
               </>
             ) : (
               <>
+                <NextRequiredTarget id="model">
                 <div id="backtest-model">
                 <StepSection
                   step={1}
@@ -2476,7 +2485,9 @@ const DEFAULT_MODEL_DERIVED_CONFIG = {
                   />
                 </StepSection>
                 </div>
+                </NextRequiredTarget>
 
+                <NextRequiredTarget id="dataset">
                 <div id="backtest-data">
                 <StepSection
                   step={2}
@@ -2492,6 +2503,7 @@ const DEFAULT_MODEL_DERIVED_CONFIG = {
                   />
                 </StepSection>
                 </div>
+                </NextRequiredTarget>
               </>
             )}
             </StepGrid>
@@ -2945,6 +2957,7 @@ const DEFAULT_MODEL_DERIVED_CONFIG = {
                   />
                   {error ? <Note tone="bad">{error}</Note> : null}
                   {disabledReasonNotice}
+                  <NextRequiredTarget id="cta">
                   <button
                     type="submit"
                     data-help="bt-run"
@@ -2963,6 +2976,7 @@ const DEFAULT_MODEL_DERIVED_CONFIG = {
                       </>
                     )}
                   </button>
+                  </NextRequiredTarget>
                   <RunCostHint tool="backtester" params={pricingParams} className="text-center" />
                 </div>
               </div>
@@ -3006,5 +3020,6 @@ const DEFAULT_MODEL_DERIVED_CONFIG = {
       />
       {assistance ? <BacktestAssistance context={assistance} /> : null}
     </div>
+    </NextRequiredProvider>
   );
 }

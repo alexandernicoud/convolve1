@@ -53,6 +53,14 @@ def _email_is_admin(user_id: str) -> Tuple[bool, bool]:
     try:
         row = db.get(Profile, uid)
         email = (row.email or "").strip().lower() if row else ""
+        if not email:
+            try:
+                from sqlalchemy import text
+
+                found = db.execute(text("SELECT email FROM auth.users WHERE id = :id"), {"id": str(uid)}).scalar()
+                email = str(found or "").strip().lower()
+            except Exception:
+                email = ""
     except Exception:
         return False, False
     finally:

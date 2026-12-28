@@ -18,6 +18,7 @@ import { useIsAdmin } from "@/features/admin/useIsAdmin";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { useEffect, useRef, useState } from "react";
+import { formatAvailableCredits } from "@/features/credits/model";
 import { useCreditsStore } from "@/state/creditsStore";
 import { InstallSideLink } from "@/features/pwa/InstallUI";
 import { AccountMenu } from "./AccountMenu";
@@ -31,14 +32,6 @@ import {
   useWorkspaceSize,
   type SidebarDensity,
 } from "@/components/layout/workspaceSize";
-
-const formatCreditsCompact = (n: number): string => {
-  if (n >= 1000) {
-    const k = n / 1000;
-    return `${k % 1 === 0 ? k.toFixed(0) : k.toFixed(1)}k`;
-  }
-  return n.toLocaleString();
-};
 
 export const nav = [
   { to: "/dashboard", label: "Overview", tag: "Overview", icon: LayoutDashboard, tour: "nav-monitor", group: "overview" },
@@ -137,6 +130,7 @@ type CtxMenu = { x: number; y: number } | null;
 export function DashboardSidebar() {
   const { pathname, search } = useLocation();
   const balance = useCreditsStore((s) => s.balance);
+  const unlimited = useCreditsStore((s) => s.unlimited);
   const mode = useCreditsStore((s) => s.mode);
   const loaded = useCreditsStore((s) => s.loaded);
   const costs = useCreditsStore((s) => s.costs);
@@ -183,8 +177,8 @@ export function DashboardSidebar() {
 
   const enforced = mode === "enforce";
   const cheapest = Math.min(...Object.values(costs).filter((c) => c > 0), Infinity);
-  const low = enforced && balance != null && balance < cheapest;
-  const creditsLabel = !loaded ? "…" : mode == null || balance == null ? "—" : enforced ? formatCreditsCompact(balance) : "Beta";
+  const low = enforced && !unlimited && balance != null && balance < cheapest;
+  const creditsLabel = formatAvailableCredits({ loaded, mode, balance, unlimited, compact: true });
   const usageActive = pathname === "/account" && /tab=(usage|billing|plan)/.test(search);
 
   const linkActive = (to: string) => sidebarLinkActive(pathname, to);

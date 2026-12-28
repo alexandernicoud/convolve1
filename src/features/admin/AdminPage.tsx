@@ -6,6 +6,7 @@ import { useApi } from "@/features/account/data";
 import { Empty, Notice } from "@/features/account/ui";
 import { AdminOnly } from "@/features/admin/useIsAdmin";
 import { AdminBetaTab } from "@/features/admin/AdminBetaTab";
+import { AdminCreditGrant } from "@/features/admin/AdminCreditGrant";
 import { FeedbackReviewContent } from "@/features/feedback/FeedbackReviewPage";
 import { cn } from "@/lib/utils";
 
@@ -160,7 +161,7 @@ function AdminConsole() {
             <Notice kind="error">The admin overview could not be loaded.</Notice>
           ) : (
             <AsyncBoundary state={data} label="Loading the admin overview" skeleton={<SkeletonPanel rows={6} />}>
-              {(d) => (tab === "users" ? <Users users={d.users} source={d.source} /> : tab === "runs" ? <Runs d={d} /> : <OverviewTab d={d} />)}
+              {(d) => (tab === "users" ? <Users users={d.users} source={d.source} onChanged={data.reload} /> : tab === "runs" ? <Runs d={d} /> : <OverviewTab d={d} />)}
             </AsyncBoundary>
           )}
     </div>
@@ -348,8 +349,9 @@ function OverviewTab({ d }: { d: Overview }) {
   );
 }
 
-function Users({ users, source }: { users: AdminUser[]; source: Overview["source"] }) {
+function Users({ users, source, onChanged }: { users: AdminUser[]; source: Overview["source"]; onChanged: () => void }) {
   const [q, setQ] = useState("");
+  const [grantFor, setGrantFor] = useState<string | null>(null);
   const shown = useMemo(() => {
     const s = q.trim().toLowerCase();
     return s ? users.filter((u) => (u.email ?? "").toLowerCase().includes(s) || u.id.includes(s)) : users;
@@ -378,6 +380,7 @@ function Users({ users, source }: { users: AdminUser[]; source: Overview["source
                 "Bots",
                 "Feedback",
                 "Invites",
+                "Credits",
                 "Status",
               ].map((h) => (
                 <th key={h} className="px-3 py-2 font-medium">
@@ -404,6 +407,23 @@ function Users({ users, source }: { users: AdminUser[]; source: Overview["source
                 <td className="px-3 py-2 tabular-nums">{u.bots}</td>
                 <td className="px-3 py-2">{u.feedback_done ? "Yes" : "—"}</td>
                 <td className="px-3 py-2 tabular-nums">{u.referrals}</td>
+                <td className="px-3 py-2">
+                  <div className="tabular-nums text-white">{u.credits}</div>
+                  {grantFor === u.id ? (
+                    <div className="mt-2 min-w-[12rem]">
+                      <AdminCreditGrant
+                        compact
+                        userId={u.id}
+                        recipientLabel={u.email || u.id.slice(0, 8)}
+                        onGranted={() => onChanged()}
+                      />
+                    </div>
+                  ) : (
+                    <button type="button" className="mt-1 text-[11px] text-[#A6ECC8] hover:underline" onClick={() => setGrantFor(u.id)}>
+                      Add credits
+                    </button>
+                  )}
+                </td>
                 <td className="px-3 py-2 text-white/55">
                   {[
                     u.confirmed === false ? "unconfirmed" : null,

@@ -40,6 +40,7 @@ import {
 } from "@/features/workspace/fields";
 import { WorkspaceInfo } from "@/features/workspace/info";
 import { ConfigColumns, configPageClass, workspaceSurface } from "@/features/workspace/layout";
+import { NextRequiredProvider, NextRequiredTarget } from "@/features/workspace/nextRequired";
 import { DeployAssistance, deployContext } from "./deployAssistance";
 
 export interface DeployPilotProps {
@@ -332,6 +333,13 @@ export function DeployPilotForm(p: DeployPilotProps) {
       : "Single position per asset";
 
   return (
+    <NextRequiredProvider
+      steps={[
+        { id: "model", done: hasModel },
+        { id: "instrument", done: Boolean(p.walletCurrency) },
+        { id: "wallet", done: ws !== "uninitialized" },
+      ]}
+    >
     <div className={`cv-workspace ${configPageClass} font-sans text-[#FAFAFA]`}>
       <ExperimentContextBar experimentFolderId={p.experimentFolderId} className="mb-2.5" />
 
@@ -396,6 +404,7 @@ export function DeployPilotForm(p: DeployPilotProps) {
           main={
             <div className="space-y-3">
               {/* 1. MODEL */}
+              <NextRequiredTarget id="model">
               <section id="deploy-model" className={`${workspaceSurface} space-y-3 p-4`} data-tour="deploy-model">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h2 className="text-[14px] font-semibold">Model</h2>
@@ -516,8 +525,10 @@ export function DeployPilotForm(p: DeployPilotProps) {
                   </div>
                 ) : null}
               </section>
+              </NextRequiredTarget>
 
               {/* 2. INSTRUMENT & STRATEGY */}
+              <NextRequiredTarget id="instrument">
               <section id="deploy-market" className={`${workspaceSurface} space-y-3.5 p-4`} data-tour="deploy-market">
                 <div className="flex items-center justify-between gap-2">
                   <h2 className="text-[14px] font-semibold">Instrument &amp; strategy</h2>
@@ -672,8 +683,10 @@ export function DeployPilotForm(p: DeployPilotProps) {
                   </div>
                 ) : null}
               </section>
+              </NextRequiredTarget>
 
               {/* 3. CAPITAL & BOT NAME */}
+              <NextRequiredTarget id="wallet">
               <section id="deploy-capital" className={`${workspaceSurface} space-y-3 p-4`} data-help="deploy-capital">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h2 className="text-[14px] font-semibold">Capital &amp; identity</h2>
@@ -773,6 +786,7 @@ export function DeployPilotForm(p: DeployPilotProps) {
                   </p>
                 ) : null}
               </section>
+              </NextRequiredTarget>
 
               {/* 4. ADVANCED SETTINGS (Collapsed by default — closing preserves all edits!) */}
               <section className={`${workspaceSurface} overflow-hidden`}>
@@ -1109,6 +1123,7 @@ export function DeployPilotForm(p: DeployPilotProps) {
         />
       </form>
     </div>
+    </NextRequiredProvider>
   );
 }
 
@@ -1213,6 +1228,7 @@ function DeployRunActions({
               Risk disclosure
             </Link>
           </p>
+          <NextRequiredTarget id="cta">
           <button
             type="submit"
             data-help="deploy-run"
@@ -1221,6 +1237,7 @@ function DeployRunActions({
           >
             Review deployment
           </button>
+          </NextRequiredTarget>
         </div>
       )}
     </div>

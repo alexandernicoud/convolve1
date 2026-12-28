@@ -77,7 +77,8 @@ async def first_model_chart(
     """Return cached OHLC for the homepage chart. Never fabricates prices.
 
     Reads ``backend/shared/first_model/ohlcv/<SYMBOL>.csv`` when present.
-    Does not download market data and does not expose provider credentials.
+    If a featured instrument cache file is missing, downloads genuine Yahoo history once
+    into that cache. Slider changes reuse the cached series. Never fabricates prices.
 
     Default ``aggregate=0`` returns the daily window so the client can filter
     the history slider locally without re-fetching. Set ``aggregate=1`` for

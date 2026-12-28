@@ -87,7 +87,7 @@ function Workspace({ pilot = false }: { pilot?: boolean }) {
     : {};
 
   return (
-    <div className={cx(pilot && "cv-workspace", "pb-6 transition-[padding]", inspected && "xl:pr-[min(560px,90vw)]")}>
+    <div className={cx(pilot && "cv-workspace", "flex min-h-0 w-full flex-1 flex-col pb-4 transition-[padding]", inspected && "xl:pr-[min(560px,90vw)]")}>
       {pilot ? <SearchHubAssist tab={tab} /> : null}
       <div className={cx(pilot ? "relative z-10" : "sticky top-0 z-20", "mb-4 flex flex-wrap items-end justify-between gap-x-6 gap-y-2 border-b border-[#2E2E2E] bg-[#050505]")}>
         <nav className="-mb-px flex flex-wrap" role="tablist" aria-label="Search Hub sections">

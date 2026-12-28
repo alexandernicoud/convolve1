@@ -26,6 +26,7 @@ export type QuoteResponse = {
   mode: CreditsMode;
   balance: number | null;
   sufficient: boolean;
+  unlimited?: boolean;
   confirm: boolean;
   pricing: PriceQuote;
   /** With billing on: why the caller's plan would refuse this run (null when allowed). */
@@ -124,6 +125,8 @@ export type PlanState = {
 export type CreditSummary = {
   mode: CreditsMode;
   balance: number;
+  unlimited?: boolean;
+  zero_credit_reason?: "awaiting_admission" | "exhausted" | "suspended" | string | null;
   plan: PlanState;
   totals: { allocated: number; consumed: number; charged: number; refunded: number };
   by_tool: { tool: string; label: string; credits: number; runs: number }[];
@@ -143,8 +146,38 @@ export function costMap(runCosts: RunCost[] | undefined): Record<string, number>
 }
 
 /** Blocks only when the server enforces credits and the known balance is short. */
-export function shouldBlock(mode: CreditsMode | null, balance: number | null, cost: number): boolean {
+export function shouldBlock(mode: CreditsMode | null, balance: number | null, cost: number, unlimited = false): boolean {
+  if (unlimited) return false;
   return mode === "enforce" && balance != null && cost > 0 && balance < cost;
+}
+
+export function formatAvailableCredits(opts: {
+  loaded?: boolean;
+  mode: CreditsMode | null;
+  balance: number | null;
+  unlimited?: boolean;
+  compact?: boolean;
+}): string {
+  if (opts.loaded === false) return "…";
+  if (opts.unlimited) return "Unlimited";
+  if (opts.mode == null || opts.balance == null) return "—";
+  if (opts.mode !== "enforce") return "Beta";
+  if (opts.compact) {
+    if (opts.balance >= 1000) {
+      const k = opts.balance / 1000;
+      return `${k % 1 === 0 ? k.toFixed(0) : k.toFixed(1)}k`;
+    }
+    return opts.balance.toLocaleString();
+  }
+  return opts.balance.toLocaleString();
+}
+
+export function zeroCreditMessage(reason: string | null | undefined): string | null {
+  if (reason === "awaiting_admission") return "This account is awaiting beta admission. The initial 100 credits are granted once, on first admission.";
+  if (reason === "exhausted") return "The credit balance is exhausted. Earn credits or ask the administrator for a grant.";
+  if (reason === "suspended") return "This account is suspended, so research credits cannot be used.";
+  if (reason) return "Credits are unavailable for this account.";
+  return null;
 }
 
 export function describeCost(mode: CreditsMode | null, cost: number): string {

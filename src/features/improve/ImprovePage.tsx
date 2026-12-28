@@ -43,6 +43,7 @@ import { ConfigureExperiment } from "./ConfigureExperiment";
 import { useImproveNav } from "./improveNav";
 import { OptionCard, WarningNote } from "@/features/workspace/fields";
 import { BalancedRows, ComparisonMeter, ReferenceScale, workspaceSurface } from "@/features/workspace";
+import { NextRequiredProvider, NextRequiredTarget } from "@/features/workspace/nextRequired";
 import {
   ExperimentContextBar,
   parseExperimentId,
@@ -424,10 +425,11 @@ export default function ImprovePage({ pilot = false }: { pilot?: boolean }) {
 
   if (!runId) {
     return (
-      <>
+      <NextRequiredProvider steps={[{ id: "model", done: false }]}>
         {preview ? <FixtureMonitor /> : null}
         {pilot ? <ImproveAssist findings={[]} recommendation={null} /> : null}
         {pilot ? <WorkflowCue active>Select a trained model.</WorkflowCue> : null}
+        <NextRequiredTarget id="model">
         <div id="improve-model">
           <ModelPicker
             pilot={pilot}
@@ -435,7 +437,8 @@ export default function ImprovePage({ pilot = false }: { pilot?: boolean }) {
             onPick={(id) => setSp({ model: `trained:${id}` })}
           />
         </div>
-      </>
+        </NextRequiredTarget>
+      </NextRequiredProvider>
     );
   }
 
@@ -501,6 +504,7 @@ export default function ImprovePage({ pilot = false }: { pilot?: boolean }) {
   ];
 
   return (
+    <NextRequiredProvider steps={[{ id: "model", done: Boolean(runId) }]}>
     <Shell className={pilot ? "cv-workspace" : undefined} intro={pilot ? <></> : undefined}>
       {preview ? <FixtureMonitor /> : null}
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
@@ -559,6 +563,7 @@ export default function ImprovePage({ pilot = false }: { pilot?: boolean }) {
           validation={validation}
           asAnchor={asAnchor}
         />
+        <NextRequiredTarget id="cta">
         <RecommendationPanel
           pilot={pilot}
           rec={rec}
@@ -568,6 +573,7 @@ export default function ImprovePage({ pilot = false }: { pilot?: boolean }) {
           onAlternative={configure}
           onExplore={() => exploreRef.current?.scrollIntoView({ behavior: "smooth", block: "start" })}
         />
+        </NextRequiredTarget>
       </div>
 
       {blocked || ws.selection.status === "test_results" || originKind === "backtest" ? (
@@ -897,6 +903,7 @@ export default function ImprovePage({ pilot = false }: { pilot?: boolean }) {
         onRun={(v) => void launch(v)}
       />
     </Shell>
+    </NextRequiredProvider>
   );
 }
 

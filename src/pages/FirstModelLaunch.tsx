@@ -87,8 +87,15 @@ export default function FirstModelLaunch() {
         navigate(dest, { replace: true });
       } catch (e) {
         resolveRunStartRejected("trainer");
+        const message = e instanceof Error ? e.message : "Could not start training.";
+        const datasetMissing = /prepared dataset|not provisioned|not available for beginner|year-subset/i.test(message);
+        if (datasetMissing) {
+          const months = Math.max(1, years * 12);
+          navigate(`/tools/generator?symbols=${encodeURIComponent(symbol)}&months=${months}`, { replace: true });
+          return;
+        }
         started.current = false;
-        setError(e instanceof Error ? e.message : "Could not start training.");
+        setError(message);
       }
     };
     void run();

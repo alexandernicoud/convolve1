@@ -1,7 +1,14 @@
 import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import { REASON_LABELS, type CreditSummary, type LedgerEntry, type PlanCatalogue } from "@/features/credits/model";
-import { runHref, type Loadable, type RunSummary, type Usage } from "./data";
+import { REASON_LABELS, zeroCreditMessage, type CreditSummary, type LedgerEntry, type PlanCatalogue } from "@/features/credits/model";
+import { useIsAdmin } from "@/features/admin/useIsAdmin";
+import { AdminCreditGrant } from "@/features/admin/AdminCreditGrant";
+import { useAuth } from "@/context/AuthContext";
+import { PlanTab } from "@/features/account/PlanTab";
+import { EarnTab } from "@/features/rewards/EarnTab";
+import { isClosedBeta } from "@/features/beta/model";
+import { useCreditsStore } from "@/state/creditsStore";
+import { runHref, type AccountProfile, type Loadable, type RunSummary, type Usage } from "./data";
 import { BarChart, Card, Empty, Notice, Stat, formatDateTime, formatDuration } from "./ui";
 import { LoadingRegion, SkeletonChart, SkeletonStatGrid } from "@/components/skeleton/Skeleton";
 
@@ -124,63 +131,159 @@ export function RunList({
   );
 }
 
-function CreditsSection({ credits, plans }: { credits: Loadable<CreditSummary>; plans: Loadable<PlanCatalogue> }) {
+function CreditsSection({
+  credits,
+  plans,
+  profile,
+}: {
+  credits: Loadable<CreditSummary>;
+  plans: Loadable<PlanCatalogue>;
+  profile: Loadable<AccountProfile>;
+}) {
   const c = credits.data;
   const enforced = c?.mode === "enforce";
+  const unlimited = Boolean(c?.unlimited);
   const last30 = c?.daily.reduce((s, d) => s + d.credits, 0) ?? 0;
   const [txExpanded, setTxExpanded] = useState(false);
-  const txPreview = 12;
+  const [costOpen, setCostOpen] = useState(false);
+  const txPreview = 8;
   const txs = c?.transactions ?? [];
   const shownTx = txExpanded || txs.length <= txPreview ? txs : txs.slice(0, txPreview);
+  const admin = useIsAdmin();
+  const userId = useAuth().user?.id ?? null;
+  const refreshCredits = useCreditsStore((s) => s.refresh);
+  const beta = useCreditsStore((s) => s.beta);
+  const closedBeta = isClosedBeta(beta) || plans.data?.operating_mode === "closed_beta";
+  const checkoutOn = plans.data?.billing_available === true && !closedBeta;
+  const zeroHint = !unlimited && (c?.balance ?? 0) <= 0 ? zeroCreditMessage(c?.zero_credit_reason) : null;
+  const packs = plans.data?.plans.filter((p) => p.credits?.cadence === "one_time") ?? [];
+  const upgrades = plans.data?.plans.filter((p) => p.id !== c?.plan.plan_id) ?? [];
 
   return (
-    <>
-      <Card
-        title="Credits"
-        description={
-          !c
-            ? undefined
-            : enforced
-              ? "Your balance is held and charged by the server. Each run is charged once, when it is accepted."
-              : "Credit charging is off. Ledger entries below still show allocations, rewards and any recorded activity."
-        }
-        action={
-          <Link to="/products#pricing" className="shrink-0 text-sm text-white/55 underline-offset-4 hover:text-white hover:underline">
-            Plans
-          </Link>
-        }
-      >
+    <div className="space-y-5">
+      <section className="rounded-xl border border-[#2E2E2E] bg-[#0D0D0D] p-4 sm:p-5">
         {credits.error && <Notice kind="error">{credits.error}</Notice>}
-        {!c && !credits.error && (
+        {!c && !credits.error ? (
           <LoadingRegion label="Loading credit balance">
             <SkeletonStatGrid />
           </LoadingRegion>
-        )}
-        {c && (
-          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-            <Stat label="Available credits" value={enforced ? c.balance.toLocaleString() : "—"} hint={enforced ? undefined : "Not charged yet"} />
-            <Stat label="Allocated in total" value={c.totals.allocated.toLocaleString()} />
-            <Stat label="Consumed credits" value={c.totals.consumed.toLocaleString()} hint={c.totals.refunded ? `${c.totals.refunded} refunded` : undefined} />
-            <Stat label="Used, last 30 days" value={last30.toLocaleString()} />
-          </div>
-        )}
-      </Card>
+        ) : null}
+        {c ? (
+          <>
+            <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
+              <div>
+                <p className="text-[11px] uppercase tracking-[0.16em] text-white/40">Available credits</p>
+                <p className="mt-1 font-digits text-[40px] font-light leading-none tracking-tight text-[#FAFAFA]">
+                  {unlimited ? "Unlimited" : enforced ? c.balance.toLocaleString() : "—"}
+                </p>
+                <p className="mt-2 text-[13px] text-white/55">
+                  {c.plan.name} · {closedBeta ? "Closed beta" : plans.data?.operating_mode === "commercial" ? "Commercial" : "Beta"}
+                </p>
+                <p className="mt-1 text-[12.5px] text-white/45">
+                  Consumed {c.totals.consumed.toLocaleString()} · Last 30 days {last30.toLocaleString()}
+                </p>
+                {unlimited ? (
+                  <p className="mt-2 text-[12.5px] text-[#A6ECC8]">Administrator research is not limited by the credit ledger.</p>
+                ) : zeroHint ? (
+                  <p className="mt-2 text-[12.5px] text-white/60">{zeroHint}</p>
+                ) : null}
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <a
+                  href="#earn-credits"
+                  className="inline-flex min-h-11 items-center justify-center rounded-full bg-[#FAFAFA] px-4 text-[13px] font-semibold text-[#050505]"
+                >
+                  Earn credits
+                </a>
+                <button
+                  type="button"
+                  disabled={!checkoutOn}
+                  className="inline-flex min-h-11 items-center justify-center rounded-full border border-white/20 px-4 text-[13px] font-medium text-[#FAFAFA] disabled:cursor-not-allowed disabled:opacity-45"
+                >
+                  Buy credits
+                </button>
+                <button
+                  type="button"
+                  disabled={!checkoutOn}
+                  className="inline-flex min-h-11 items-center justify-center rounded-full border border-white/20 px-4 text-[13px] font-medium text-[#FAFAFA] disabled:cursor-not-allowed disabled:opacity-45"
+                >
+                  Upgrade plan
+                </button>
+                {admin && userId ? (
+                  <AdminCreditGrant
+                    userId={userId}
+                    recipientLabel="your administrator account"
+                    onGranted={() => {
+                      credits.reload();
+                      void refreshCredits();
+                    }}
+                  />
+                ) : null}
+              </div>
+            </div>
+            {closedBeta ? (
+              <p className="mt-4 text-[12.5px] text-white/50">Purchasing and subscription upgrades become available at commercial launch.</p>
+            ) : null}
+          </>
+        ) : null}
+      </section>
 
-      {c && (
-        <Card
-          title="Credit History"
-          description={
-            enforced
-              ? "Ledger of credits added, deducted and refunded."
-              : "Ledger of credits added, deducted and refunded. Compute usage is not billed while charging is off."
-          }
-        >
+      <section id="earn-credits" className="space-y-4">
+        <h2 className="text-[15px] font-medium text-[#FAFAFA]">Credit acquisition</h2>
+        <EarnTab />
+        <div className="grid gap-3 lg:grid-cols-2">
+          <Card title="Credit packages">
+            {packs.length === 0 ? (
+              <p className="text-sm text-white/55">Credit packages follow the existing pricing catalogue.</p>
+            ) : (
+              <ul className="divide-y divide-white/[0.06]">
+                {packs.map((p) => (
+                  <li key={p.id} className="flex items-center justify-between gap-3 py-2.5 text-sm">
+                    <span className="text-white/80">{p.name}</span>
+                    <span className="tabular-nums text-white">{p.credits?.amount.toLocaleString()} credits</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <p className="mt-3 text-[12.5px] text-white/45">
+              {closedBeta ? "Package checkout is unavailable during closed beta." : checkoutOn ? "Checkout uses the existing billing flow." : "Checkout is not operational."}
+            </p>
+          </Card>
+          <Card title="Subscription upgrades">
+            {upgrades.length === 0 ? (
+              <p className="text-sm text-white/55">No additional plans are listed.</p>
+            ) : (
+              <ul className="divide-y divide-white/[0.06]">
+                {upgrades.map((p) => (
+                  <li key={p.id} className="flex items-center justify-between gap-3 py-2.5 text-sm">
+                    <span className="text-white/80">{p.name}</span>
+                    <span className="text-white/50">{p.availability === "available" ? "Listed" : "Unavailable"}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <p className="mt-3 text-[12.5px] text-white/45">
+              {closedBeta ? "Plan upgrades become available at commercial launch." : "Plan changes use the existing plan catalogue."}
+            </p>
+          </Card>
+        </div>
+        <PlanTab profile={profile} plans={plans} credits={credits} />
+      </section>
+
+      <section className="space-y-4">
+        <h2 className="text-[15px] font-medium text-[#FAFAFA]">Usage and history</h2>
+        {c ? (
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+            <Stat label="Allocated" value={c.totals.allocated.toLocaleString()} />
+            <Stat label="Consumed" value={c.totals.consumed.toLocaleString()} hint={c.totals.refunded ? `${c.totals.refunded} refunded` : undefined} />
+            <Stat label="Used, last 30 days" value={last30.toLocaleString()} />
+            <Stat label="Ledger entries" value={String(txs.length)} />
+          </div>
+        ) : null}
+
+        <Card title="Transaction ledger">
           {txs.length === 0 ? (
-            <Empty>
-              {enforced
-                ? "No credit transactions yet. Allocations, run charges, refunds and rewards will appear here."
-                : "No credit transactions yet. Runs are not charged while credit enforcement is off. Rewards and allocations appear here when recorded."}
-            </Empty>
+            <Empty>No credit transactions yet. Allocations, run charges, refunds and rewards will appear here.</Empty>
           ) : (
             <>
               <ul className="divide-y divide-white/[0.06]">
@@ -200,59 +303,55 @@ function CreditsSection({ credits, plans }: { credits: Loadable<CreditSummary>; 
             </>
           )}
         </Card>
-      )}
 
-      {c && (
-        <Card title="Credits used per day" description="Net credits used per day over the last 30 days (charges minus refunds).">
-          {c.daily.every((d) => d.credits === 0) ? (
-            <Empty>{enforced ? "No charged usage in the last 30 days." : "No charged usage yet. Runs are not charged while credit enforcement is off."}</Empty>
-          ) : (
-            <BarChart
-              label="Credits used per day"
-              unit="credits"
-              data={c.daily.map((d) => ({ key: d.date, label: shortDate(d.date), value: Math.max(0, d.credits) }))}
-            />
-          )}
-        </Card>
-      )}
-
-      {c && c.by_tool.length > 0 && (
-        <Card title="Credits by tool">
-          <table className="w-full text-sm">
-            <thead>
-              <tr className="text-left text-xs text-white/40">
-                <th className="pb-2 font-normal">Tool</th>
-                <th className="pb-2 text-right font-normal">Runs charged</th>
-                <th className="pb-2 text-right font-normal">Credits</th>
-              </tr>
-            </thead>
-            <tbody>
-              {c.by_tool.map((t) => (
-                <tr key={t.tool} className="border-t border-white/[0.06]">
-                  <td className="py-2.5 text-white/80">{t.label}</td>
-                  <td className="py-2.5 text-right tabular-nums text-white/60">{t.runs}</td>
-                  <td className="py-2.5 text-right tabular-nums text-white">{t.credits}</td>
+        {c && c.by_tool.length > 0 ? (
+          <Card title="Credits by tool">
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="text-left text-xs text-white/40">
+                  <th className="pb-2 font-normal">Tool</th>
+                  <th className="pb-2 text-right font-normal">Runs charged</th>
+                  <th className="pb-2 text-right font-normal">Credits</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </Card>
-      )}
+              </thead>
+              <tbody>
+                {c.by_tool.map((t) => (
+                  <tr key={t.tool} className="border-t border-white/[0.06]">
+                    <td className="py-2.5 text-white/80">{t.label}</td>
+                    <td className="py-2.5 text-right tabular-nums text-white/60">{t.runs}</td>
+                    <td className="py-2.5 text-right tabular-nums text-white">{t.credits}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </Card>
+        ) : null}
 
-      {plans.data && (
-        <Card title="Cost per run" description="Set by the server. Failed or interrupted runs are refunded automatically.">
-          <div className="grid gap-2 sm:grid-cols-2">
-            {plans.data.run_costs.map((r) => (
-              <div key={r.tool} className="flex items-center justify-between rounded-xl border border-white/[0.07] px-4 py-2.5 text-sm">
-                <span className="text-white/70">{r.label}</span>
-                <span className="tabular-nums text-white">{r.credits} credits</span>
+        {plans.data ? (
+          <Card
+            title="Cost per run"
+            action={
+              <button type="button" onClick={() => setCostOpen((v) => !v)} className="text-sm text-white/55 hover:text-white">
+                {costOpen ? "Hide" : "Show"}
+              </button>
+            }
+          >
+            {costOpen ? (
+              <div className="grid gap-2 sm:grid-cols-2">
+                {plans.data.run_costs.map((r) => (
+                  <div key={r.tool} className="flex items-center justify-between rounded-xl border border-white/[0.07] px-4 py-2.5 text-sm">
+                    <span className="text-white/70">{r.label}</span>
+                    <span className="tabular-nums text-white">{r.credits} credits</span>
+                  </div>
+                ))}
               </div>
-            ))}
-          </div>
-          <p className="mt-3 text-xs text-white/40">Paper-trading bots, exports and viewing results do not use credits.</p>
-        </Card>
-      )}
-    </>
+            ) : (
+              <p className="text-sm text-white/50">Server prices for each research tool.</p>
+            )}
+          </Card>
+        ) : null}
+      </section>
+    </div>
   );
 }
 
@@ -287,59 +386,25 @@ function ActivitySection({ usage, credits }: { usage: Loadable<Usage>; credits: 
   const more = Math.max(0, u.recent.length - RECENT_PREVIEW);
   return (
     <>
-      <Card title="Research activity" description="Counted from the runs stored under your account.">
+      <Card title="Research activity">
         <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
           <Stat label="Runs" value={u.totals.runs} />
           <Stat label="Completed" value={u.totals.succeeded} />
           <Stat label="Failed or interrupted" value={u.totals.failed} />
           <Stat label="Cancelled" value={u.totals.cancelled} hint={u.totals.active ? `${u.totals.active} in progress` : undefined} />
         </div>
-        <div className="mt-6">
-          {u.totals.runs === 0 ? (
-            <Empty>No runs yet. Start with a dataset in the generator.</Empty>
-          ) : (
+        {u.totals.runs > 0 ? (
+          <div className="mt-4">
             <BarChart
               label="Runs per week, last 12 weeks"
               unit="runs"
               data={u.weekly.map((w) => ({ key: w.week, label: shortDate(w.week), value: w.runs }))}
             />
-          )}
-        </div>
+          </div>
+        ) : null}
       </Card>
 
-      {u.by_tool.length > 0 && (
-        <Card title="Runs by tool">
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[460px] text-sm">
-              <thead>
-                <tr className="text-left text-xs text-white/40">
-                  <th className="pb-2 font-normal">Tool</th>
-                  <th className="pb-2 text-right font-normal">Runs</th>
-                  <th className="pb-2 text-right font-normal">Completed</th>
-                  <th className="pb-2 text-right font-normal">Failed</th>
-                  <th className="pb-2 text-right font-normal">Run time</th>
-                </tr>
-              </thead>
-              <tbody>
-                {u.by_tool.map((t) => (
-                  <tr key={t.tool} className="border-t border-white/[0.06]">
-                    <td className="py-2.5 text-white/80">{t.label}</td>
-                    <td className="py-2.5 text-right tabular-nums text-white">{t.runs}</td>
-                    <td className="py-2.5 text-right tabular-nums text-white/60">{t.succeeded}</td>
-                    <td className="py-2.5 text-right tabular-nums text-white/60">{t.failed}</td>
-                    <td className="py-2.5 text-right tabular-nums text-white/60">
-                      {t.duration_seconds > 0 ? formatDuration(t.duration_seconds) : "—"}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          <p className="mt-3 text-xs text-white/35">Run time is measured from start to finish for runs with both timestamps.</p>
-        </Card>
-      )}
-
-      <Card title="Recent runs" description="Most recent research runs. Expand to see more from this page.">
+      <Card title="Recent runs">
         <RunList runs={u.recent} creditsByRun={creditsByRun} preview={RECENT_PREVIEW} expanded={expanded} />
         {more > 0 ? (
           <button
@@ -351,15 +416,6 @@ function ActivitySection({ usage, credits }: { usage: Loadable<Usage>; credits: 
           </button>
         ) : null}
       </Card>
-
-      <Card title="Stored resources" description="What your account currently holds.">
-        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-          <Stat label="Datasets" value={u.resources.datasets} />
-          <Stat label="Models" value={u.resources.models} />
-          <Stat label="Paper bots" value={u.resources.bots} hint={`${u.resources.active_bots} active`} />
-          <Stat label="Measured run time" value={u.resources.run_seconds > 0 ? formatDuration(u.resources.run_seconds) : "—"} />
-        </div>
-      </Card>
     </>
   );
 }
@@ -368,14 +424,16 @@ export function UsageTab({
   credits,
   usage,
   plans,
+  profile,
 }: {
   credits: Loadable<CreditSummary>;
   usage: Loadable<Usage>;
   plans: Loadable<PlanCatalogue>;
+  profile: Loadable<AccountProfile>;
 }) {
   return (
     <div className="space-y-6">
-      <CreditsSection credits={credits} plans={plans} />
+      <CreditsSection credits={credits} plans={plans} profile={profile} />
       <ActivitySection usage={usage} credits={credits} />
     </div>
   );

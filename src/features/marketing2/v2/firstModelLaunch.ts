@@ -1,4 +1,5 @@
 /** First-model onboarding: intent persistence, catalog, and launch path. */
+import { apiUrl } from "@/lib/api";
 import { bindHandoff, clearHandoff, readHandoff, writeHandoff } from "@/session/handoff";
 
 const HANDOFF = "first-model";
@@ -129,7 +130,7 @@ function decorate(instruments: FirstModelInstrument[]): FirstModelInstrument[] {
 
 export async function readFirstModelCatalog(): Promise<FirstModelInstrument[] | null> {
   try {
-    const res = await fetch("/api/first-model/catalog", { credentials: "include" });
+    const res = await fetch(apiUrl("/api/first-model/catalog"), { credentials: "include" });
     if (!res.ok) return null;
     const body = (await res.json()) as FirstModelCatalogResponse;
     return decorate(body.instruments || []);
@@ -154,7 +155,7 @@ export async function launchFirstModel(args: {
   launchKey: string;
   headers?: Record<string, string>;
 }): Promise<FirstModelLaunchResult> {
-  const res = await fetch("/api/first-model/launch", {
+  const res = await fetch(apiUrl("/api/first-model/launch"), {
     method: "POST",
     credentials: "include",
     headers: {

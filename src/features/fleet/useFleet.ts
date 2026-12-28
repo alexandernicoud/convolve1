@@ -89,7 +89,7 @@ export function useFleet(range: FleetRange): FleetState {
     okAt: visible ? okAt : null,
     error: visible ? error : null,
     errorAt: visible ? errorAt : null,
-    loading: visible ? loading : true,
+    loading: visible ? loading : Boolean(!error),
     fixture,
     refresh: () => void run(),
   };

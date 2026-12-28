@@ -62,6 +62,7 @@ interface CreditsState {
   loaded: boolean;
   mode: CreditsMode | null;
   balance: number | null;
+  unlimited: boolean;
   costs: Record<string, number>;
   insufficientOpen: boolean;
   pendingTool: string | null;
@@ -112,6 +113,7 @@ const CLEARED_CREDITS: Pick<
   | "loaded"
   | "mode"
   | "balance"
+  | "unlimited"
   | "costs"
   | "insufficientOpen"
   | "pendingTool"
@@ -128,6 +130,7 @@ const CLEARED_CREDITS: Pick<
   loaded: false,
   mode: null,
   balance: null,
+  unlimited: false,
   costs: {},
   insufficientOpen: false,
   pendingTool: null,
@@ -158,6 +161,7 @@ export const useCreditsStore = create<CreditsStore>((set, get) => ({
   loaded: false,
   mode: null,
   balance: null,
+  unlimited: false,
   costs: {},
   insufficientOpen: false,
   pendingTool: null,
@@ -197,9 +201,10 @@ export const useCreditsStore = create<CreditsStore>((set, get) => ({
           }
         }
         if (creditsRes.ok) {
-          const body = (await creditsRes.json()) as { mode: CreditsMode; balance: number };
+          const body = (await creditsRes.json()) as { mode: CreditsMode; balance: number; unlimited?: boolean };
           next.mode = body.mode;
           next.balance = body.balance;
+          next.unlimited = body.unlimited === true;
         } else if (get().balance == null) {
           next.balance = null;
           next.mode = null;
@@ -223,9 +228,9 @@ export const useCreditsStore = create<CreditsStore>((set, get) => ({
   costOf: (tool) => costFor(get().costs, tool),
 
   requestRun: (tool) => {
-    const { mode, balance, loaded } = get();
+    const { mode, balance, loaded, unlimited } = get();
     if (!loaded) void get().refresh();
-    if (!shouldBlock(mode, balance, get().costOf(tool))) return true;
+    if (!shouldBlock(mode, balance, get().costOf(tool), unlimited)) return true;
     set({ insufficientOpen: true, pendingTool: tool, shortfall: null });
     return false;
   },
@@ -573,7 +578,7 @@ async function _confirmRunInner(
       store.openBlock(block);
       return false;
     }
-    if (quote.mode === "enforce" && !quote.sufficient) {
+    if (quote.mode === "enforce" && !quote.sufficient && !quote.unlimited) {
       store.openInsufficient(tool, quote.balance != null ? { cost: quote.cost, balance: quote.balance } : null);
       return false;
     }

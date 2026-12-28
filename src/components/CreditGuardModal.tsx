@@ -49,7 +49,7 @@ export function RunConfirmModal() {
           <div>
             <dt className="text-[10px] uppercase tracking-wide text-white/40">{enforced ? "Remaining after run" : "Charging"}</dt>
             <dd className="tabular-nums text-white/85">
-              {enforced ? Math.max((quote.balance ?? 0) - quote.cost, 0) : "Charging is off"}
+              {enforced ? (quote.unlimited ? "Unlimited" : Math.max((quote.balance ?? 0) - quote.cost, 0)) : "Charging is off"}
             </dd>
           </div>
         </dl>
