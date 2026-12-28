@@ -844,6 +844,21 @@ def quote(user_id: Optional[str], tool: str, params: Optional[Dict[str, Any]] = 
         finally:
             db.close()
         out["sufficient"] = True if unlimited else out["balance"] >= cost
+        if not unlimited:
+            from app.services import beta_policy
+
+            db = SessionLocal()
+            try:
+                access = beta_policy.resolve_beta_account_state(db, user_id)
+            finally:
+                db.close()
+            out["beta_access"] = access
+            if access.get("closed_beta_enabled") and not access.get("can_execute_research"):
+                out["sufficient"] = False
+                state = str(access.get("state") or "")
+                out["blocked_reason"] = "suspended" if state == "suspended" else "awaiting_admission"
+            elif not out["sufficient"]:
+                out["blocked_reason"] = "insufficient_credits"
     else:
         out["sufficient"] = True
         out["unlimited"] = False

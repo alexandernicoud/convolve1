@@ -107,7 +107,13 @@ export default function RunLog({ pilot = false }: { pilot?: boolean }) {
     await useRunsStore.getState().reconcileRunsWithBackend({ concurrency: 4 });
   };
 
-  if (!activeFamily) return <ReviewWorkspace pilot={pilot} />;
+  if (!activeFamily) {
+    return (
+      <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+        <ReviewWorkspace pilot={pilot} />
+      </div>
+    );
+  }
 
   return (
     <div className="relative flex h-full min-h-0 flex-col overflow-hidden bg-[#0a0a0a]">

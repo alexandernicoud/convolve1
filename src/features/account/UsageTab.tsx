@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { REASON_LABELS, zeroCreditMessage, type CreditSummary, type LedgerEntry, type PlanCatalogue } from "@/features/credits/model";
 import { useIsAdmin } from "@/features/admin/useIsAdmin";
@@ -7,6 +7,8 @@ import { useAuth } from "@/context/AuthContext";
 import { PlanTab } from "@/features/account/PlanTab";
 import { EarnTab } from "@/features/rewards/EarnTab";
 import { isClosedBeta } from "@/features/beta/model";
+import { fetchApi } from "@/lib/api";
+import { formatMinor, type BillingCatalog } from "@/features/billing/model";
 import { useCreditsStore } from "@/state/creditsStore";
 import { runHref, type AccountProfile, type Loadable, type RunSummary, type Usage } from "./data";
 import { BarChart, Card, Empty, Notice, Stat, formatDateTime, formatDuration } from "./ui";
@@ -156,8 +158,19 @@ function CreditsSection({
   const closedBeta = isClosedBeta(beta) || plans.data?.operating_mode === "closed_beta";
   const checkoutOn = plans.data?.billing_available === true && !closedBeta;
   const zeroHint = !unlimited && (c?.balance ?? 0) <= 0 ? zeroCreditMessage(c?.zero_credit_reason) : null;
-  const packs = plans.data?.plans.filter((p) => p.credits?.cadence === "one_time") ?? [];
-  const upgrades = plans.data?.plans.filter((p) => p.id !== c?.plan.plan_id) ?? [];
+  const [catalog, setCatalog] = useState<BillingCatalog | null>(null);
+  useEffect(() => {
+    let live = true;
+    fetchApi("/api/billing/catalog")
+      .then((r) => (r.ok ? (r.json() as Promise<BillingCatalog>) : Promise.reject()))
+      .then((body) => live && setCatalog(body))
+      .catch(() => live && setCatalog(null));
+    return () => {
+      live = false;
+    };
+  }, []);
+  const packs = catalog?.packs ?? [];
+  const upgrades = (catalog?.tiers ?? []).filter((p) => p.id !== c?.plan.plan_id);
 
   return (
     <div className="space-y-5">
@@ -172,18 +185,27 @@ function CreditsSection({
           <>
             <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
               <div>
-                <p className="text-[11px] uppercase tracking-[0.16em] text-white/40">Available credits</p>
+                <p className="text-[11px] uppercase tracking-[0.16em] text-white/40">Research allowance</p>
                 <p className="mt-1 font-digits text-[40px] font-light leading-none tracking-tight text-[#FAFAFA]">
                   {unlimited ? "Unlimited" : enforced ? c.balance.toLocaleString() : "—"}
                 </p>
                 <p className="mt-2 text-[13px] text-white/55">
-                  {c.plan.name} · {closedBeta ? "Closed beta" : plans.data?.operating_mode === "commercial" ? "Commercial" : "Beta"}
+                  {c.plan.name}
+                  {unlimited || c.beta_access?.state === "administrator" ? " · Administrator" : ""}
+                  {" · "}
+                  {closedBeta ? "Closed beta" : plans.data?.operating_mode === "commercial" ? "Commercial" : "Beta"}
+                  {c.beta_access?.state === "admitted" ? " · Admitted" : ""}
+                  {c.beta_access?.state === "pending" || c.beta_access?.state === "registered" ? " · Awaiting admission" : ""}
+                  {c.beta_access?.state === "suspended" ? " · Suspended" : ""}
                 </p>
                 <p className="mt-1 text-[12.5px] text-white/45">
-                  Consumed {c.totals.consumed.toLocaleString()} · Last 30 days {last30.toLocaleString()}
+                  Recorded balance {c.balance.toLocaleString()} · Allocated {c.totals.allocated.toLocaleString()} · Consumed{" "}
+                  {c.totals.consumed.toLocaleString()}
                 </p>
                 {unlimited ? (
-                  <p className="mt-2 text-[12.5px] text-[#A6ECC8]">Administrator research is not limited by the credit ledger.</p>
+                  <p className="mt-2 text-[12.5px] text-[#A6ECC8]">
+                    Administrator research is not charged against the recorded ledger balance.
+                  </p>
                 ) : zeroHint ? (
                   <p className="mt-2 text-[12.5px] text-white/60">{zeroHint}</p>
                 ) : null}
@@ -195,20 +217,18 @@ function CreditsSection({
                 >
                   Earn credits
                 </a>
-                <button
-                  type="button"
-                  disabled={!checkoutOn}
-                  className="inline-flex min-h-11 items-center justify-center rounded-full border border-white/20 px-4 text-[13px] font-medium text-[#FAFAFA] disabled:cursor-not-allowed disabled:opacity-45"
+                <a
+                  href="#buy-credits"
+                  className="inline-flex min-h-11 items-center justify-center rounded-full border border-white/20 px-4 text-[13px] font-medium text-[#FAFAFA]"
                 >
                   Buy credits
-                </button>
-                <button
-                  type="button"
-                  disabled={!checkoutOn}
-                  className="inline-flex min-h-11 items-center justify-center rounded-full border border-white/20 px-4 text-[13px] font-medium text-[#FAFAFA] disabled:cursor-not-allowed disabled:opacity-45"
+                </a>
+                <a
+                  href="#upgrade-plan"
+                  className="inline-flex min-h-11 items-center justify-center rounded-full border border-white/20 px-4 text-[13px] font-medium text-[#FAFAFA]"
                 >
                   Upgrade plan
-                </button>
+                </a>
                 {admin && userId ? (
                   <AdminCreditGrant
                     userId={userId}
@@ -232,6 +252,7 @@ function CreditsSection({
         <h2 className="text-[15px] font-medium text-[#FAFAFA]">Credit acquisition</h2>
         <EarnTab />
         <div className="grid gap-3 lg:grid-cols-2">
+          <div id="buy-credits">
           <Card title="Credit packages">
             {packs.length === 0 ? (
               <p className="text-sm text-white/55">Credit packages follow the existing pricing catalogue.</p>
@@ -240,7 +261,9 @@ function CreditsSection({
                 {packs.map((p) => (
                   <li key={p.id} className="flex items-center justify-between gap-3 py-2.5 text-sm">
                     <span className="text-white/80">{p.name}</span>
-                    <span className="tabular-nums text-white">{p.credits?.amount.toLocaleString()} credits</span>
+                    <span className="tabular-nums text-white">
+                      {p.credits.toLocaleString()} credits · {formatMinor(p.price.amount_minor, p.price.currency)}
+                    </span>
                   </li>
                 ))}
               </ul>
@@ -248,7 +271,12 @@ function CreditsSection({
             <p className="mt-3 text-[12.5px] text-white/45">
               {closedBeta ? "Package checkout is unavailable during closed beta." : checkoutOn ? "Checkout uses the existing billing flow." : "Checkout is not operational."}
             </p>
+            <Link to="/products#pricing" className="mt-2 inline-block text-[12.5px] text-[#A6ECC8] hover:underline">
+              View public pricing
+            </Link>
           </Card>
+          </div>
+          <div id="upgrade-plan">
           <Card title="Subscription upgrades">
             {upgrades.length === 0 ? (
               <p className="text-sm text-white/55">No additional plans are listed.</p>
@@ -257,7 +285,9 @@ function CreditsSection({
                 {upgrades.map((p) => (
                   <li key={p.id} className="flex items-center justify-between gap-3 py-2.5 text-sm">
                     <span className="text-white/80">{p.name}</span>
-                    <span className="text-white/50">{p.availability === "available" ? "Listed" : "Unavailable"}</span>
+                    <span className="text-white/50">
+                      {formatMinor(p.price.amount_minor, p.price.currency)} / {p.price.interval ?? "month"} · {p.monthly_credits.toLocaleString()} credits
+                    </span>
                   </li>
                 ))}
               </ul>
@@ -265,7 +295,11 @@ function CreditsSection({
             <p className="mt-3 text-[12.5px] text-white/45">
               {closedBeta ? "Plan upgrades become available at commercial launch." : "Plan changes use the existing plan catalogue."}
             </p>
+            <Link to="/products#pricing" className="mt-2 inline-block text-[12.5px] text-[#A6ECC8] hover:underline">
+              Compare plans
+            </Link>
           </Card>
+          </div>
         </div>
         <PlanTab profile={profile} plans={plans} credits={credits} />
       </section>

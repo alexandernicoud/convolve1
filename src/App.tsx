@@ -9,6 +9,7 @@ import { useSessionGeneration } from "@/session/useSession";
 import { BrowserRouter, Routes, Route, useLocation, useParams, Navigate } from "react-router-dom";
 import { lazy, Suspense, useEffect, useLayoutEffect } from "react";
 import { useRunsStore } from "@/state/runsStore";
+import { useCreditsStore } from "@/state/creditsStore";
 import { HeaderRevealProvider, useHeaderReveal, isCompactHeaderPathname } from "@/context/HeaderRevealContext";
 import { toCanonical } from "@/features/research/pilotRoutes";
 import { ArchiveHomepage, ArchiveIndex, ArchiveLayout } from "@/features/research/ArchiveLayout";
@@ -219,6 +220,7 @@ function AppShell() {
       if (!isActive) return;
       await useRunsStore.getState().mergeRunsFromBackendList(200);
       await useRunsStore.getState().reconcileRunsWithBackend({ concurrency: 4 });
+      await useCreditsStore.getState().refresh();
     };
 
     const startInterval = () => {

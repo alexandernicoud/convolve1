@@ -83,9 +83,13 @@ export function RunCostHint({ tool, params, className = "" }: Props) {
         ? remainingAfter != null
           ? `Run cost ${quote.cost} credits · ${remainingAfter} credits remaining`
           : `Run cost ${quote.cost} credits`
-        : quote.balance != null
-          ? `Insufficient credits: requires ${quote.cost}, ${quote.balance} remaining.`
-          : "Insufficient credits for this run."
+        : quote.blocked_reason === "awaiting_admission"
+          ? "Research is unavailable until this account is admitted to the closed beta."
+          : quote.blocked_reason === "suspended"
+            ? "This account is suspended, so research cannot start."
+            : quote.balance != null
+              ? `Insufficient credits: requires ${quote.cost}, ${quote.balance} remaining.`
+              : "Insufficient credits for this run."
     : `Estimated ${quote.cost} credits · Credit charging disabled on this server.`;
 
   return (

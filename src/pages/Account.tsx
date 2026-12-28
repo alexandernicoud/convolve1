@@ -8,6 +8,7 @@ import { useCreditSummary, usePlans, useProfile, useUsage, type AccountProfile }
 import { Button, Card, Empty, Input, Notice, Row, Stat, formatDate, readError } from "@/features/account/ui";
 import { UsageTab } from "@/features/account/UsageTab";
 import type { CreditSummary } from "@/features/credits/model";
+import { useCreditsStore } from "@/state/creditsStore";
 import { AccentPicker } from "@/features/accent/AccentPicker";
 import { NotificationPreferencesCard } from "@/features/notifications/NotificationPreferencesCard";
 import { readHideResearchStart, writeHideResearchStart } from "@/features/onboarding/researchStartPrefs";
@@ -113,11 +114,16 @@ export default function Account() {
   const usage = useUsage();
   const credits = useCreditSummary();
   const plans = usePlans();
+  const creditStamp = useCreditsStore((s) => `${s.unlimited}:${s.balance}:${s.zeroCreditReason ?? ""}`);
   const [nameOverride, setNameOverride] = useState<string | null>(null);
 
   useEffect(() => {
     document.title = "Account | convolve.";
   }, []);
+
+  useEffect(() => {
+    credits.reload();
+  }, [creditStamp, credits.reload]);
 
   const providers: string[] = (user?.app_metadata?.providers as string[] | undefined) ?? [
     String(user?.app_metadata?.provider ?? "email"),
@@ -145,6 +151,19 @@ export default function Account() {
             {planName ? (
               <span className="hidden rounded-lg border border-[#2E2E2E] px-2.5 py-1 text-[11px] text-white/70 sm:inline">
                 {planName}
+              </span>
+            ) : null}
+            {credits.data?.unlimited || credits.data?.beta_access?.state === "administrator" ? (
+              <span className="hidden rounded-lg border border-[#A6ECC8]/35 px-2.5 py-1 text-[11px] text-[#A6ECC8] sm:inline">
+                Administrator
+              </span>
+            ) : credits.data?.beta_access?.state === "admitted" ? (
+              <span className="hidden rounded-lg border border-[#2E2E2E] px-2.5 py-1 text-[11px] text-white/70 sm:inline">
+                Beta admitted
+              </span>
+            ) : credits.data?.zero_credit_reason === "awaiting_admission" ? (
+              <span className="hidden rounded-lg border border-[#FCD34D]/35 px-2.5 py-1 text-[11px] text-[#FCD34D] sm:inline">
+                Awaiting admission
               </span>
             ) : null}
             <button
@@ -270,15 +289,19 @@ function OverviewSummary({
   const creditsUnavailable = !c && Boolean(creditsError);
   return (
     <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-      <Stat label="Plan" value={planName ?? "—"} hint={verified ? "Email verified" : "Email not verified"} />
       <Stat
-        label="Available credits"
+        label="Plan"
+        value={c?.unlimited || c?.beta_access?.state === "administrator" ? `${planName ?? "Free"} · Administrator` : planName ?? "—"}
+        hint={verified ? "Email verified" : "Email not verified"}
+      />
+      <Stat
+        label="Research allowance"
         value={c ? (c.unlimited ? "Unlimited" : enforced ? c.balance.toLocaleString() : "—") : creditsUnavailable ? "—" : "…"}
         hint={
           creditsUnavailable
             ? "Balance unavailable — not shown as zero"
             : c?.unlimited
-              ? "Administrator credit exemption"
+              ? `Recorded balance ${c.balance.toLocaleString()} · research is not charged`
               : c && !enforced
                 ? "Not charged while enforcement is off"
                 : periodEnd
@@ -289,7 +312,7 @@ function OverviewSummary({
       <Stat
         label="Used, last 30 days"
         value={c ? last30.toLocaleString() : creditsUnavailable ? "—" : "…"}
-        hint={creditsUnavailable ? "Usage unavailable" : undefined}
+        hint={creditsUnavailable ? "Usage unavailable" : c?.unlimited ? "Recorded ledger consumption" : undefined}
       />
       <Stat label="Member since" value={formatDate(p?.created_at ?? memberSince)} />
     </div>

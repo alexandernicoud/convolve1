@@ -10,6 +10,7 @@ from __future__ import annotations
 import threading
 import time
 import uuid
+from contextvars import ContextVar
 from typing import Dict, Optional, Tuple
 
 from app import config
@@ -17,12 +18,28 @@ from app import config
 _TTL_SECONDS = 300.0
 _cache: Dict[str, Tuple[float, bool]] = {}
 _lock = threading.Lock()
+_request_admin: ContextVar[Optional[Tuple[str, bool]]] = ContextVar("convolve_request_admin", default=None)
+
+
+def remember_request_admin(user_id: Optional[object], is_admin: bool) -> None:
+    """Bind the request-authoritative administrator decision for this task."""
+    if not user_id:
+        _request_admin.set(None)
+        return
+    _request_admin.set((str(user_id).lower(), bool(is_admin)))
+
+
+def clear_request_admin() -> None:
+    _request_admin.set(None)
 
 
 def is_unlimited(user_id: Optional[object]) -> bool:
     if not user_id:
         return False
     key = str(user_id).lower()
+    request_admin = _request_admin.get()
+    if request_admin and request_admin[0] == key:
+        return request_admin[1]
     if key in config.ADMIN_USER_IDS:
         return True
     if not config.ADMIN_EMAILS:

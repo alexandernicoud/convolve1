@@ -149,34 +149,22 @@ export function OverviewView() {
           </WorkspaceInfo>
         }
       />
-      <div className="flex flex-wrap gap-2 px-0.5 text-[12.5px]">
-        {(
-          [
-            ["experiments", "Experiments"],
-            ["runs", "Runs"],
-            ["models", "Models"],
-            ["datasets", "Datasets"],
-          ] as const
-        ).map(([tab, label]) => (
-          <button key={tab} type="button" className="text-[#FAFAFA]/70 underline underline-offset-2 hover:text-[#FAFAFA]" onClick={() => setTab(tab)}>
-            Open {label}
-          </button>
-        ))}
-        {labelled > 0 ? (
+      {labelled > 0 ? (
+        <div className="px-0.5 text-[12.5px]">
           <button type="button" className="text-[#A6ECC8]/90 underline underline-offset-2" onClick={() => setTab("models")}>
             Filter labelled models
           </button>
-        ) : null}
-      </div>
+        </div>
+      ) : null}
 
-      <div className="grid items-start gap-2.5 xl:grid-cols-[minmax(0,1.55fr)_minmax(16rem,0.85fr)]">
+      <div className="grid min-h-0 flex-1 items-stretch gap-2.5 xl:grid-cols-[minmax(0,1.55fr)_minmax(16rem,0.85fr)]">
         <ActivityChart runs={data.runs} />
         <div className="grid gap-2.5 content-start">
           <ExpandableCollection
             id="hub-favorites"
             title="Favorites"
             count={favModels.length + favDatasets.length}
-            preview={favModels[0] || favDatasets[0] ? "one" : "none"}
+            preview={favModels.length + favDatasets.length > 0 ? "few" : "none"}
             persistenceScope="search-hub-overview"
             status={
               favModels.length || favDatasets.length

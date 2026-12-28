@@ -146,7 +146,14 @@ async def supabase_auth_middleware(request: Request, call_next):
         request.state.user_id = await run_in_threadpool(authenticate_request, request)
     except HTTPException as exc:
         return JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
-    return await call_next(request)
+    from app.auth import is_admin
+    from app.services.unlimited import clear_request_admin, remember_request_admin
+
+    remember_request_admin(request.state.user_id, is_admin(request, request.state.user_id))
+    try:
+        return await call_next(request)
+    finally:
+        clear_request_admin()
 
 
 # Added after the auth middleware so it wraps it: auth 401s must carry CORS headers,

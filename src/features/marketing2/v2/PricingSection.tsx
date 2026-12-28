@@ -2,14 +2,11 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { ArrowRight } from "lucide-react";
 import { motion, useTransform, type MotionValue } from "framer-motion";
-import { useAuth } from "@/context/AuthContext";
 import { fetchApi } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { useRunQuote } from "@/components/RunCostHint";
 import {
   formatMinor,
-  planPath,
-  signupForPlan,
   tierLines,
   type BillingCatalog,
   type Tier,
@@ -35,19 +32,46 @@ const BACKTEST_PARAMS = {
   engine: "v2",
 };
 
+const CATALOG_CACHE_KEY = "convolve.public.billing.catalog";
+
+function readCachedCatalog(): BillingCatalog | null {
+  try {
+    const raw = sessionStorage.getItem(CATALOG_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as BillingCatalog;
+    return parsed?.tiers?.length ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
 function useCatalog() {
-  const [catalog, setCatalog] = useState<BillingCatalog | null>(null);
+  const [catalog, setCatalog] = useState<BillingCatalog | null>(() => readCachedCatalog());
+  const [failed, setFailed] = useState(false);
+  const [tick, setTick] = useState(0);
   useEffect(() => {
     let live = true;
+    setFailed(false);
     fetchApi("/api/billing/catalog")
       .then((r) => (r.ok ? (r.json() as Promise<BillingCatalog>) : Promise.reject()))
-      .then((c) => live && setCatalog(c))
-      .catch(() => live && setCatalog(null));
+      .then((c) => {
+        if (!live) return;
+        setCatalog(c);
+        try {
+          sessionStorage.setItem(CATALOG_CACHE_KEY, JSON.stringify(c));
+        } catch {
+          /* private mode */
+        }
+      })
+      .catch(() => {
+        if (!live) return;
+        setFailed(!readCachedCatalog());
+      });
     return () => {
       live = false;
     };
-  }, []);
-  return catalog;
+  }, [tick]);
+  return { catalog, failed, retry: () => setTick((n) => n + 1) };
 }
 
 function CostExample() {
@@ -79,14 +103,12 @@ function CostExample() {
 
 function PlanCard({
   tier,
-  signedIn,
   emphasis,
 }: {
   tier: Tier;
-  signedIn: boolean;
   emphasis?: MotionValue<number>;
 }) {
-  const href = signedIn ? planPath(tier.id) : signupForPlan(tier.id);
+  const href = `/products?plan=${encodeURIComponent(tier.id)}#pricing`;
   const lines = tierLines(tier).filter((l) => l.included).slice(0, 5);
   return (
     <motion.article
@@ -115,7 +137,7 @@ function PlanCard({
         className="group relative mt-4 inline-flex h-[44px] w-full items-center justify-center gap-2 overflow-hidden rounded-full accent-btn convolve-press px-5 text-[14px] font-medium tracking-[-0.01em] focus:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--convolve-focus-ring)] focus-visible:ring-offset-2 focus-visible:ring-offset-black"
       >
         <CtaTrace variant="primary" phase={0.15} />
-        <span className="relative">Start {tier.name}</span>
+        <span className="relative">View {tier.name}</span>
         <ArrowRight className="relative h-4 w-4 transition-transform duration-200 group-hover:translate-x-1" aria-hidden />
       </Link>
     </motion.article>
@@ -124,11 +146,9 @@ function PlanCard({
 
 function PricingLayout({
   tiers,
-  signedIn,
   accents,
 }: {
   tiers: Tier[];
-  signedIn: boolean;
   accents?: MotionValue<number>[];
 }) {
   return (
@@ -140,7 +160,7 @@ function PricingLayout({
 
       <div className="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-3 lg:mt-6">
         {tiers.map((tier, i) => (
-          <PlanCard key={tier.id} tier={tier} signedIn={signedIn} emphasis={accents?.[i]} />
+          <PlanCard key={tier.id} tier={tier} emphasis={accents?.[i]} />
         ))}
       </div>
 
@@ -164,42 +184,41 @@ function PricingLayout({
 function PricingAnimated({
   progress,
   tiers,
-  signedIn,
 }: {
   progress: MotionValue<number>;
   tiers: Tier[];
-  signedIn: boolean;
 }) {
   const a0 = useTransform(progress, [0.1, 0.3], [0.65, 1]);
   const a1 = useTransform(progress, [0.25, 0.45], [0.65, 1]);
   const a2 = useTransform(progress, [0.4, 0.6], [0.65, 1]);
-  return <PricingLayout tiers={tiers} signedIn={signedIn} accents={[a0, a1, a2]} />;
+  return <PricingLayout tiers={tiers} accents={[a0, a1, a2]} />;
 }
 
 function PricingBody({ progress }: { progress?: MotionValue<number> }) {
-  const { session } = useAuth();
-  const catalog = useCatalog();
+  const { catalog, failed, retry } = useCatalog();
   const tiers = (catalog?.tiers ?? []).filter((t) => t.availability === "available").sort((a, b) => a.rank - b.rank);
-  const signedIn = Boolean(session);
 
   if (!catalog) {
     return (
       <div className="flex flex-col">
         <ChapterTitle line1="Your research." line2="Your budget" />
         <p className={CHAPTER.intro}>From your first model to advanced financial AI research. Choose the resources you need.</p>
-        <div className="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-3">
-          {[0, 1, 2].map((i) => (
-            <div key={i} className="h-[200px] rounded-[14px] border border-white/[0.1] bg-white/[0.02]" />
-          ))}
+        <div className="mt-5 rounded-[14px] border border-white/[0.1] bg-white/[0.02] px-4 py-5">
+          <p className="text-[14px] text-white/60">{failed ? "Pricing is temporarily unavailable." : "Loading planned pricing…"}</p>
+          {failed ? (
+            <button type="button" onClick={retry} className="mt-3 text-[13px] text-white/80 underline underline-offset-2">
+              Try again
+            </button>
+          ) : null}
         </div>
       </div>
     );
   }
 
   if (progress) {
-    return <PricingAnimated progress={progress} tiers={tiers} signedIn={signedIn} />;
+    return <PricingAnimated progress={progress} tiers={tiers} />;
   }
-  return <PricingLayout tiers={tiers} signedIn={signedIn} />;
+  return <PricingLayout tiers={tiers} />;
 }
 
 function PricingPinnedBody({ p }: { p: MotionValue<number> }) {

@@ -33,7 +33,7 @@ export function ActivityChart({ runs }: { runs: ReviewRun[] }) {
   ];
 
   return (
-    <section className={cx(surface, "px-3.5 py-3.5 sm:px-4")}>
+    <section className={cx(surface, "flex h-full min-h-0 flex-col px-3.5 py-3.5 sm:px-4")}>
       <div className="mb-2.5 flex flex-wrap items-end justify-between gap-3">
         <div>
           <h2 className="text-[14px] font-medium text-[#FAFAFA]">Research activity</h2>
@@ -58,8 +58,14 @@ export function ActivityChart({ runs }: { runs: ReviewRun[] }) {
         />
       </div>
 
+      {stats.initiated === 0 ? (
+        <p className="rounded-lg border border-dashed border-[#2E2E2E] px-3 py-3 text-[12.5px] text-[#FAFAFA]/50">
+          No research observations in the selected period.
+        </p>
+      ) : (
+      <>
       <SeriesLegend items={legend} className="mb-2" />
-      <div className="h-[11rem] w-full min-h-[11rem]">
+      <div className="h-[11rem] w-full min-h-[11rem] flex-1">
         <ResponsiveContainer width="100%" height="100%">
           <BarChart data={stats.days} margin={{ top: 4, right: 4, bottom: 0, left: 0 }} barCategoryGap="18%">
             <CartesianGrid {...gridProps} />
@@ -95,6 +101,8 @@ export function ActivityChart({ runs }: { runs: ReviewRun[] }) {
       {stats.computeSeconds == null && stats.initiated > 0 ? (
         <p className="mt-2 text-[11.5px] text-white/35">Some runs lack recorded duration; compute time only sums available values.</p>
       ) : null}
+      </>
+      )}
     </section>
   );
 }

@@ -75,7 +75,7 @@ export function AdminCreditGrant({ userId, recipientLabel, onGranted, compact }:
         className={
           compact
             ? "text-[12px] text-[#A6ECC8] underline-offset-2 hover:underline"
-            : "inline-flex min-h-11 items-center justify-center rounded-full border border-white/20 px-4 text-[13px] font-medium text-[#FAFAFA] hover:border-white/40"
+            : "inline-flex min-h-11 items-center justify-center rounded-full bg-[#FAFAFA] px-4 text-[13px] font-semibold text-[#050505]"
         }
       >
         Add credits
@@ -86,6 +86,18 @@ export function AdminCreditGrant({ userId, recipientLabel, onGranted, compact }:
   return (
     <form onSubmit={(e) => void submit(e)} className="space-y-2 rounded-xl border border-[#2E2E2E] bg-[#141414] p-3">
       <p className="text-[12.5px] text-white/70">Grant credits to {recipientLabel}</p>
+      <div className="flex flex-wrap gap-1.5">
+        {[25, 50, 100, 250].map((n) => (
+          <button
+            key={n}
+            type="button"
+            onClick={() => setAmount(String(n))}
+            className="rounded-md border border-[#2E2E2E] px-2 py-1 font-digits text-[11px] text-[#FAFAFA]/75 hover:border-white/30"
+          >
+            {n}
+          </button>
+        ))}
+      </div>
       <Input
         type="number"
         min={1}

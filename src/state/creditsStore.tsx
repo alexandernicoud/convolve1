@@ -63,6 +63,7 @@ interface CreditsState {
   mode: CreditsMode | null;
   balance: number | null;
   unlimited: boolean;
+  zeroCreditReason: string | null;
   costs: Record<string, number>;
   insufficientOpen: boolean;
   pendingTool: string | null;
@@ -114,6 +115,7 @@ const CLEARED_CREDITS: Pick<
   | "mode"
   | "balance"
   | "unlimited"
+  | "zeroCreditReason"
   | "costs"
   | "insufficientOpen"
   | "pendingTool"
@@ -131,6 +133,7 @@ const CLEARED_CREDITS: Pick<
   mode: null,
   balance: null,
   unlimited: false,
+  zeroCreditReason: null,
   costs: {},
   insufficientOpen: false,
   pendingTool: null,
@@ -162,6 +165,7 @@ export const useCreditsStore = create<CreditsStore>((set, get) => ({
   mode: null,
   balance: null,
   unlimited: false,
+  zeroCreditReason: null,
   costs: {},
   insufficientOpen: false,
   pendingTool: null,
@@ -201,10 +205,16 @@ export const useCreditsStore = create<CreditsStore>((set, get) => ({
           }
         }
         if (creditsRes.ok) {
-          const body = (await creditsRes.json()) as { mode: CreditsMode; balance: number; unlimited?: boolean };
+          const body = (await creditsRes.json()) as {
+            mode: CreditsMode;
+            balance: number;
+            unlimited?: boolean;
+            zero_credit_reason?: string | null;
+          };
           next.mode = body.mode;
           next.balance = body.balance;
           next.unlimited = body.unlimited === true;
+          next.zeroCreditReason = body.zero_credit_reason ?? null;
         } else if (get().balance == null) {
           next.balance = null;
           next.mode = null;
@@ -228,8 +238,13 @@ export const useCreditsStore = create<CreditsStore>((set, get) => ({
   costOf: (tool) => costFor(get().costs, tool),
 
   requestRun: (tool) => {
-    const { mode, balance, loaded, unlimited } = get();
+    const { mode, balance, loaded, unlimited, zeroCreditReason } = get();
     if (!loaded) void get().refresh();
+    if (unlimited) return true;
+    if (zeroCreditReason === "awaiting_admission" || zeroCreditReason === "suspended") {
+      set({ insufficientOpen: true, pendingTool: tool, shortfall: null });
+      return false;
+    }
     if (!shouldBlock(mode, balance, get().costOf(tool), unlimited)) return true;
     set({ insufficientOpen: true, pendingTool: tool, shortfall: null });
     return false;
@@ -580,6 +595,7 @@ async function _confirmRunInner(
     }
     if (quote.mode === "enforce" && !quote.sufficient && !quote.unlimited) {
       store.openInsufficient(tool, quote.balance != null ? { cost: quote.cost, balance: quote.balance } : null);
+      if (quote.blocked_reason) useCreditsStore.setState({ zeroCreditReason: quote.blocked_reason });
       return false;
     }
     if (needsRunConfirmation(quote)) {

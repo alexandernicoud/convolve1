@@ -192,7 +192,7 @@ export function ResearchCompositionPanel({
       ) : (
         <ul className="mt-2 space-y-1">
           {buckets.map((bucket) => {
-            const widthPct = bucket.count > 0 ? Math.max(4, Math.round((bucket.count / maxCount) * 100)) : 0;
+            const widthPct = bucket.count > 0 ? Math.round((bucket.count / maxCount) * 100) : 0;
             return (
               <li key={bucket.id}>
                 <Link

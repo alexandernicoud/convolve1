@@ -39,7 +39,7 @@ function PrefetchWorkspaceChunks() {
 /** Stable workspace chrome (sidebar + top bar) with fading page content. */
 export function WorkspaceShell() {
   const { pathname, search } = useLocation();
-  const variant = pathname === "/account" || pathname.startsWith("/dashboard") || pathname.startsWith("/archive/dashboard") || pathname.startsWith("/tools/deploy/fleet") ? "dashboard" : "scroll";
+  const variant = pathname === "/account" || pathname.startsWith("/dashboard") || pathname.startsWith("/archive/dashboard") || pathname.startsWith("/tools/deploy/fleet") || pathname === "/tools/run-log" || pathname === "/tools/run-log/" ? "dashboard" : "scroll";
   return (
     <WorkflowProvider>
       <EntryWelcomeGate />

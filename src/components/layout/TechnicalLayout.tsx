@@ -52,7 +52,7 @@ export function TechnicalLayout({ children, variant = "scroll" }: Props) {
         height: `calc(100dvh - ${compactShellTopPx}px - env(safe-area-inset-top))`,
       }}
     >
-      <div className="flex min-h-0 min-w-0 flex-1 items-stretch gap-2.5 overflow-hidden px-1.5 pb-[calc(var(--cv-mobile-nav)+1.25rem+env(safe-area-inset-bottom))] pt-0 md:px-2.5 md:pb-2.5">
+      <div className="flex min-h-0 min-w-0 flex-1 items-stretch gap-2.5 overflow-hidden px-1.5 pb-[calc(var(--cv-mobile-nav)+1.25rem+env(safe-area-inset-bottom))] pt-1.5 md:px-2.5 md:pb-2.5 md:pt-2.5">
         <div className="hidden md:flex">
           <DashboardSidebar />
         </div>

@@ -23,7 +23,8 @@ async function loadSeries(symbol: string): Promise<SeriesPayload | null> {
   if (pending) return pending;
 
   const req = (async () => {
-    // Public marketing endpoint — same-origin fetch (no auth required).
+    try {
+    // Public marketing endpoint. Production uses the API origin, not the Vercel host.
     const res = await fetch(
       apiUrl(`/api/first-model/chart?symbol=${encodeURIComponent(key)}&years=40&aggregate=0`),
       { credentials: "include" }
@@ -48,6 +49,9 @@ async function loadSeries(symbol: string): Promise<SeriesPayload | null> {
     };
     seriesCache.set(key, payload);
     return payload;
+    } catch {
+      return null;
+    }
   })().finally(() => {
     inflight.delete(key);
   });
@@ -137,6 +141,7 @@ export function FirstModelChart({
   const svgRef = useRef<SVGSVGElement>(null);
   const reqId = useRef(0);
   const shownTicker = useRef(ticker);
+  const [retry, setRetry] = useState(0);
 
   useEffect(() => {
     const id = ++reqId.current;
@@ -154,20 +159,26 @@ export function FirstModelChart({
 
     setLoading(true);
     setFailed(false);
-    void loadSeries(key).then((p) => {
-      if (reqId.current !== id) return; // stale response — ignore
-      if (!p) {
+    void loadSeries(key)
+      .then((p) => {
+        if (reqId.current !== id) return; // stale response — ignore
+        if (!p) {
+          setFailed(true);
+          setLoading(false);
+          return;
+        }
+        setSeries(p);
+        setLoading(false);
+        shownTicker.current = key;
+        setFade(0.72);
+        window.setTimeout(() => setFade(1), 140);
+      })
+      .catch(() => {
+        if (reqId.current !== id) return;
         setFailed(true);
         setLoading(false);
-        return;
-      }
-      setSeries(p);
-      setLoading(false);
-      shownTicker.current = key;
-      setFade(0.72);
-      window.setTimeout(() => setFade(1), 140);
-    });
-  }, [ticker]);
+      });
+  }, [ticker, retry]);
 
   // Subtle fade when only the history window changes (data already local).
   useEffect(() => {
@@ -344,10 +355,17 @@ export function FirstModelChart({
         ) : null}
 
         {!loading && failed && !showChart ? (
-          <div className="absolute inset-0 flex items-center justify-center px-6 text-center">
+          <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 px-6 text-center">
             <p className="max-w-sm text-[14px] leading-relaxed text-white/45">
-              Historical OHLC for this instrument is not in the chart cache yet.
+              Historical prices for this instrument could not be loaded.
             </p>
+            <button
+              type="button"
+              onClick={() => setRetry((n) => n + 1)}
+              className="rounded-full border border-white/20 px-4 py-1.5 text-[13px] text-white/80 hover:border-white/40"
+            >
+              Try again
+            </button>
           </div>
         ) : null}
       </div>

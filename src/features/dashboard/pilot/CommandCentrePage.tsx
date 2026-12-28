@@ -16,8 +16,9 @@ import { useRunsStore } from "@/state/runsStore";
 import { toResearchPilot } from "@/features/research/pilotRoutes";
 import { isOpaqueName, modelName, runName, TOOL_LABELS } from "@/features/review/lib/naming";
 import { shortId } from "@/features/review/lib/format";
-import { useFleet } from "@/features/fleet/useFleet";
-import type { FleetRange } from "@/features/fleet/api";
+import { useFleetAnalytics } from "@/features/fleet/useFleetAnalytics";
+import { readFleetCurrency, readFleetPeriod, writeFleetCurrency, writeFleetPeriod } from "@/features/fleet/prefs";
+import type { AnalyticsPeriod } from "@/lib/api";
 import { ExpandableCollection } from "@/features/workspace/collections";
 import { focusRing, workspaceSurface } from "@/features/workspace/layout";
 import { WorkspaceInfo } from "@/features/workspace/info";
@@ -256,8 +257,16 @@ function Centre() {
   const overviewError = record.accountId === accountId ? record.error : null;
   const overviewLoading = !overview && (record.loading || record.accountId !== accountId);
   const runsById = useRunsStore((s) => s.runsById);
-  const [fleetRange, setFleetRange] = useState<FleetRange>("1W");
-  const fleet = useFleet(fleetRange);
+  const [fleetPeriod, setFleetPeriod] = useState<AnalyticsPeriod>(() => readFleetPeriod());
+  const [fleetCurrency, setFleetCurrency] = useState<string | null>(() => readFleetCurrency());
+  const fleet = useFleetAnalytics(fleetPeriod, fleetCurrency);
+
+  useEffect(() => {
+    if (!fleetCurrency && fleet.data?.selected_currency) {
+      writeFleetCurrency(fleet.data.selected_currency);
+      setFleetCurrency(fleet.data.selected_currency);
+    }
+  }, [fleet.data?.selected_currency, fleetCurrency]);
   const seen = useRef<Record<string, string>>({});
   const refreshTimer = useRef<number | null>(null);
 
@@ -338,7 +347,19 @@ function Centre() {
 
         {/* Band 2: Prominent Fleet Performance + Two-Part Research Intelligence */}
         <div className="grid items-start gap-2.5 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]">
-          <OverviewFleetPerformance fleet={fleet} range={fleetRange} onRange={setFleetRange} />
+          <OverviewFleetPerformance
+            analytics={fleet}
+            period={fleetPeriod}
+            currency={fleetCurrency}
+            onPeriod={(next) => {
+              writeFleetPeriod(next);
+              setFleetPeriod(next);
+            }}
+            onCurrency={(next) => {
+              writeFleetCurrency(next);
+              setFleetCurrency(next);
+            }}
+          />
           <div className="flex min-w-0 flex-col gap-2.5">
             <EvaluationCoveragePanel coverage={coverage} loading={overviewLoading} />
             <ResearchCompositionPanel
@@ -401,7 +422,7 @@ function OverviewKpiStrip({
   error: string | null;
   reconciled: ReconciledRunMetrics;
   coverage: EvaluationCoverage | null;
-  fleet: ReturnType<typeof useFleet>;
+  fleet: ReturnType<typeof useFleetAnalytics>;
 }) {
   const pending = !data;
   const activeExperiments = data
@@ -410,9 +431,9 @@ function OverviewKpiStrip({
 
   const fleetReady = Boolean(fleet.data);
   const fleetUnavailable = Boolean(fleet.error && !fleet.data);
-  const liveBots = fleetReady ? fleet.data!.health.counts.live : null;
+  const liveBots = fleetReady ? fleet.data!.scopes.active_fleet.bot_count : null;
   const profitableBots = fleetReady
-    ? fleet.data!.bots.filter((b) => typeof b.net_pnl === "number" && Number.isFinite(b.net_pnl) && b.net_pnl > 0).length
+    ? fleet.data!.bots.filter((b) => typeof b.net_trading_pnl === "number" && Number.isFinite(b.net_trading_pnl) && b.net_trading_pnl > 0).length
     : null;
 
   const tiles: KpiTile[] = [
@@ -575,9 +596,11 @@ function OpsStatus({
     ? credits.loading
       ? "…"
       : "—"
-    : enforced
-      ? creditData.balance.toLocaleString()
-      : "Beta";
+    : creditData.unlimited
+      ? "Unlimited"
+      : enforced
+        ? creditData.balance.toLocaleString()
+        : "Beta";
 
   return (
     <section aria-label="Execution status" className={`${workspaceSurface} flex h-full min-h-0 min-w-0 flex-col justify-between p-3.5`}>
@@ -665,7 +688,13 @@ function OpsStatus({
           {credits.error && !creditData ? (
             <span className="text-[#FCA5A5]">Unavailable</span>
           ) : creditData ? (
-            <span className="text-[#FAFAFA]/40">{enforced ? "Research credits active" : "Credit charging off"}</span>
+            <span className="text-[#FAFAFA]/40">
+              {creditData.unlimited
+                ? `Recorded balance ${creditData.balance.toLocaleString()}`
+                : enforced
+                  ? "Research credits active"
+                  : "Credit charging off"}
+            </span>
           ) : null}
         </div>
         <Link

@@ -173,12 +173,14 @@ export default function CreditGuardModal() {
   const beta = useCreditsStore((s) => s.beta);
   const freeBeta = beta?.operating_mode === "closed_beta" || beta?.closed_beta_enabled === true;
   const checkoutOn = beta?.checkout_enabled === true;
+  const zeroReason = useCreditsStore((s) => s.zeroCreditReason);
 
   if (!open) return null;
 
   const toolLabel = pendingTool ? TOOL_LABELS[pendingTool] ?? "this run" : "this run";
   const cost = shortfall?.cost ?? (pendingTool ? costOf(pendingTool) : null);
   const have = shortfall?.balance ?? balance;
+  const admissionBlock = zeroReason === "awaiting_admission" || zeroReason === "suspended";
   const go = (to: string) => {
     close();
     navigate(to);
@@ -208,12 +210,25 @@ export default function CreditGuardModal() {
               <AlertTriangle className="h-5 w-5 text-amber-300" />
             </span>
             <h2 id="credit-guard-title" className="text-lg font-semibold text-white">
-              Not enough credits
+              {zeroReason === "awaiting_admission"
+                ? "Beta admission required"
+                : zeroReason === "suspended"
+                  ? "Account suspended"
+                  : "Not enough credits"}
             </h2>
           </div>
 
           <p className="mt-4 text-sm leading-relaxed text-white/70">
-            {cost != null && have != null ? (
+            {admissionBlock ? (
+              zeroReason === "suspended" ? (
+                <>This account is suspended, so {toolLabel} cannot start. Nothing was started and nothing was charged.</>
+              ) : (
+                <>
+                  This account is awaiting closed-beta admission. Research stays unavailable until an administrator admits the account
+                  and the one-time credit grant is recorded. Nothing was started and nothing was charged.
+                </>
+              )
+            ) : cost != null && have != null ? (
               <>
                 Starting {toolLabel} needs <span className="font-semibold text-white">{cost} credits</span>. Your balance is{" "}
                 <span className="font-semibold text-red-300">{have}</span>.
@@ -221,12 +236,18 @@ export default function CreditGuardModal() {
             ) : (
               <>Your balance does not cover {toolLabel}.</>
             )}{" "}
-            Nothing was started and nothing was charged.{" "}
-            {freeBeta
-              ? "Ask the administrator for more closed-beta credits if this keeps happening."
-              : checkoutOn && packs
-                ? "Buy extra credits, or wait for your next monthly credits."
-                : "Paid checkout is not available yet; see the plans page, or contact us if you need more credits now."}
+            {admissionBlock
+              ? null
+              : (
+                <>
+                  Nothing was started and nothing was charged.{" "}
+                  {freeBeta
+                    ? "Ask the administrator for more closed-beta credits if this keeps happening."
+                    : checkoutOn && packs
+                      ? "Buy extra credits, or wait for your next monthly credits."
+                      : "Paid checkout is not available yet; see the plans page, or contact us if you need more credits now."}
+                </>
+              )}
           </p>
 
           {!freeBeta && checkoutOn && packs && packs.length > 0 && (

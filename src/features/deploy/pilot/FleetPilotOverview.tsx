@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import {
   CartesianGrid,
   Line,
@@ -26,6 +26,8 @@ import {
   type FleetAnalyticsPayload,
   type FleetOperationsSummary,
 } from "@/lib/api";
+import { readFleetCurrency, readFleetPeriod, writeFleetCurrency, writeFleetPeriod } from "@/features/fleet/prefs";
+import { tickLabel, timeTicks } from "@/features/fleet/lib";
 
 const PERIODS: AnalyticsPeriod[] = ["7D", "30D", "90D", "ALL"];
 
@@ -52,9 +54,13 @@ function fmtPct(v: number | null | undefined, signed = true): string {
 
 export function FleetPilotOverview() {
   const to = useFleetDestinations();
-  const [period, setPeriod] = useState<AnalyticsPeriod>("ALL");
+  const [params, setParams] = useSearchParams();
+  const [period, setPeriod] = useState<AnalyticsPeriod>(() => {
+    const raw = params.get("period");
+    return raw === "7D" || raw === "30D" || raw === "90D" || raw === "ALL" ? raw : readFleetPeriod();
+  });
   const [measure, setMeasure] = useState<FleetChartMeasure>("pnl");
-  const [selectedCurrency, setSelectedCurrency] = useState<string | null>(null);
+  const [selectedCurrency, setSelectedCurrency] = useState<string | null>(() => params.get("currency") || readFleetCurrency());
   const [sortKey, setSortKey] = useState<SortKey>("net_trading_pnl");
   const [sortDir, setSortDir] = useState<"desc" | "asc">("desc");
   const [refreshCounter, setRefreshCounter] = useState(0);
@@ -66,19 +72,29 @@ export function FleetPilotOverview() {
 
   const loadAnalytics = useCallback(async (p: AnalyticsPeriod, ccy: string | null) => {
     setLoading(true);
-    setError(null);
     try {
       const res = await botsApi.getFleetAnalytics({ period: p, currency: ccy });
       setAnalytics(res);
+      setError(null);
       if (!ccy && res.selected_currency) {
         setSelectedCurrency(res.selected_currency);
       }
+      if (res.selected_currency) writeFleetCurrency(res.selected_currency);
+      setParams(
+        (prev) => {
+          const next = new URLSearchParams(prev);
+          next.set("period", p);
+          if (res.selected_currency) next.set("currency", res.selected_currency);
+          return next;
+        },
+        { replace: true },
+      );
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not load Fleet analytics.");
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [setParams]);
 
   useEffect(() => {
     void loadAnalytics(period, selectedCurrency);
@@ -113,6 +129,7 @@ export function FleetPilotOverview() {
             ? pt.active_fleet_equity
             : pt.cumulative_trading_pnl;
       return {
+        t: Date.parse(pt.as_of),
         label: new Date(pt.as_of).toLocaleDateString(undefined, { month: "short", day: "numeric" }),
         as_of: pt.as_of,
         val,
@@ -204,10 +221,10 @@ export function FleetPilotOverview() {
     {
       id: "fleet-dd",
       label: `Max drawdown (${period})`,
-      value: fmtPct(ddVal, false),
+      value: hp.drawdown.unavailable_reason ? "—" : fmtPct(ddVal, false),
       tone: ddVal != null && ddVal < 0 ? "negative" : undefined,
-      unavailable: ddVal == null,
-      note: ddVal == null ? "No snapshots" : hp.drawdown.series_basis.replace(/_/g, " "),
+      unavailable: ddVal == null || Boolean(hp.drawdown.unavailable_reason),
+      note: ddVal == null || hp.drawdown.unavailable_reason ? "Unavailable" : hp.drawdown.series_basis.replace(/_/g, " "),
     },
     {
       id: "fleet-winrate",
@@ -227,7 +244,10 @@ export function FleetPilotOverview() {
         <ComponentErrorBoundary label="Paper account wallet">
           <PaperWalletPanel
             selectedCurrency={ccy}
-            onCurrencyChange={(next) => setSelectedCurrency(next)}
+            onCurrencyChange={(next) => {
+              writeFleetCurrency(next);
+              setSelectedCurrency(next);
+            }}
             onMutated={handleRefreshAll}
           />
         </ComponentErrorBoundary>
@@ -288,7 +308,10 @@ export function FleetPilotOverview() {
                             key={c}
                             type="button"
                             aria-pressed={ccy === c}
-                            onClick={() => setSelectedCurrency(c)}
+                            onClick={() => {
+                              writeFleetCurrency(c);
+                              setSelectedCurrency(c);
+                            }}
                             className={`h-6 rounded px-2 font-digits text-[11px] font-medium transition ${
                               ccy === c ? "bg-[#1A1A1A] text-[#FAFAFA]" : "text-[#FAFAFA]/55 hover:text-[#FAFAFA]"
                             }`}
@@ -327,7 +350,10 @@ export function FleetPilotOverview() {
                           key={p}
                           type="button"
                           aria-pressed={period === p}
-                          onClick={() => setPeriod(p)}
+                          onClick={() => {
+                            writeFleetPeriod(p);
+                            setPeriod(p);
+                          }}
                           className={`h-6 rounded px-2 font-digits text-[11px] font-medium transition ${
                             period === p ? "bg-[#1A1A1A] text-[#A6ECC8]" : "text-[#FAFAFA]/55 hover:text-[#FAFAFA]"
                           }`}
@@ -352,7 +378,22 @@ export function FleetPilotOverview() {
                     <ResponsiveContainer width="100%" height="100%">
                       <LineChart data={chartRows} margin={{ top: 8, right: 12, bottom: 2, left: 4 }}>
                         <CartesianGrid {...gridProps} stroke="rgba(250,250,250,0.06)" />
-                        <XAxis dataKey="label" {...axisProps} tick={{ ...axisProps.tick, fontSize: 11 }} />
+                        <XAxis
+                          dataKey="t"
+                          type="number"
+                          scale="time"
+                          domain={["dataMin", "dataMax"]}
+                          ticks={timeTicks(
+                            chartRows[0]?.t ?? 0,
+                            chartRows[chartRows.length - 1]?.t ?? 0,
+                            640,
+                          ).ticks}
+                          tickFormatter={(t: number) =>
+                            tickLabel(t, timeTicks(chartRows[0]?.t ?? 0, chartRows[chartRows.length - 1]?.t ?? 0, 640).step)
+                          }
+                          {...axisProps}
+                          tick={{ ...axisProps.tick, fontSize: 11 }}
+                        />
                         <YAxis
                           {...axisProps}
                           width={66}

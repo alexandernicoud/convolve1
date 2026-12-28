@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { ArrowRight, Check, X } from "lucide-react";
 import { fetchApi } from "@/lib/api";
 import { cn } from "@/lib/utils";
@@ -136,6 +136,8 @@ export function PricingSection({ index = "03" }: { index?: string }) {
     };
   }, [tick]);
 
+  const [params] = useSearchParams();
+  const selectedPlan = params.get("plan");
   const { beta, offer } = useBetaInfo();
   const closed = isClosedBeta(beta);
   const checkoutOn = catalog?.checkout_enabled === true || beta?.checkout_enabled === true;
@@ -238,12 +240,14 @@ export function PricingSection({ index = "03" }: { index?: string }) {
                 <div className={cn("mt-10 grid gap-4 md:grid-cols-2", tiers.length >= 3 && "lg:grid-cols-3")}>
                   {tiers.map((t, i) => (
                     <Reveal key={t.id}>
+                      <div id={`plan-${t.id}`} className={selectedPlan === t.id ? "rounded-2xl ring-1 ring-[#A6ECC8]/70" : undefined}>
                       <TierCard
                         tier={t}
-                        featured={tiers.length >= 3 ? i === 1 : i === tiers.length - 1}
+                        featured={selectedPlan === t.id || (tiers.length >= 3 ? i === 1 : i === tiers.length - 1)}
                         signedIn={Boolean(user)}
                         beta={!checkoutOn}
                       />
+                      </div>
                     </Reveal>
                   ))}
                 </div>

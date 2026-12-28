@@ -27,6 +27,7 @@ export type QuoteResponse = {
   balance: number | null;
   sufficient: boolean;
   unlimited?: boolean;
+  blocked_reason?: "awaiting_admission" | "suspended" | "insufficient_credits" | string | null;
   confirm: boolean;
   pricing: PriceQuote;
   /** With billing on: why the caller's plan would refuse this run (null when allowed). */
@@ -127,6 +128,7 @@ export type CreditSummary = {
   balance: number;
   unlimited?: boolean;
   zero_credit_reason?: "awaiting_admission" | "exhausted" | "suspended" | string | null;
+  beta_access?: { state?: string; can_execute_research?: boolean; closed_beta_enabled?: boolean } | null;
   plan: PlanState;
   totals: { allocated: number; consumed: number; charged: number; refunded: number };
   by_tool: { tool: string; label: string; credits: number; runs: number }[];

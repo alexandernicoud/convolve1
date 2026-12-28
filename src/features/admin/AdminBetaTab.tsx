@@ -219,9 +219,10 @@ export function AdminBetaTab() {
   const [filterState, setFilterState] = useState<"all" | "pending" | "admitted" | "suspended">("all");
   const [modeDialog, setModeDialog] = useState<null | { target: "closed_beta" | "commercial"; preview: { consequences: string[]; requires_subscription_acknowledgement: boolean; paid_subscriptions: number; payment_readiness: OperatingModeState["payment_readiness"] } }>(null);
   const [ackSubscriptions, setAckSubscriptions] = useState(false);
+  const [modePending, setModePending] = useState(false);
+  const [modeError, setModeError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
-    setLoading(true);
     setError(null);
     try {
       const payload = await apiJson<BetaConsolePayload>("/api/admin/beta");
@@ -247,7 +248,9 @@ export function AdminBetaTab() {
       setFeedback(successMsg);
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Action failed.");
+      const message = err instanceof Error ? err.message : "Action failed.";
+      setError(message);
+      if (key === "operating_mode") setModeError(message);
     } finally {
       setBusyKey(null);
     }
@@ -256,6 +259,8 @@ export function AdminBetaTab() {
   const openModeDialog = async (closed: boolean) => {
     const target = closed ? "closed_beta" : "commercial";
     setError(null);
+    setModeError(null);
+    setModePending(true);
     try {
       const preview = await apiJson<{
         consequences: string[];
@@ -269,17 +274,22 @@ export function AdminBetaTab() {
       setAckSubscriptions(false);
       setModeDialog({ target, preview });
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not prepare the operating-mode change.");
+      const message = err instanceof Error ? err.message : "Could not prepare the operating-mode change.";
+      setError(message);
+      setModeError(message);
+    } finally {
+      setModePending(false);
     }
   };
 
   const confirmModeChange = () => {
     if (!modeDialog) return;
     const target = modeDialog.target;
+    setModeError(null);
     void runAction(
       "operating_mode",
       async () => {
-        await apiJson("/api/admin/beta/operating-mode", {
+        const result = await apiJson<{ effective?: OperatingModeState; policy?: BetaPolicy }>("/api/admin/beta/operating-mode", {
           method: "POST",
           body: JSON.stringify({
             mode: target,
@@ -287,6 +297,10 @@ export function AdminBetaTab() {
             acknowledge_active_subscriptions: ackSubscriptions,
           }),
         });
+        if (result.effective) {
+          setData((current) => (current ? { ...current, operating_mode: result.effective, policy: result.policy ?? current.policy } : current));
+          if (result.policy) setDraft(result.policy);
+        }
         setModeDialog(null);
       },
       target === "closed_beta" ? "Closed beta mode is on." : "Commercial mode is requested.",
@@ -405,11 +419,13 @@ export function AdminBetaTab() {
               <span className="text-[12.5px] text-[#FAFAFA]/80">Closed beta mode</span>
               <ToggleSwitch
                 checked={data.operating_mode.closed_beta}
-                disabled={busyKey === "operating_mode"}
+                disabled={busyKey === "operating_mode" || modePending}
                 label="Closed beta mode"
                 onChange={(v) => void openModeDialog(v)}
               />
-              <span className="font-digits text-xs tabular-nums text-[#FAFAFA]/55">{data.operating_mode.closed_beta ? "ON" : "OFF"}</span>
+              <span className="font-digits text-xs tabular-nums text-[#FAFAFA]/55">
+                {modePending || busyKey === "operating_mode" ? "…" : data.operating_mode.closed_beta ? "ON" : "OFF"}
+              </span>
             </div>
           </div>
           <div className="mt-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
@@ -463,8 +479,11 @@ export function AdminBetaTab() {
               ))}
             </ul>
           ) : null}
+          {modeError && !modeDialog ? <p className="mt-3 text-[12px] text-[#FCA5A5]">{modeError}</p> : null}
         </section>
-      ) : null}
+      ) : (
+        <Notice kind="error">Operating-mode state was not returned by the server. The persisted policy cannot be confirmed.</Notice>
+      )}
 
       {modeDialog ? (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
@@ -477,6 +496,14 @@ export function AdminBetaTab() {
                 <li key={line}>{line}</li>
               ))}
             </ul>
+            {modeError ? <p className="mt-3 text-[12.5px] text-[#FCA5A5]">{modeError}</p> : null}
+            {modeDialog.target === "commercial" && modeDialog.preview.payment_readiness.missing.length > 0 ? (
+              <ul className="mt-3 space-y-1 text-[12px] text-[#FCD34D]">
+                {modeDialog.preview.payment_readiness.missing.map((item) => (
+                  <li key={item.code}>{item.message}</li>
+                ))}
+              </ul>
+            ) : null}
             {modeDialog.preview.requires_subscription_acknowledgement ? (
               <label className="mt-3 flex items-start gap-2 text-[12.5px] text-[#FAFAFA]/80">
                 <input

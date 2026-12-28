@@ -32,6 +32,7 @@ import {
 import { RunCost, RunCostHint } from "@/components/RunCostHint";
 import FieldTip from "@/components/generator/FieldTip";
 import StepSection from "@/components/generator/StepSection";
+import { NextRequiredProvider, NextRequiredTarget } from "@/features/workspace/nextRequired";
 import SymbolBasket from "@/components/generator/SymbolBasket";
 import TestPeriodTimeline from "@/components/generator/TestPeriodTimeline";
 import { TIMESPAN_PRESETS } from "@/components/generator/timespanPresets";
@@ -734,6 +735,13 @@ export default function TestDataGeneratorModal({
           </button>
         </div>
 
+        <NextRequiredProvider
+          steps={[
+            { id: "source", done: Boolean(sourceKey) },
+            { id: "period", done: Boolean(testStart && testEnd && testStart < testEnd) },
+            { id: "symbols", done: selectedSymbols.length > 0 },
+          ]}
+        >
         <div className="min-h-0 flex-1 space-y-6 overflow-y-auto overscroll-contain p-5 sm:p-6">
           {beta ? (
             <div className="rounded-xl border border-[#2E2E2E] bg-[#141414] px-4 py-2.5 text-xs text-white/65">
@@ -753,6 +761,7 @@ export default function TestDataGeneratorModal({
               </span>
             </div>
 
+            <NextRequiredTarget id="source">
             <StepSection
               step={1}
               title={modelDisplayTitle ? `Inherited from ${modelDisplayTitle}` : "Model contract"}
@@ -856,6 +865,7 @@ export default function TestDataGeneratorModal({
                 </div>
               ) : null}
             </StepSection>
+            </NextRequiredTarget>
           </div>
 
           {/* SECTION B: TEST CONFIGURATION (intentionally chosen by researcher) */}
@@ -870,6 +880,7 @@ export default function TestDataGeneratorModal({
             </div>
 
           {/* Step 2 — Period */}
+          <NextRequiredTarget id="period">
           <StepSection
             step={2}
             title={isValidation ? "Choose the validation period" : "Choose the independent test period"}
@@ -954,8 +965,10 @@ export default function TestDataGeneratorModal({
               </div>
             </div>
           </StepSection>
+          </NextRequiredTarget>
 
           {/* Step 3 — Symbols */}
+          <NextRequiredTarget id="symbols">
           <StepSection
             step={3}
             title="Test asset universe"
@@ -970,6 +983,7 @@ export default function TestDataGeneratorModal({
               tipText="Tickers to generate test charts for. Training symbols are suggested, and you may also evaluate other assets for generalisation."
             />
           </StepSection>
+          </NextRequiredTarget>
 
           <div>
             <label htmlFor="testdata-name" className="mb-2 flex items-center text-sm font-medium text-[#F5F5F5]/75">
@@ -1291,6 +1305,7 @@ export default function TestDataGeneratorModal({
               Cancel
             </button>
             <div className="flex flex-col items-stretch gap-1.5">
+              <NextRequiredTarget id="cta">
               <button
                 type="button"
                 onClick={() => void handleGenerate()}
@@ -1312,10 +1327,12 @@ export default function TestDataGeneratorModal({
                   </>
                 )}
               </button>
+              </NextRequiredTarget>
               <RunCostHint tool="testdata" params={pricingParams} className="text-center" />
             </div>
           </div>
         </div>
+        </NextRequiredProvider>
       </div>
     </div>,
     document.body,

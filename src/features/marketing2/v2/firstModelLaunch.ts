@@ -1,5 +1,5 @@
 /** First-model onboarding: intent persistence, catalog, and launch path. */
-import { apiUrl } from "@/lib/api";
+import { apiUrl, fetchApi } from "@/lib/api";
 import { bindHandoff, clearHandoff, readHandoff, writeHandoff } from "@/session/handoff";
 
 const HANDOFF = "first-model";
@@ -155,7 +155,7 @@ export async function launchFirstModel(args: {
   launchKey: string;
   headers?: Record<string, string>;
 }): Promise<FirstModelLaunchResult> {
-  const res = await fetch(apiUrl("/api/first-model/launch"), {
+  const res = await fetchApi("/api/first-model/launch", {
     method: "POST",
     credentials: "include",
     headers: {
