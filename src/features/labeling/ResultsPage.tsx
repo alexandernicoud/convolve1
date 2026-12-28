@@ -12,6 +12,7 @@ import { scopedPath } from "@/features/research/pilotRoutes";
 import { MethodTag, StatusBadge, TONE_DOT, TONE_TEXT } from "./ui";
 import { ResultsCtx, useRunData, type CellIdx, type Metrics, type ResultsCtxValue, type RunInfo, type TabId } from "./state";
 import { generatorTransferHref, parseRankMode, type RankMode, type ResearchCandidates } from "./research";
+import { ResultActionBar } from "@/features/research/ResultActionBar";
 import { OptimizerCandidateHandoff } from "./tabs/ResearchPanels";
 import {
   ExperimentAssociatePanel,
@@ -193,6 +194,7 @@ export default function LabelingResultsPage({ pilot = false }: { pilot?: boolean
         conclusion={data.loading ? null : conclusion}
         runInfo={data.runInfo}
         candidates={data.loading ? undefined : data.candidates}
+        generationHref={generationHref}
         aiPrompt={
           data.loading || data.error ? null : (
             <AiPromptButton
@@ -324,6 +326,7 @@ function Header({
   conclusion,
   runInfo,
   candidates,
+  generationHref,
   aiPrompt,
 }: {
   runId: string;
@@ -335,6 +338,7 @@ function Header({
   conclusion: Conclusion | null;
   runInfo: RunInfo | null;
   candidates: ResearchCandidates | null | undefined;
+  generationHref: string | null;
   aiPrompt: ReactNode;
 }) {
   const symbol = audit?.symbol ?? metrics?.symbol;
@@ -396,13 +400,24 @@ function Header({
         <Link to={backHref} className={btn}>
           <ArrowLeft className="h-4 w-4" /> Back
         </Link>
-        <UseAsCurrentResearch asset={{ kind: "run", id: runId }} />
-        <ExperimentAssign placement="header" kind="run" assetId={runId} />
-        {aiPrompt}
-        <DownloadButton runId={runId} />
-        <Link to={home} className={btnPrimary}>
-          <Plus className="h-4 w-4" /> New optimization
-        </Link>
+        <ResultActionBar
+          overflow={[
+            { id: "new", label: "New optimization", to: home },
+          ]}
+          extra={
+            <>
+              <UseAsCurrentResearch asset={{ kind: "run", id: runId }} />
+              <ExperimentAssign placement="header" kind="run" assetId={runId} />
+              {aiPrompt}
+              <DownloadButton runId={runId} />
+            </>
+          }
+          primary={
+            generationHref
+              ? { id: "generate", label: "Generate dataset with selected configuration", to: generationHref }
+              : null
+          }
+        />
       </div>
     </header>
   );

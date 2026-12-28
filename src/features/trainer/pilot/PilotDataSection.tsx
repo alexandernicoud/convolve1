@@ -25,6 +25,7 @@ import { PilotInfo } from "./PilotInfo";
 import { PilotGroup, PilotSection } from "./PilotSection";
 import { WorkflowCue } from "@/features/workflow/navigator";
 import { NextRequiredTarget } from "@/features/workspace/nextRequired";
+import { InheritedArtifactStatus } from "@/features/research/InheritedArtifactStatus";
 
 const PILOT_PATH = "/tools/trainer";
 
@@ -270,7 +271,24 @@ function DatasetSources({ s }: { s: TrainerConfigState }) {
   return (
     <NextRequiredTarget id="dataset">
     <div className="space-y-3" data-tour="train-dataset" data-help="train-dataset">
-      {ingestingGenZip && !manualUploadedDataset ? (
+      {s.inheritedResolving && !manualUploadedDataset ? (
+        <InheritedArtifactStatus
+          loading
+          loadingText="Loading your generated dataset..."
+          detail={s.wantedDatasetId || s.preferredGeneratorRunId}
+        />
+      ) : s.inheritedLoadError && !manualUploadedDataset ? (
+        <InheritedArtifactStatus
+          loading={false}
+          error={s.inheritedLoadError}
+          loadingText="Loading your generated dataset..."
+          onRetry={() => void s.refreshDatasets()}
+          onChooseAnother={() => {
+            s.setInheritedCancelled(true);
+            s.setLibraryDataset(null);
+          }}
+        />
+      ) : ingestingGenZip && !manualUploadedDataset ? (
         <p className="flex items-center gap-2 rounded-lg border border-[#2E2E2E] bg-[#141414] px-3.5 py-3 text-[13.5px] text-[#FAFAFA]/70">
           <Loader2 className="h-4 w-4 shrink-0 animate-spin" aria-hidden />
           Importing generator dataset…
@@ -333,7 +351,7 @@ function DatasetSources({ s }: { s: TrainerConfigState }) {
         </div>
       ) : null}
 
-      {!uploadModeOpen && !convolveDatasetReady && !ingestingGenZip ? (
+      {!uploadModeOpen && !convolveDatasetReady && !ingestingGenZip && !s.inheritedResolving && !s.inheritedLoadError ? (
         <div className="space-y-2">
           <p className="text-[13.5px] text-[#FAFAFA]/60">
             {chartGenRunsWithZip.length === 0

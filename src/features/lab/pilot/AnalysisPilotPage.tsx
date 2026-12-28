@@ -5,7 +5,7 @@ import { datasetsApi, internalModelsApi, type DatasetListItem, type InternalMode
 import { lifecycleSuffix } from "@/lib/modelLifecycle";
 import { fmtInt, isFiniteNum } from "@/lib/viz/format";
 import { datasetListLabel, modelListLabel } from "@/features/review/lib/naming";
-import { LazyResearchArtifactPicker, analysisModelParam, experimentMemberModels, pickBySelectionPriority, resolveInternalModel } from "@/features/research";
+import { InheritedArtifactStatus, LazyResearchArtifactPicker, ResultActionBar, analysisModelParam, experimentMemberModels, pickBySelectionPriority, resolveInternalModel } from "@/features/research";
 import { useAdminAccess } from "@/features/admin/useIsAdmin";
 import AiPromptButton from "@/features/aiPrompt/AiPromptButton";
 import { collectAnalysis } from "@/features/aiPrompt/collect";
@@ -218,6 +218,10 @@ function AnalysisWorkspace() {
   const [module, setModule] = useState<ModuleId>("atlas");
   const [models, setModels] = useState<InternalModel[]>([]);
   const [datasets, setDatasets] = useState<DatasetListItem[]>([]);
+  const [modelsReady, setModelsReady] = useState(false);
+  const [datasetsReady, setDatasetsReady] = useState(false);
+  const [inheritedModelCancelled, setInheritedModelCancelled] = useState(false);
+  const [inheritedDatasetCancelled, setInheritedDatasetCancelled] = useState(false);
   const [context, setContext] = useState<LabContext | null>(null);
   const [ctxErr, setCtxErr] = useState<string | null>(null);
   const [findings, setFindings] = useState<Finding[]>([]);
@@ -236,8 +240,8 @@ function AnalysisWorkspace() {
   }, [setSp]);
 
   useEffect(() => {
-    internalModelsApi.list().then(({ models: rows }) => setModels(rows)).catch(() => {});
-    datasetsApi.list().then(({ datasets: rows }) => setDatasets(rows)).catch(() => {});
+    internalModelsApi.list().then(({ models: rows }) => { setModels(rows); setModelsReady(true); }).catch(() => setModelsReady(true));
+    datasetsApi.list().then(({ datasets: rows }) => { setDatasets(rows); setDatasetsReady(true); }).catch(() => setDatasetsReady(true));
     if (user?.id) void refreshOverview(user.id);
   }, [user?.id]);
 
@@ -491,7 +495,10 @@ function AnalysisWorkspace() {
   ];
 
   return (
-    <NextRequiredProvider steps={[{ id: "model", done: Boolean(selectedModel) }, { id: "dataset", done: Boolean(datasetId) }]}>
+    <NextRequiredProvider steps={[
+      { id: "model", done: Boolean(selectedModelRow), pending: Boolean(selectedModel && !selectedModelRow && !inheritedModelCancelled && !modelsReady) },
+      { id: "dataset", done: Boolean(datasetId), pending: Boolean(datasetId && !selectedDatasetRow && !inheritedDatasetCancelled && !datasetsReady) },
+    ]}>
     <div className="pb-8 font-sans text-[#FAFAFA]">
       {preview ? <FixtureMonitor /> : null}
       <div className="mb-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
@@ -562,41 +569,13 @@ function AnalysisWorkspace() {
               )}
             </div>
 
-            <div className="flex shrink-0 flex-wrap items-center gap-2">
-              {existingBacktestTo ? (
-                <>
-                  <Link
-                    to={existingBacktestTo}
-                    className="rounded-full bg-[#FAFAFA] px-3.5 py-1.5 text-[13px] font-medium text-[#050505] hover:bg-white"
-                  >
-                    View existing backtest
-                  </Link>
-                  {backtestTo ? (
-                    <Link
-                      to={backtestTo}
-                      className="rounded-full border border-[#2E2E2E] px-3 py-1.5 text-[13px] text-[#FAFAFA]/80 hover:border-[#FAFAFA]/45 hover:text-[#FAFAFA]"
-                    >
-                      New backtest
-                    </Link>
-                  ) : null}
-                </>
-              ) : backtestTo ? (
-                <Link
-                  to={backtestTo}
-                  className="rounded-full bg-[#FAFAFA] px-3.5 py-1.5 text-[13px] font-medium text-[#050505] hover:bg-white"
-                >
-                  Backtest this model
-                </Link>
-              ) : null}
-              {improveTo ? (
-                <Link
-                  to={improveTo}
-                  className="rounded-full border border-[#2E2E2E] px-3 py-1.5 text-[13px] text-[#FAFAFA]/75 hover:border-[#FAFAFA]/45 hover:text-[#FAFAFA]"
-                >
-                  Improve model
-                </Link>
-              ) : null}
-            </div>
+            <ResultActionBar
+              secondary={[
+                ...(existingBacktestTo ? [{ id: "view-bt", label: "View existing backtest", to: existingBacktestTo }] : []),
+                ...(backtestTo ? [{ id: "backtest", label: existingBacktestTo ? "New backtest" : "Backtest this model", to: backtestTo }] : []),
+              ]}
+              primary={improveTo ? { id: "improve", label: "Improve model", to: improveTo } : null}
+            />
           </div>
         </section>
       ) : null}
@@ -625,6 +604,18 @@ function AnalysisWorkspace() {
         <Configure
           models={models}
           datasets={datasets}
+          modelsReady={modelsReady}
+          datasetsReady={datasetsReady}
+          inheritedModelCancelled={inheritedModelCancelled}
+          inheritedDatasetCancelled={inheritedDatasetCancelled}
+          onCancelInheritedModel={() => {
+            setInheritedModelCancelled(true);
+            patch({ model: null }, true);
+          }}
+          onCancelInheritedDataset={() => {
+            setInheritedDatasetCancelled(true);
+            patch({ dataset: null }, true);
+          }}
           selectedModel={selectedModel}
           datasetId={datasetId}
           trainingDataset={trainingDataset}
@@ -700,10 +691,16 @@ function JobStrip({ jobs, onCancel }: { jobs: LabJob[]; onCancel: (id: string) =
 }
 
 function Configure({
-  models, datasets, selectedModel, datasetId, trainingDataset, context, method, onMethod, onModel, onDataset, onInspect, experimentId,
+  models, datasets, modelsReady, datasetsReady, inheritedModelCancelled, inheritedDatasetCancelled, onCancelInheritedModel, onCancelInheritedDataset, selectedModel, datasetId, trainingDataset, context, method, onMethod, onModel, onDataset, onInspect, experimentId,
 }: {
   models: InternalModel[];
   datasets: DatasetListItem[];
+  modelsReady: boolean;
+  datasetsReady: boolean;
+  inheritedModelCancelled: boolean;
+  inheritedDatasetCancelled: boolean;
+  onCancelInheritedModel: () => void;
+  onCancelInheritedDataset: () => void;
   selectedModel: string;
   datasetId: string | null;
   trainingDataset: string | null;
@@ -730,6 +727,12 @@ function Configure({
       <div className="space-y-3">
         <NextRequiredTarget id="model">
         <ConfigSection tour="lab-select" index="01" title="Model" description="A trained or uploaded network. The lab reads its file; it does not retrain it.">
+          {selectedModel && !selectedModelRow && !inheritedModelCancelled && !modelsReady ? (
+            <InheritedArtifactStatus loading loadingText="Loading your trained model..." detail={selectedModel} />
+          ) : selectedModel && !selectedModelRow && modelsReady && !inheritedModelCancelled ? (
+            <InheritedArtifactStatus loading={false} error="The selected model could not be retrieved." loadingText="Loading your trained model..." onChooseAnother={onCancelInheritedModel} />
+          ) : (
+          <>
           <WorkflowCue active={!selectedModel}>Select a compatible model.</WorkflowCue>
           {selectedModelRow ? (
             <div className="mb-3 rounded-xl border border-[#2E2E2E] bg-[#141414] px-3.5 py-3">
@@ -791,11 +794,17 @@ function Configure({
             }}
             emptyLabel="No compatible models found."
           />
+          </>
+          )}
         </ConfigSection>
         </NextRequiredTarget>
         <NextRequiredTarget id="dataset">
         <ConfigSection index="02" title="Analysis data" description="Charts in the format this model was trained to read. The training dataset is selected when one is recorded.">
-          {selectedDatasetRow ? (
+          {datasetId && !selectedDatasetRow && !inheritedDatasetCancelled && !datasetsReady ? (
+            <InheritedArtifactStatus loading loadingText="Retrieving the selected test dataset..." detail={datasetId} />
+          ) : datasetId && !selectedDatasetRow && datasetsReady && !inheritedDatasetCancelled ? (
+            <InheritedArtifactStatus loading={false} error="The selected dataset could not be retrieved." loadingText="Retrieving the selected test dataset..." onChooseAnother={onCancelInheritedDataset} />
+          ) : selectedDatasetRow ? (
             <div className="mb-3 rounded-xl border border-[#2E2E2E] bg-[#141414] px-3.5 py-3">
               <p className="truncate text-[14px] font-medium text-[#FAFAFA]">{datasetListLabel(selectedDatasetRow)}</p>
               <p className="mt-0.5 truncate text-[12.5px] text-[#FAFAFA]/55">
@@ -813,6 +822,7 @@ function Configure({
               </button>
             </div>
           ) : null}
+          {!(datasetId && !selectedDatasetRow && !inheritedDatasetCancelled) ? (
           <select id="analysis-dataset" className={fieldClass} value={datasetId ?? ""} disabled={!selectedModel} onChange={(e) => onDataset(e.target.value || null)} aria-label="Dataset">
             <option value="">{selectedModel ? "Select a dataset…" : "Select a model first"}</option>
             {datasetId && !datasets.some((d) => d.dataset_id === datasetId) ? <option value={datasetId}>{datasetId}</option> : null}
@@ -825,6 +835,7 @@ function Configure({
           <button type="button" className={`${fieldSubtle} mt-2`} disabled={!selectedModel} onClick={() => setDatasetPickerOpen(true)}>
             Browse research library
           </button>
+          ) : null}
           <LazyResearchArtifactPicker
             open={datasetPickerOpen}
             onOpenChange={setDatasetPickerOpen}

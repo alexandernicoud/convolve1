@@ -48,6 +48,7 @@ import {
   ExperimentContextBar,
   parseExperimentId,
   rememberRunExperimentOrigin,
+  withExperimentDestination,
 } from "@/features/research/laboratory";
 import { ImproveAssist } from "./pilot/improveAssistance";
 import { useConfigurationGuidance } from "@/features/workflow/guidance/controller";
@@ -57,7 +58,8 @@ import { computationWatch, improveWaiting } from "@/features/workflow/guidance/t
 import { useWorkflowPage } from "@/features/workflow/provider";
 import { WorkflowCue } from "@/features/workflow/navigator";
 import { ExperimentAssign } from "@/features/review/components/ExperimentAssign";
-import { experimentMemberModels, pickBySelectionPriority } from "@/features/research";
+import { experimentMemberModels, InheritedArtifactStatus, pickBySelectionPriority } from "@/features/research";
+import { ResultActionBar } from "@/features/research/ResultActionBar";
 
 const ORIGIN_LABEL: Record<string, string> = {
   backtest: "a backtest",
@@ -106,6 +108,8 @@ export default function ImprovePage({ pilot = false }: { pilot?: boolean }) {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [archs, setArchs] = useState<TrainerArchitecture[]>([]);
   const [library, setLibrary] = useState<InternalModel[]>([]);
+  const [libraryReady, setLibraryReady] = useState(false);
+  const [inheritedImproveCancelled, setInheritedImproveCancelled] = useState(false);
   const [launching, setLaunching] = useState(false);
   const [launchError, setLaunchError] = useState<string | null>(null);
   const [operationConflict, setOperationConflict] = useState<{ variant: Variant; conflict: OperationConflictState } | null>(null);
@@ -119,7 +123,7 @@ export default function ImprovePage({ pilot = false }: { pilot?: boolean }) {
 
   useEffect(() => {
     trainerApi.getCatalog().then((c) => setArchs(c.architectures ?? [])).catch(() => setArchs([]));
-    internalModelsApi.list().then(({ models }) => setLibrary(models)).catch(() => setLibrary([]));
+    internalModelsApi.list().then(({ models }) => { setLibrary(models); setLibraryReady(true); }).catch(() => { setLibrary([]); setLibraryReady(true); });
     reviewApi.getOverview().then((record) => setOverviewModels(record.models ?? [])).catch(() => setOverviewModels([]));
   }, []);
 
@@ -424,18 +428,27 @@ export default function ImprovePage({ pilot = false }: { pilot?: boolean }) {
   }
 
   if (!runId) {
+    const inheritedId = sp.get("modelRunId") || sp.get("modelId") || sp.get("trainer_run") || (sp.get("model")?.includes(":") ? null : sp.get("model"));
+    const inheritedPending = Boolean(inheritedId) && !libraryReady && !inheritedImproveCancelled;
+    const inheritedFailed = Boolean(inheritedId) && libraryReady && !runId && !inheritedImproveCancelled;
     return (
-      <NextRequiredProvider steps={[{ id: "model", done: false }]}>
+      <NextRequiredProvider steps={[{ id: "model", done: false, pending: inheritedPending }]}>
         {preview ? <FixtureMonitor /> : null}
         {pilot ? <ImproveAssist findings={[]} recommendation={null} /> : null}
-        {pilot ? <WorkflowCue active>Select a trained model.</WorkflowCue> : null}
+        {pilot && !inheritedPending ? <WorkflowCue active>Select a trained model.</WorkflowCue> : null}
         <NextRequiredTarget id="model">
         <div id="improve-model">
+          {inheritedPending ? (
+            <InheritedArtifactStatus loading loadingText="Loading your trained model..." detail={inheritedId} />
+          ) : inheritedFailed ? (
+            <InheritedArtifactStatus loading={false} error="The selected model could not be retrieved." loadingText="Loading your trained model..." onChooseAnother={() => setInheritedImproveCancelled(true)} />
+          ) : (
           <ModelPicker
             pilot={pilot}
             experimentId={experimentFolderId || null}
             onPick={(id) => setSp({ model: `trained:${id}` })}
           />
+          )}
         </div>
         </NextRequiredTarget>
       </NextRequiredProvider>
@@ -510,6 +523,15 @@ export default function ImprovePage({ pilot = false }: { pilot?: boolean }) {
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <ExperimentContextBar experimentFolderId={experimentFolderId || null} pilot={pilot} className="min-w-0 flex-1" />
         {runId ? <ExperimentAssign placement="header" kind="run" assetId={runId} /> : null}
+        {lists.kept[0] ? (
+          <ResultActionBar
+            primary={{
+              id: "backtest-improved",
+              label: "Backtest improved model",
+              to: withExperimentDestination(`/tools/backtester?modelRunId=${encodeURIComponent(lists.kept[0].run_id)}`, experimentFolderId || null),
+            }}
+          />
+        ) : null}
       </div>
       {pilot ? <ImproveAssist modelName={originalName} findings={findings} recommendation={rec} variant={variantFor(rec.key)} /> : null}
       {redirectedFrom ? (

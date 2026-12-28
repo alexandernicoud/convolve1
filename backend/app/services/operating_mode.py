@@ -133,6 +133,9 @@ class EffectiveMode:
     payments_operational: bool
     checkout_enabled: bool
     pause_new_purchases: bool
+    initial_grant: int
+    workload_limits_active: bool
+    commercial_blocked: bool
     payment_readiness: Dict[str, Any]
     infrastructure_restrictions: List[Dict[str, str]]
 
@@ -146,6 +149,9 @@ class EffectiveMode:
             "payments_operational": self.payments_operational,
             "checkout_enabled": self.checkout_enabled,
             "pause_new_purchases": self.pause_new_purchases,
+            "initial_grant": self.initial_grant,
+            "workload_limits_active": self.workload_limits_active,
+            "commercial_blocked": self.commercial_blocked,
             "payment_readiness": self.payment_readiness,
             "infrastructure_restrictions": self.infrastructure_restrictions,
         }
@@ -163,7 +169,7 @@ def effective_from_policy(policy: Any) -> EffectiveMode:
         restrictions.append(
             {
                 "code": "free_beta_env",
-                "message": "FREE_BETA is set. Credit charging stays off until that deployment flag is removed.",
+                "message": "FREE_BETA is a legacy deployment flag. Persisted operating mode remains authoritative for admission and credit enforcement.",
             }
         )
     if config.CLOSED_BETA_MODE and not closed:
@@ -191,25 +197,22 @@ def effective_from_policy(policy: Any) -> EffectiveMode:
         )
 
     payments_operational = commercial and readiness["ready"] and not pause_purchases
-    credits_enforced = False
-    if config.FREE_BETA and not closed:
-        credits_enforced = False
-    elif closed:
-        credits_enforced = True
-    elif payments_operational:
-        credits_enforced = True
-    elif config.CREDITS_MODE == "enforce":
-        credits_enforced = True
+    # Closed beta and any commercial state that cannot become operational keep research credits enforced.
+    credits_enforced = True
+    commercial_blocked = commercial and not readiness["ready"]
 
     return EffectiveMode(
         operating_mode=mode,
         closed_beta=closed,
         commercial_requested=commercial,
-        admission_required=closed,
+        admission_required=closed or commercial_blocked,
         credits_enforced=credits_enforced,
         payments_operational=payments_operational,
         checkout_enabled=payments_operational,
         pause_new_purchases=pause_purchases,
+        initial_grant=int(getattr(policy, "initial_beta_credits", 0) or 0),
+        workload_limits_active=True,
+        commercial_blocked=commercial_blocked,
         payment_readiness=readiness,
         infrastructure_restrictions=restrictions,
     )
@@ -236,13 +239,13 @@ def credits_enforced() -> bool:
     try:
         return current_effective().credits_enforced
     except HTTPException:
-        return config.CREDITS_MODE == "enforce" or config.BILLING_MODE != "off"
+        return True
 
 
 def commercial_billing_active() -> bool:
     try:
         state = current_effective()
-        return state.commercial_requested and config.BILLING_MODE != "off"
+        return state.payments_operational
     except HTTPException:
         return config.BILLING_MODE != "off"
 
@@ -299,13 +302,20 @@ def transition_preview(db: Session, target_mode: str) -> Dict[str, Any]:
             ]
         )
         if not current.payment_readiness["ready"]:
-            consequences.append("Payment infrastructure is incomplete, so commercial mode will not show payments as fully operational.")
+            consequences.append("Payment infrastructure must be configured before commercial mode can be activated.")
+    readiness = payment_readiness()
     return {
         "current_mode": current.operating_mode,
         "target_mode": target,
         "paid_subscriptions": paid,
         "requires_subscription_acknowledgement": target == MODE_CLOSED_BETA and paid > 0,
-        "payment_readiness": current.payment_readiness if target == MODE_COMMERCIAL else payment_readiness(),
+        "blocked": target == MODE_COMMERCIAL and not readiness["ready"],
+        "block_reason": (
+            "Payment infrastructure must be configured before commercial mode can be activated."
+            if target == MODE_COMMERCIAL and not readiness["ready"]
+            else None
+        ),
+        "payment_readiness": readiness if target == MODE_COMMERCIAL else payment_readiness(),
         "consequences": consequences,
     }
 
@@ -326,6 +336,16 @@ def set_operating_mode(
             detail={"code": "confirmation_required", "message": "Confirm the operating-mode transition before it is persisted."},
         )
     preview = transition_preview(db, target_mode)
+    if preview.get("blocked"):
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "commercial_payment_infrastructure_required",
+                "message": preview.get("block_reason")
+                or "Payment infrastructure must be configured before commercial mode can be activated.",
+                "missing": preview["payment_readiness"].get("missing", []),
+            },
+        )
     if preview["requires_subscription_acknowledgement"] and not acknowledge_active_subscriptions:
         raise HTTPException(
             status_code=409,

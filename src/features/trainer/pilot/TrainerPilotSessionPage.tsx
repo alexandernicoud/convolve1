@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, Navigate, useParams, useSearchParams } from "react-router-dom";
-import { Download, RefreshCw, WifiOff } from "lucide-react";
+import { ArrowRight, Download, RefreshCw, WifiOff } from "lucide-react";
 import { trainerApi, type TrainerProgressResponse, type TrainingSession } from "@/lib/api";
 import { cx, EmptyState, btnPrimary } from "@/features/review/components/primitives";
 import { fmtDateTime } from "@/lib/viz/format";
@@ -27,6 +27,7 @@ import {
   withExperimentDestination,
 } from "@/features/research/laboratory";
 import { TrainerResultsAssistance } from "./trainerAssistance";
+import { ResultActionBar } from "@/features/research/ResultActionBar";
 import { Bone, LoadingRegion, SkeletonChart, SkeletonPanel, SkeletonStatGrid } from "@/components/skeleton/Skeleton";
 
 const TABS: ResultsTab[] = ["overview", "evaluation", "research", "configuration"];
@@ -301,60 +302,58 @@ function CompletedResults({
             ) : null}
           </p>
         </div>
-        <nav aria-label="Run actions" className="flex flex-wrap items-center gap-x-4 gap-y-2">
+        <nav aria-label="Run actions" className="flex flex-wrap items-center justify-end gap-2">
           <TrainerResultsAssistance session={session} runId={runId} />
-          <UseAsCurrentResearch asset={{ kind: "run", id: runId }} />
           {canDownload ? (
-            <>
-              {existingBacktestHref ? (
+            <ResultActionBar
+              secondary={[
+                ...(existingBacktestHref ? [{ id: "view-bt", label: "View backtest", to: existingBacktestHref }] : []),
+                { id: "analyse", label: "Analyse model", to: analysisHref },
+                { id: "improve", label: "Improve model", to: improveHref },
+              ]}
+              overflow={[
+                { id: "deploy", label: "Deploy", to: deployHref },
+                { id: "download", label: "Download model", onClick: () => void onDownload() },
+                { id: "new", label: "New training", to: withExperimentDestination("/tools/trainer", originatingExperimentId) },
+                { id: "prev", label: "Previous runs", to: "/tools/run-log/trainer" },
+              ]}
+              extra={
                 <>
-                  <Link
-                    to={existingBacktestHref}
-                    className="inline-flex items-center rounded-md border border-white/20 bg-white/[0.06] px-2.5 py-1 text-[12.5px] font-medium text-[#FAFAFA] transition hover:border-white/35 hover:bg-white/[0.12]"
-                  >
-                    View backtest
-                  </Link>
-                  <Link to={backtestHref} className={link}>
-                    New backtest
-                  </Link>
+                <UseAsCurrentResearch asset={{ kind: "run", id: runId }} />
+                <ExperimentAssign
+                  placement="header"
+                  kind="run"
+                  assetId={runId}
+                  experimentIds={overview.data?.runs.find((run) => run.id === runId)?.experiment_ids}
+                  onChanged={() => {
+                    if (user?.id) void refreshOverview(user.id);
+                  }}
+                />
                 </>
-              ) : (
-                <Link
-                  to={backtestHref}
-                  className="inline-flex items-center rounded-md border border-white/20 bg-white/[0.06] px-2.5 py-1 text-[12.5px] font-medium text-[#FAFAFA] transition hover:border-white/35 hover:bg-white/[0.12]"
-                >
-                  Backtest model
-                </Link>
-              )}
-              <Link to={analysisHref} className={link}>
-                Analyse model
+              }
+              primary={{
+                id: "backtest",
+                label: "Backtest model",
+                to: backtestHref,
+                icon: <ArrowRight className="h-3.5 w-3.5" aria-hidden />,
+              }}
+            />
+          ) : (
+            <>
+              <Link to={withExperimentDestination("/tools/trainer", originatingExperimentId)} className={link}>
+                New training
               </Link>
-              <Link to={improveHref} className={link}>
-                Improve model
-              </Link>
-              <Link to={deployHref} className={link}>
-                Deploy
-              </Link>
-              <button type="button" onClick={() => void onDownload()} className={cx(link, "inline-flex items-center gap-1.5")}>
-                <Download className="h-3.5 w-3.5" aria-hidden /> Download model
-              </button>
+              <ExperimentAssign
+                placement="header"
+                kind="run"
+                assetId={runId}
+                experimentIds={overview.data?.runs.find((run) => run.id === runId)?.experiment_ids}
+                onChanged={() => {
+                  if (user?.id) void refreshOverview(user.id);
+                }}
+              />
             </>
-          ) : null}
-          <Link to={withExperimentDestination("/tools/trainer", originatingExperimentId)} className={link}>
-            New training
-          </Link>
-          <ExperimentAssign
-            placement="header"
-            kind="run"
-            assetId={runId}
-            experimentIds={overview.data?.runs.find((run) => run.id === runId)?.experiment_ids}
-            onChanged={() => {
-              if (user?.id) void refreshOverview(user.id);
-            }}
-          />
-          <Link to="/tools/run-log/trainer" className={link}>
-            Previous runs
-          </Link>
+          )}
         </nav>
       </header>
 

@@ -115,13 +115,9 @@ export function OverviewView() {
   ];
 
   return (
-    <div className="flex min-h-0 w-full flex-1 flex-col gap-2.5 pb-4">
+    <div className="flex w-full flex-col gap-2.5 pb-4">
       <header className="flex flex-wrap items-end justify-between gap-3 px-0.5">
-        <div className="min-w-0">
-          <p className="text-[13px] text-[#FAFAFA]/70">
-            Discover, organise and classify research · distinct from the account Overview
-          </p>
-        </div>
+        <div className="min-w-0" />
         <div className="flex flex-wrap gap-2">
           <button
             type="button"
@@ -157,7 +153,7 @@ export function OverviewView() {
         </div>
       ) : null}
 
-      <div className="grid min-h-0 flex-1 items-stretch gap-2.5 xl:grid-cols-[minmax(0,1.55fr)_minmax(16rem,0.85fr)]">
+      <div className="grid items-start gap-2.5 xl:grid-cols-[minmax(0,1.55fr)_minmax(16rem,0.85fr)]">
         <ActivityChart runs={data.runs} />
         <div className="grid gap-2.5 content-start">
           <ExpandableCollection

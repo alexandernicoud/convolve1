@@ -1,6 +1,5 @@
 import { useMemo, useRef, useState } from "react";
-import { Link, useSearchParams } from "react-router-dom";
-import { ArrowRight } from "lucide-react";
+import { useSearchParams } from "react-router-dom";
 import { resolveInstrumentExperimentId, withExperimentDestination } from "@/features/research/laboratory";
 import type { TrainingSession } from "@/lib/api";
 import { cx } from "@/features/review/components/primitives";
@@ -157,19 +156,17 @@ function NextActions({ session, runId }: { session: TrainingSession; runId: stri
     label: "Deploy",
   };
   const hub = { to: `/tools/run-log?tab=models&inspect=${encodeURIComponent(`model:${runId}`)}`, label: "Search Hub" };
-  const primary = economic || verdict.kind === "skill" || verdict.kind === "unmeasured" ? backtest : improve;
-  const rest = [backtest, improve, analysis, deploy, hub].filter((a, i, all) => a.to !== primary.to && all.findIndex((b) => b.to === a.to) === i);
+  const primary = backtest;
+  const rest = [improve, analysis].filter((a, i, all) => a.to !== primary.to && all.findIndex((b) => b.to === a.to) === i);
+  void economic;
+  void verdict;
+  void deploy;
+  void hub;
   return (
-    <div className="flex flex-wrap items-center gap-2" data-help="improve-callout">
-      <Link to={primary.to} className="inline-flex items-center gap-1.5 rounded-full bg-[#FAFAFA] px-3 py-1.5 text-[12.5px] font-semibold text-black hover:bg-white">
-        {primary.label} <ArrowRight className="h-3.5 w-3.5" aria-hidden />
-      </Link>
-      {rest.map((a) => (
-        <Link key={a.to} to={a.to} className="inline-flex items-center rounded-full border border-[#2E2E2E] px-3 py-1.5 text-[12.5px] text-[#FAFAFA]/80 hover:text-[#FAFAFA]">
-          {a.label}
-        </Link>
-      ))}
-    </div>
+    <p className="text-[12.5px] text-[#FAFAFA]/55" data-help="improve-callout">
+      Next: {primary.label}
+      {rest.length ? ` · ${rest.map((a) => a.label).join(" · ")}` : ""}
+    </p>
   );
 }
 

@@ -220,6 +220,9 @@ export function useTrainerConfig(options: UseTrainerConfigOptions = {}) {
   /** Friendly dataset info keyed by the generator run that produced it (for the run dropdown labels). */
   const [datasetsByGenRun, setDatasetsByGenRun] = useState<Record<string, DatasetListItem>>({});
   const [datasetsById, setDatasetsById] = useState<Record<string, DatasetListItem>>({});
+  const [datasetsReady, setDatasetsReady] = useState(false);
+  const [datasetsError, setDatasetsError] = useState<string | null>(null);
+  const [inheritedCancelled, setInheritedCancelled] = useState(false);
   const refreshDatasets = useCallback(async () => {
     const { datasets } = await datasetsApi.list();
     const map: Record<string, DatasetListItem> = {};
@@ -230,10 +233,15 @@ export function useTrainerConfig(options: UseTrainerConfigOptions = {}) {
     }
     setDatasetsByGenRun(map);
     setDatasetsById(byId);
+    setDatasetsReady(true);
+    setDatasetsError(null);
     return byId;
   }, []);
   useEffect(() => {
-    void refreshDatasets().catch(() => {});
+    void refreshDatasets().catch((e) => {
+      setDatasetsReady(true);
+      setDatasetsError(e instanceof Error ? e.message : "Could not retrieve the selected dataset.");
+    });
   }, [refreshDatasets]);
 
   useEffect(() => {
@@ -331,7 +339,8 @@ export function useTrainerConfig(options: UseTrainerConfigOptions = {}) {
   const trainingDataset = manualUploadedDataset ?? libraryDataset ?? generatorDataset;
 
   useEffect(() => {
-    if (!wantedDatasetId || libraryDataset?.dataset_id === wantedDatasetId) return;
+    if (inheritedCancelled || !wantedDatasetId || libraryDataset?.dataset_id === wantedDatasetId) return;
+    if (libraryDataset && libraryDataset.dataset_id !== wantedDatasetId) return;
     const d = datasetsById[wantedDatasetId];
     if (!d) return;
     if (d.kind === "test") {
@@ -350,7 +359,7 @@ export function useTrainerConfig(options: UseTrainerConfigOptions = {}) {
         if (dist) setLibraryDataset((cur) => (cur && cur.dataset_id === wantedDatasetId ? { ...cur, summary: { ...cur.summary, label_distribution: dist as Record<string, number> } } : cur));
       })
       .catch(() => undefined);
-  }, [wantedDatasetId, datasetsById, libraryDataset?.dataset_id]);
+  }, [wantedDatasetId, datasetsById, libraryDataset?.dataset_id, inheritedCancelled]);
 
   const experimentDatasetPreselectRef = useRef(false);
   useEffect(() => {
@@ -928,6 +937,25 @@ export function useTrainerConfig(options: UseTrainerConfigOptions = {}) {
   return {
     navigate,
     wantedDatasetId,
+    datasetsReady,
+    datasetsError,
+    inheritedCancelled,
+    setInheritedCancelled,
+    inheritedResolving: Boolean(
+      !inheritedCancelled &&
+        !manualUploadedDataset &&
+        !libraryDataset &&
+        !generatorDataset &&
+        !ingestingGenZip &&
+        !datasetsError &&
+        ((wantedDatasetId && !datasetsReady) || (preferredGeneratorRunId && !datasetsReady)),
+    ),
+    inheritedLoadError:
+      !inheritedCancelled && wantedDatasetId && datasetsReady && !datasetsById[wantedDatasetId]
+        ? datasetsError || "The selected dataset could not be retrieved."
+        : datasetsError && (wantedDatasetId || preferredGeneratorRunId) && !libraryDataset && !generatorDataset
+          ? datasetsError
+          : null,
 
     // Basic form and advanced options
     config,

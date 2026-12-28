@@ -43,6 +43,7 @@ export default function Deploy({ pilot = false }: { pilot?: boolean } = {}) {
   const [searchParams] = useSearchParams();
   const wantedRun = searchParams.get("trainingRunId") || searchParams.get("modelRunId");
   const wantedModel = searchParams.get("modelId");
+  const [inheritedCancelled, setInheritedCancelled] = useState(false);
   const wantedBacktest = searchParams.get("backtestRunId");
   const experimentFolderId =
     parseExperimentId(searchParams.get("experiment")) ||
@@ -849,6 +850,11 @@ export default function Deploy({ pilot = false }: { pilot?: boolean } = {}) {
       <DeployPilotForm
         wantedRun={wantedRun}
         wantedModel={wantedModel}
+        inheritedCancelled={inheritedCancelled}
+        onCancelInherited={() => {
+          setInheritedCancelled(true);
+          setSelectedKey("");
+        }}
         experimentFolderId={experimentFolderId}
         modelSource={modelSource}
         setModelSource={setModelSource}

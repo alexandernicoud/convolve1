@@ -7,7 +7,7 @@ type NextRequiredState = { active: string };
 
 const NextRequiredContext = createContext<NextRequiredState>({ active: "cta" });
 
-export type NextRequiredStep = { id: string; done: boolean };
+export type NextRequiredStep = { id: string; done: boolean; pending?: boolean };
 
 export function NextRequiredProvider({
   steps,
@@ -16,7 +16,10 @@ export function NextRequiredProvider({
   steps: NextRequiredStep[];
   children: ReactNode;
 }) {
-  const active = useMemo(() => steps.find((step) => !step.done)?.id ?? "cta", [steps]);
+  const active = useMemo(() => {
+    if (steps.some((step) => step.pending)) return "";
+    return steps.find((step) => !step.done)?.id ?? "cta";
+  }, [steps]);
   return <NextRequiredContext.Provider value={{ active }}>{children}</NextRequiredContext.Provider>;
 }
 

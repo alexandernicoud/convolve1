@@ -22,6 +22,7 @@ import {
 } from "@/features/research/laboratory";
 import { refreshOverview, useOverviewRecord } from "@/features/workflow/overviewCache";
 import { ExperimentAssign } from "@/features/review/components/ExperimentAssign";
+import { ResultActionBar } from "@/features/research/ResultActionBar";
 import { useAuth } from "@/context/AuthContext";
 import { backtestApi, isV2, TERMINAL, type BacktestStatus, type EquityPayload, type MetricsPayload, type Summary, type Trade, type V2Summary } from "./api";
 import {
@@ -622,51 +623,45 @@ export default function BacktestWorkspace({ pilot = false }: { pilot?: boolean }
       : null;
 
   const resultsActions = (
-    <>
-      {runId && !activeFixture ? (
-        <ExperimentAssign
-          placement="header"
-          kind="run"
-          assetId={runId}
-          experimentIds={overviewRun?.experiment_ids}
-          onChanged={() => {
-            if (user?.id) void refreshOverview(user.id);
-          }}
-        />
-      ) : null}
-      {succeeded && deployHref ? (
-        <Link to={deployHref} className={btnSm}>
-          Deploy
-        </Link>
-      ) : null}
-      {succeeded && improveHref ? (
-        <Link to={improveHref} className={btnSm}>
-          Improve model
-        </Link>
-      ) : null}
-      {succeeded && analyseHref ? (
-        <Link to={analyseHref} className={btnSm}>
-          Analyse model
-        </Link>
-      ) : null}
-      {succeeded ? <UseAsCurrentResearch asset={{ kind: "run", id: runId }} /> : null}
-      {summary ? (
-        <AiPromptButton
-          className={btnSm}
-          fileName={`convolve_backtest_${runId.slice(0, 8)}_ai_prompt`}
-          collect={() =>
-            collectBacktest({
-              runId,
-              summary,
-              metrics: data?.metrics ?? null,
-              equity: data?.equity ?? null,
-              trades: data?.trades ?? null,
-            })
-          }
-        />
-      ) : null}
-      {summary && isV2(summary) ? <BacktestExportMenu runId={runId} /> : null}
-    </>
+    <ResultActionBar
+      secondary={succeeded && improveHref ? [{ id: "improve", label: "Improve model", to: improveHref }] : []}
+      overflow={[
+        ...(succeeded && deployHref ? [{ id: "deploy", label: "Deploy", to: deployHref }] : []),
+      ]}
+      extra={
+        <>
+          {runId && !activeFixture ? (
+            <ExperimentAssign
+              placement="header"
+              kind="run"
+              assetId={runId}
+              experimentIds={overviewRun?.experiment_ids}
+              onChanged={() => {
+                if (user?.id) void refreshOverview(user.id);
+              }}
+            />
+          ) : null}
+          {succeeded ? <UseAsCurrentResearch asset={{ kind: "run", id: runId }} /> : null}
+          {summary ? (
+            <AiPromptButton
+              className={btnSm}
+              fileName={`convolve_backtest_${runId.slice(0, 8)}_ai_prompt`}
+              collect={() =>
+                collectBacktest({
+                  runId,
+                  summary,
+                  metrics: data?.metrics ?? null,
+                  equity: data?.equity ?? null,
+                  trades: data?.trades ?? null,
+                })
+              }
+            />
+          ) : null}
+          {summary && isV2(summary) ? <BacktestExportMenu runId={runId} /> : null}
+        </>
+      }
+      primary={succeeded && analyseHref ? { id: "analyse", label: "Analyse model", to: analyseHref } : succeeded && improveHref ? { id: "improve-primary", label: "Improve model", to: improveHref } : null}
+    />
   );
 
   const assistance = summary && isV2(summary) ? resultAssistance(summary, runId, tab) : null;

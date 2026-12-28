@@ -15,6 +15,9 @@ type OperatingModeState = {
   payments_operational: boolean;
   checkout_enabled: boolean;
   pause_new_purchases: boolean;
+  initial_grant?: number;
+  workload_limits_active?: boolean;
+  commercial_blocked?: boolean;
   payment_readiness: {
     ready: boolean;
     provider: string;
@@ -217,7 +220,7 @@ export function AdminBetaTab() {
   const [grantNote, setGrantNote] = useState("");
   const [grantKey, setGrantKey] = useState<string | null>(null);
   const [filterState, setFilterState] = useState<"all" | "pending" | "admitted" | "suspended">("all");
-  const [modeDialog, setModeDialog] = useState<null | { target: "closed_beta" | "commercial"; preview: { consequences: string[]; requires_subscription_acknowledgement: boolean; paid_subscriptions: number; payment_readiness: OperatingModeState["payment_readiness"] } }>(null);
+  const [modeDialog, setModeDialog] = useState<null | { target: "closed_beta" | "commercial"; preview: { consequences: string[]; requires_subscription_acknowledgement: boolean; paid_subscriptions: number; payment_readiness: OperatingModeState["payment_readiness"]; blocked?: boolean; block_reason?: string | null } }>(null);
   const [ackSubscriptions, setAckSubscriptions] = useState(false);
   const [modePending, setModePending] = useState(false);
   const [modeError, setModeError] = useState<string | null>(null);
@@ -302,8 +305,9 @@ export function AdminBetaTab() {
           if (result.policy) setDraft(result.policy);
         }
         setModeDialog(null);
+        window.dispatchEvent(new Event("convolve:policy-changed"));
       },
-      target === "closed_beta" ? "Closed beta mode is on." : "Commercial mode is requested.",
+      target === "closed_beta" ? "Closed beta is now the effective platform mode." : "Commercial mode is now the effective platform mode.",
     );
   };
 
@@ -392,13 +396,6 @@ export function AdminBetaTab() {
   return (
     <div className="space-y-5">
       {error ? <Notice kind="error">{error}</Notice> : null}
-      {data.config_conflicts && data.config_conflicts.length > 0 ? (
-        <div className="rounded-xl border border-[#FCD34D]/35 bg-[#FCD34D]/[0.06] px-4 py-3 text-xs text-[#FCD34D]">
-          {data.config_conflicts.map((c) => (
-            <p key={c.code}>{c.message}</p>
-          ))}
-        </div>
-      ) : null}
       {feedback ? (
         <div className="rounded-xl border border-[#A6ECC8]/30 bg-[#A6ECC8]/[0.06] px-4 py-2.5 text-xs text-[#A6ECC8]">
           {feedback}
@@ -409,76 +406,87 @@ export function AdminBetaTab() {
         <section className="rounded-xl border border-[#2E2E2E] bg-[#0D0D0D] p-4">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="flex items-center gap-2">
-              <h3 className="text-sm font-medium text-[#FAFAFA]">Platform operating mode</h3>
-              <WorkspaceInfo label="Operating mode">
-                The persisted server mode decides admission, credit enforcement, and whether new checkout is allowed.
-                Environment flags remain infrastructure ceilings and are listed when they prevent a requested mode from becoming fully operational.
+              <h3 className="text-sm font-medium text-[#FAFAFA]">Platform mode</h3>
+              <WorkspaceInfo label="Platform mode">
+                Closed beta requires admission, grants the configured initial credits once, and enforces research credits.
+                Commercial mode removes the admission restriction and enables purchases only when payment infrastructure is ready.
               </WorkspaceInfo>
             </div>
-            <div className="flex items-center gap-3">
-              <span className="text-[12.5px] text-[#FAFAFA]/80">Closed beta mode</span>
-              <ToggleSwitch
-                checked={data.operating_mode.closed_beta}
+            <div className="inline-flex rounded-full border border-[#2E2E2E] p-0.5">
+              <button
+                type="button"
                 disabled={busyKey === "operating_mode" || modePending}
-                label="Closed beta mode"
-                onChange={(v) => void openModeDialog(v)}
-              />
-              <span className="font-digits text-xs tabular-nums text-[#FAFAFA]/55">
-                {modePending || busyKey === "operating_mode" ? "…" : data.operating_mode.closed_beta ? "ON" : "OFF"}
-              </span>
+                onClick={() => {
+                  if (!data.operating_mode.closed_beta) void openModeDialog(true);
+                }}
+                className={`rounded-full px-3 py-1.5 text-[12.5px] ${data.operating_mode.closed_beta ? "bg-[#FAFAFA] font-semibold text-[#050505]" : "text-[#FAFAFA]/70"}`}
+              >
+                Closed beta
+              </button>
+              <button
+                type="button"
+                disabled={busyKey === "operating_mode" || modePending}
+                onClick={() => {
+                  if (data.operating_mode.closed_beta) void openModeDialog(false);
+                }}
+                className={`rounded-full px-3 py-1.5 text-[12.5px] ${!data.operating_mode.closed_beta ? "bg-[#FAFAFA] font-semibold text-[#050505]" : "text-[#FAFAFA]/70"}`}
+              >
+                Commercial
+              </button>
             </div>
           </div>
-          <div className="mt-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
-            <ModeStat label="Platform mode" value={data.operating_mode.closed_beta ? "Closed beta" : data.operating_mode.payments_operational ? "Commercial" : "Commercial requested"} />
-            <ModeStat label="Admission" value={data.operating_mode.admission_required ? "Required" : "Open"} />
+          {modePending || busyKey === "operating_mode" ? (
+            <p className="mt-2 text-[12px] text-[#FAFAFA]/55">Updating platform mode…</p>
+          ) : null}
+          <div className="mt-4 grid grid-cols-2 gap-3 lg:grid-cols-3">
+            <ModeStat label="Admission" value={data.operating_mode.admission_required ? "Required" : "Not required"} />
+            <ModeStat label="Research credits" value={data.operating_mode.credits_enforced ? "Enforced" : "Not enforced"} />
             <ModeStat
-              label="Payments"
-              value={data.operating_mode.checkout_enabled ? "Checkout on" : "Checkout off"}
-              sub={
-                data.operating_mode.payment_readiness.stripe_live_mode
-                  ? "Stripe live"
-                  : data.operating_mode.payment_readiness.stripe_test_mode
-                    ? "Stripe test"
-                    : data.operating_mode.payment_readiness.provider
-              }
+              label="Initial grant"
+              value={data.operating_mode.closed_beta || data.operating_mode.admission_required ? `${data.operating_mode.initial_grant ?? draft.initial_beta_credits} credits` : "Not applicable"}
             />
-            <ModeStat label="Credit enforcement" value={data.operating_mode.credits_enforced ? "On" : "Off"} />
-            <ModeStat label="Beta participants" value={`${cap.admitted} / ${cap.capacity}`} />
-            <ModeStat label="Beta credit allowance" value={String(draft.initial_beta_credits)} />
-            <ModeStat label="Outstanding credits" value={String(data.credit_stats?.outstanding ?? "—")} />
-            <ModeStat label="Consumed credits" value={String(data.credit_stats?.consumed ?? "—")} />
-            <ModeStat
-              label="Infrastructure"
-              value={data.operating_mode.infrastructure_restrictions.length ? `${data.operating_mode.infrastructure_restrictions.length} restriction(s)` : "Clear"}
-            />
-            <div className="rounded-lg border border-[#2E2E2E] bg-[#141414] p-3">
-              <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[#FAFAFA]/45">Pause new purchases</p>
-              <div className="mt-2 flex items-center justify-between gap-2">
-                <span className="text-sm text-[#FAFAFA]">{data.operating_mode.pause_new_purchases ? "Paused" : "Allowed"}</span>
-                <ToggleSwitch
-                  checked={data.operating_mode.pause_new_purchases}
-                  disabled={busyKey === "pause_purchases"}
-                  label="Pause new purchases"
-                  onChange={(v) =>
-                    void runAction(
-                      "pause_purchases",
-                      async () => {
-                        await apiJson("/api/admin/beta/purchases", { method: "PUT", body: JSON.stringify({ paused: v }) });
-                      },
-                      v ? "New purchases paused." : "New purchases resumed.",
-                    )
-                  }
-                />
-              </div>
-            </div>
+            <ModeStat label="Purchases" value={data.operating_mode.checkout_enabled ? "Available" : "Disabled"} />
+            <ModeStat label="Workload limits" value={data.operating_mode.workload_limits_active === false ? "Inactive" : "Active"} />
+            <ModeStat label="Payment system" value={data.operating_mode.payment_readiness.ready ? "Ready" : "Not configured"} />
           </div>
-          {data.operating_mode.payment_readiness.missing.length > 0 && !data.operating_mode.closed_beta ? (
-            <ul className="mt-3 space-y-1 text-[12px] text-[#FCD34D]">
-              {data.operating_mode.payment_readiness.missing.map((item) => (
+          {data.operating_mode.commercial_blocked ? (
+            <p className="mt-3 text-[12.5px] text-[#FCD34D]">
+              Commercial mode is saved, but checkout is unavailable because payment infrastructure is not configured. Research credits remain enforced.
+            </p>
+          ) : null}
+          {!data.operating_mode.payment_readiness.ready ? (
+            <p className="mt-2 text-[12.5px] text-[#FAFAFA]/60">Commercial mode requires payment infrastructure to be configured first.</p>
+          ) : null}
+          <details className="mt-3 rounded-lg border border-[#2E2E2E] bg-[#141414] px-3 py-2">
+            <summary className="cursor-pointer text-[12.5px] text-[#FAFAFA]/70">Technical deployment diagnostics</summary>
+            <ul className="mt-2 space-y-1 text-[12px] text-[#FAFAFA]/55">
+              {(data.config_conflicts ?? []).map((item) => (
                 <li key={item.code}>{item.message}</li>
               ))}
+              {data.operating_mode.infrastructure_restrictions.map((item) => (
+                <li key={item.code}>{item.message}</li>
+              ))}
+              <li>CREDITS_MODE diagnostic: {data.credits_mode}</li>
+              <li>BILLING_MODE diagnostic: {data.billing_mode}</li>
             </ul>
-          ) : null}
+            <div className="mt-3 flex items-center justify-between gap-2">
+              <span className="text-[12.5px] text-[#FAFAFA]">Pause new purchases</span>
+              <ToggleSwitch
+                checked={data.operating_mode.pause_new_purchases}
+                disabled={busyKey === "pause_purchases"}
+                label="Pause new purchases"
+                onChange={(v) =>
+                  void runAction(
+                    "pause_purchases",
+                    async () => {
+                      await apiJson("/api/admin/beta/purchases", { method: "PUT", body: JSON.stringify({ paused: v }) });
+                    },
+                    v ? "New purchases paused." : "New purchases resumed.",
+                  )
+                }
+              />
+            </div>
+          </details>
           {modeError && !modeDialog ? <p className="mt-3 text-[12px] text-[#FCA5A5]">{modeError}</p> : null}
         </section>
       ) : (
@@ -489,7 +497,7 @@ export function AdminBetaTab() {
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
           <div className="w-full max-w-lg rounded-2xl border border-[#2E2E2E] bg-[#0D0D0D] p-5">
             <h3 className="text-sm font-medium text-[#FAFAFA]">
-              {modeDialog.target === "closed_beta" ? "Turn closed beta mode on" : "Turn closed beta mode off"}
+              {modeDialog.target === "closed_beta" ? "Switch to closed beta" : "Switch to commercial"}
             </h3>
             <ul className="mt-3 space-y-1.5 text-[13px] text-[#FAFAFA]/75">
               {modeDialog.preview.consequences.map((line) => (
@@ -525,7 +533,7 @@ export function AdminBetaTab() {
               </button>
               <button
                 type="button"
-                disabled={busyKey === "operating_mode" || (modeDialog.preview.requires_subscription_acknowledgement && !ackSubscriptions)}
+                disabled={busyKey === "operating_mode" || (modeDialog.preview.requires_subscription_acknowledgement && !ackSubscriptions) || (modeDialog.target === "commercial" && modeDialog.preview.payment_readiness.missing.length > 0)}
                 onClick={confirmModeChange}
                 className="rounded-lg bg-[#FAFAFA] px-3 py-1.5 text-xs font-semibold text-[#050505] disabled:opacity-50"
               >

@@ -33,11 +33,11 @@ export function ActivityChart({ runs }: { runs: ReviewRun[] }) {
   ];
 
   return (
-    <section className={cx(surface, "flex h-full min-h-0 flex-col px-3.5 py-3.5 sm:px-4")}>
-      <div className="mb-2.5 flex flex-wrap items-end justify-between gap-3">
+    <section className={cx(surface, "flex w-full flex-col px-3.5 py-3.5 sm:px-4")}>
+      <div className="mb-2.5 flex shrink-0 flex-wrap items-end justify-between gap-3">
         <div>
           <h2 className="text-[14px] font-medium text-[#FAFAFA]">Research activity</h2>
-          <p className="mt-0.5 text-[12px] text-[#FAFAFA]/55">Daily runs by tool · persisted timestamps</p>
+          <p className="mt-0.5 text-[12px] text-[#FAFAFA]/55">Daily runs by tool</p>
         </div>
         <div className="flex gap-1.5">
           {([7, 30, 90] as const).map((d) => (
@@ -48,7 +48,7 @@ export function ActivityChart({ runs }: { runs: ReviewRun[] }) {
         </div>
       </div>
 
-      <div className="mb-3 grid grid-cols-2 gap-3 sm:grid-cols-4">
+      <div className="mb-3 grid shrink-0 grid-cols-2 gap-3 sm:grid-cols-4">
         <MiniStat label="Initiated" value={int(stats.initiated)} />
         <MiniStat label="Completed" value={int(stats.completed)} />
         <MiniStat label="Compute time" value={formatComputeTime(stats.computeSeconds)} hint="Sum of recorded durations only" />
@@ -64,8 +64,8 @@ export function ActivityChart({ runs }: { runs: ReviewRun[] }) {
         </p>
       ) : (
       <>
-      <SeriesLegend items={legend} className="mb-2" />
-      <div className="h-[11rem] w-full min-h-[11rem] flex-1">
+      <SeriesLegend items={legend} className="mb-2 shrink-0" />
+      <div className="h-[11rem] w-full shrink-0">
         <ResponsiveContainer width="100%" height="100%">
           <BarChart data={stats.days} margin={{ top: 4, right: 4, bottom: 0, left: 0 }} barCategoryGap="18%">
             <CartesianGrid {...gridProps} />

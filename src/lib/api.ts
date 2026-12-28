@@ -1816,6 +1816,7 @@ export interface ModelTrainingMetadata {
   prediction_threshold?: number;
   validation_source?: string;
   validation_dataset_id?: string;
+  validation_period?: unknown;
   validation_threshold_prerequisites?: {
     ready: boolean;
     reused?: boolean;

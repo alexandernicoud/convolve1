@@ -709,3 +709,9 @@ export const chargeRunCredits = (_tool: string): void => {
 registerSessionReset("credits", () => {
   resetCreditsSession();
 });
+
+if (typeof window !== "undefined") {
+  window.addEventListener("convolve:policy-changed", () => {
+    void useCreditsStore.getState().refresh();
+  });
+}

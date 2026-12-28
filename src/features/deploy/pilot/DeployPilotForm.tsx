@@ -23,6 +23,7 @@ import type {
   ReadinessDimension,
   ReadinessState,
 } from "@/features/deploy/readiness";
+import { InheritedArtifactStatus } from "@/features/research/InheritedArtifactStatus";
 import {
   IANA_TIMEZONES,
   TIMEFRAMES,
@@ -70,6 +71,8 @@ export interface DeployPilotProps {
   selectedModel: InternalModel | null;
   wantedRun: string | null;
   wantedModel: string | null;
+  inheritedCancelled?: boolean;
+  onCancelInherited?: () => void;
   backtests: ReviewRun[] | null;
   backtestId: string;
   setBacktestId: (v: string) => void;
@@ -419,6 +422,15 @@ export function DeployPilotForm(p: DeployPilotProps) {
                 </div>
 
                 {p.modelSource === "library" ? (
+                  !p.inheritedCancelled && (p.wantedRun || p.wantedModel) && !p.selectedModel ? (
+                    <InheritedArtifactStatus
+                      loading={p.library == null && !p.libraryError}
+                      error={p.libraryError || (p.library ? "The selected model could not be retrieved." : null)}
+                      loadingText="Loading your trained model..."
+                      detail={p.wantedRun || p.wantedModel}
+                      onChooseAnother={() => p.onCancelInherited?.()}
+                    />
+                  ) : (
                   <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#2E2E2E] bg-[#141414]/60 px-3.5 py-2.5">
                     <div className="min-w-0">
                       <p className="truncate text-[13.5px] font-medium text-[#FAFAFA]">
@@ -446,6 +458,7 @@ export function DeployPilotForm(p: DeployPilotProps) {
                       {p.selectedModel ? "Change model" : "Select model"}
                     </button>
                   </div>
+                  )
                 ) : (
                   <label className="flex cursor-pointer items-center justify-between gap-3 rounded-lg border border-dashed border-[#2E2E2E] bg-[#141414]/50 px-3.5 py-2.5">
                     <span className="truncate text-[13px] text-[#FAFAFA]/80">

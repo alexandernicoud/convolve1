@@ -80,6 +80,7 @@ import {
   modelCompatibleWithDataset,
   pickBySelectionPriority,
   resolveInternalModel,
+  InheritedArtifactStatus,
 } from "@/features/research";
 import { ExperimentSelector } from "@/features/review/components/ExperimentSelector";
 import { ExperimentContextBar, rememberRunExperimentOrigin, withExperimentDestination } from "@/features/research/laboratory";
@@ -92,6 +93,7 @@ import { SelectedModelCard } from "@/features/backtest/components/SelectedModelC
 import { SelectedDatasetCard } from "@/features/backtest/components/SelectedDatasetCard";
 import { NumericInput } from "@/components/forms/NumericInput";
 import { PeriodCompare } from "@/features/backtest/pilot/PeriodCompare";
+import { lookbackDaysFrom, periodPair } from "@/features/backtest/EvaluationPeriodStatus";
 import { ExperimentAssign } from "@/features/review/components/ExperimentAssign";
 import { ConfigSide, configGridClass, configMainClass, useConfigViewport } from "@/features/workspace/layout";
 import { BacktestAssistance, configAssistance } from "@/features/backtest/pilot/backtestAssistance";
@@ -205,6 +207,12 @@ export default function Backtester({ pilot = false }: { pilot?: boolean }) {
 
   const [uploadedModel, setUploadedModel] = useState<UploadedModel | null>(null);
   const [internalModels, setInternalModels] = useState<InternalModel[]>([]);
+  const [modelsReady, setModelsReady] = useState(false);
+  const [modelsError, setModelsError] = useState<string | null>(null);
+  const [datasetsReady, setDatasetsReady] = useState(false);
+  const [inheritedModelCancelled, setInheritedModelCancelled] = useState(false);
+  const [inheritedDatasetCancelled, setInheritedDatasetCancelled] = useState(false);
+  const inheritedCancelledRef = useRef(false);
   const [selectedInternalModel, setSelectedInternalModel] = useState<InternalModel | null>(null);
   const [modelLibraryOpen, setModelLibraryOpen] = useState(false);
   const [datasetLibraryOpen, setDatasetLibraryOpen] = useState(false);
@@ -348,8 +356,9 @@ export default function Backtester({ pilot = false }: { pilot?: boolean }) {
     try {
       const { datasets: rows } = await datasetsApi.list();
       setDatasets(rows.filter((d) => !d.archived));
+      setDatasetsReady(true);
     } catch {
-      /* best-effort */
+      setDatasetsReady(true);
     }
   }, []);
 
@@ -447,6 +456,8 @@ export default function Backtester({ pilot = false }: { pilot?: boolean }) {
         const { models } = await internalModelsApi.list();
         if (cancelled) return;
         setInternalModels(candidatesLast(models.filter((m) => !m.archived)));
+        setModelsReady(true);
+        if (inheritedCancelledRef.current) return;
         const wantedRun = searchParams.get("modelRunId");
         // `model` is an experiment-maturity alias; prefer explicit modelId / modelRunId.
         const wantedModel = searchParams.get("modelId") || searchParams.get("model");
@@ -488,6 +499,8 @@ export default function Backtester({ pilot = false }: { pilot?: boolean }) {
         }
       } catch (e) {
         console.warn("Failed to load internal model list:", e);
+        setModelsError(e instanceof Error ? e.message : "Could not retrieve the selected model.");
+        setModelsReady(true);
       }
     })();
     return () => {
@@ -500,14 +513,14 @@ export default function Backtester({ pilot = false }: { pilot?: boolean }) {
   // Deep-link datasetId once on initial arrival (never snaps back after user replaces dataset)
   useEffect(() => {
     const wanted = searchParams.get("datasetId");
-    if (!wanted || datasets.length === 0) return;
+    if (inheritedDatasetCancelled || !wanted || datasets.length === 0) return;
     establishedDatasetRef.current = true;
     if (deepLinkedDatasetRef.current === wanted) return;
     deepLinkedDatasetRef.current = wanted;
     if (pickedDatasetId !== wanted) {
       applyDatasetSelection(wanted);
     }
-  }, [searchParams, datasets, pickedDatasetId, applyDatasetSelection]);
+  }, [searchParams, datasets, pickedDatasetId, applyDatasetSelection, inheritedDatasetCancelled]);
 
   const inheritedStatusRef = useRef<BacktestStatusResponse | null>(null);
   useEffect(() => {
@@ -730,6 +743,8 @@ const DEFAULT_MODEL_DERIVED_CONFIG = {
 
   const selectInternalModel = (model: InternalModel | null) => {
     // Immediately invalidate stale inherited metadata, derived config, and compatibility before resolving the new model.
+    inheritedCancelledRef.current = true;
+    setInheritedModelCancelled(true);
     establishedModelRef.current = true;
     inheritedConfigRef.current = false;
     resetModelDerivedState();
@@ -1068,6 +1083,7 @@ const DEFAULT_MODEL_DERIVED_CONFIG = {
 
   const handleDatasetRemoved = () => {
     establishedDatasetRef.current = true;
+    setInheritedDatasetCancelled(true);
     setUploadedDataset(null);
     setPickedDatasetId("");
     setDatasetFromUpload(false);
@@ -1076,6 +1092,7 @@ const DEFAULT_MODEL_DERIVED_CONFIG = {
   };
   const handleDatasetPicked = (datasetId: string) => {
     establishedDatasetRef.current = true;
+    setInheritedDatasetCancelled(true);
     setActivityTestdataRunId("");
     applyDatasetSelection(datasetId);
   };
@@ -1995,7 +2012,10 @@ const DEFAULT_MODEL_DERIVED_CONFIG = {
     searchParams.get("analysisDatasetRole") === "non_test";
 
   return (
-    <NextRequiredProvider steps={[{ id: "model", done: hasModel }, { id: "dataset", done: hasDataset }]}>
+    <NextRequiredProvider steps={[
+      { id: "model", done: hasModel, pending: Boolean((searchParams.get("modelRunId") || searchParams.get("modelId") || searchParams.get("model")) && !hasModel && !inheritedModelCancelled && !modelsError) },
+      { id: "dataset", done: hasDataset, pending: Boolean(searchParams.get("datasetId") && !hasDataset && !inheritedDatasetCancelled) },
+    ]}>
     <div className={pilot ? "cv-workspace relative flex min-h-0 flex-1 flex-col gap-3 text-[#FAFAFA] lg:overflow-hidden" : "relative pb-8 text-white"}>
         {preview ? <FixtureMonitor /> : null}
         <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
@@ -2017,14 +2037,27 @@ const DEFAULT_MODEL_DERIVED_CONFIG = {
           <PeriodCompare
             trainingStart={modelMetadata?.training_period_start}
             trainingEnd={modelMetadata?.training_period_end}
+            validationStart={periodPair(modelMetadata?.validation_period)?.start ?? periodPair(modelMetadata?.training_config?.val_period)?.start}
+            validationEnd={periodPair(modelMetadata?.validation_period)?.end ?? periodPair(modelMetadata?.training_config?.val_period)?.end}
             testStart={pickedDataset?.period_start ?? testDataResult?.summary.start_date}
             testEnd={pickedDataset?.period_end ?? testDataResult?.summary.end_date}
+            lookbackDays={lookbackDaysFrom(resolvedModel.timespanUnit, resolvedModel.timespanCount)}
+            horizonDays={lookbackDaysFrom(resolvedModel.timeframe, resolvedModel.horizonBars)}
             trainingDataset={pickedDataset?.kind === "training"}
           />
         ) : null}
         {pilot && showTestDataBanner ? (
-          <div className="shrink-0">
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
             <Note>{testDataBannerMessage}</Note>
+            {testDataResult?.dataset_id ? (
+              <button
+                type="button"
+                className="inline-flex min-h-10 items-center gap-1.5 rounded-full bg-[#FAFAFA] px-4 py-2 text-[13px] font-semibold text-[#050505]"
+                onClick={() => document.getElementById("backtest-data")?.scrollIntoView({ behavior: "smooth", block: "start" })}
+              >
+                Backtest on dataset
+              </button>
+            ) : null}
           </div>
         ) : null}
         <form onSubmit={handleSubmit} className={pilot ? configGridClass : "space-y-4"}>
@@ -2051,9 +2084,22 @@ const DEFAULT_MODEL_DERIVED_CONFIG = {
                   status={hasModel ? "done" : "todo"}
                   description="Select a trained or uploaded model from your research library."
                 >
-                  {pilot ? <WorkflowCue active={!hasModel}>Choose a trained model.</WorkflowCue> : null}
+                  {pilot && (hasModel || inheritedModelCancelled || !(searchParams.get("modelRunId") || searchParams.get("modelId") || searchParams.get("model"))) ? <WorkflowCue active={!hasModel}>Choose a trained model.</WorkflowCue> : null}
                   {pilot ? <div className="mb-3">{sourceSwitch}</div> : null}
                   <div className="space-y-3">
+                    {!hasModel && (searchParams.get("modelRunId") || searchParams.get("modelId") || searchParams.get("model")) && !inheritedModelCancelled ? (
+                      <InheritedArtifactStatus
+                        loading={!modelsReady && !modelsError}
+                        error={modelsError || (modelsReady ? "The selected model could not be retrieved." : null)}
+                        loadingText="Loading your trained model..."
+                        detail={searchParams.get("modelRunId") || searchParams.get("modelId") || searchParams.get("model")}
+                        onRetry={() => window.location.reload()}
+                        onChooseAnother={() => {
+                          inheritedCancelledRef.current = true;
+                          setInheritedModelCancelled(true);
+                        }}
+                      />
+                    ) : null}
                     {selectedInternalModel && resolvedModel ? (
                       <>
                         <SelectedModelCard
@@ -2086,7 +2132,7 @@ const DEFAULT_MODEL_DERIVED_CONFIG = {
                           </div>
                         ) : null}
                       </>
-                    ) : (
+                    ) : !(searchParams.get("modelRunId") || searchParams.get("modelId") || searchParams.get("model")) || inheritedModelCancelled ? (
                       <div className="flex flex-wrap items-center gap-2.5">
                         <button
                           type="button"
@@ -2206,9 +2252,19 @@ const DEFAULT_MODEL_DERIVED_CONFIG = {
                   status={hasDataset ? "done" : "todo"}
                   description="Browse compatible datasets from your research library or generate a matching out-of-sample test set."
                 >
-                  {pilot ? <WorkflowCue active={hasModel && !hasDataset}>Select compatible evaluation data.</WorkflowCue> : null}
+                  {pilot && hasDataset ? <WorkflowCue active={hasModel && !hasDataset}>Select compatible evaluation data.</WorkflowCue> : pilot && !searchParams.get("datasetId") ? <WorkflowCue active={hasModel && !hasDataset}>Select compatible evaluation data.</WorkflowCue> : null}
                   {periodObservation ? <div className="mb-3"><ResultObservation observation={periodObservation} /></div> : null}
                   <div className="space-y-3">
+                    {searchParams.get("datasetId") && !hasDataset && !inheritedDatasetCancelled ? (
+                      <InheritedArtifactStatus
+                        loading={!datasetsReady}
+                        error={datasetsReady && !datasets.some((d) => d.dataset_id === searchParams.get("datasetId")) ? "The selected test dataset could not be retrieved." : null}
+                        loadingText="Retrieving the selected test dataset..."
+                        detail={searchParams.get("datasetId")}
+                        onRetry={() => void loadDatasets()}
+                        onChooseAnother={() => setInheritedDatasetCancelled(true)}
+                      />
+                    ) : null}
                     {pickedDatasetId && uploadedDataset ? (
                       <>
                         <SelectedDatasetCard
@@ -2251,7 +2307,7 @@ const DEFAULT_MODEL_DERIVED_CONFIG = {
                           </button>
                         </div>
                       </>
-                    ) : (
+                    ) : !(searchParams.get("datasetId") && !inheritedDatasetCancelled) ? (
                       <div className="flex flex-wrap items-center gap-2.5">
                         <button
                           type="button"

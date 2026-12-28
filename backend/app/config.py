@@ -283,20 +283,12 @@ BILLING_MODE = _raw_billing_mode if _raw_billing_mode in ("off", "sandbox", "liv
 BILLING_LIVE_APPROVED = _env_bool("BILLING_LIVE_APPROVED", False)
 if BILLING_MODE == "live" and not BILLING_LIVE_APPROVED:
     BILLING_MODE = "off"
-# Closed beta mode (BETA-01): enables server-authoritative beta admission and research-credit
-# enforcement without enabling paid Stripe billing. Unlike legacy FREE_BETA, CLOSED_BETA_MODE
-# keeps CREDITS_MODE="enforce" active so admitted beta users spend their one-time initial grant.
+# Closed beta mode (BETA-01): optional deployment default. Persisted operating_mode is authoritative.
 CLOSED_BETA_MODE = _env_bool("CLOSED_BETA_MODE", False)
-# Free beta (legacy): research is free for signed-in accounts. No checkout, no charging.
-# When CLOSED_BETA_MODE=1 is set, closed-beta credit enforcement takes precedence.
+# Legacy FREE_BETA remains readable for diagnostics. It must not disable persisted beta credit enforcement.
 FREE_BETA = _env_bool("FREE_BETA", False)
 if CLOSED_BETA_MODE:
     BILLING_MODE = "off"
-    if _raw_credits_mode == "off":
-        CREDITS_MODE = "enforce"
-elif FREE_BETA:
-    BILLING_MODE = "off"
-    CREDITS_MODE = "off"
 # After this many successful research runs, an account must answer the feedback questionnaire
 # (once) before starting another. 0 = never required. Defaults to 2 in the free beta.
 FEEDBACK_REQUIRED_AFTER_RUNS = max(0, _env_int("FEEDBACK_REQUIRED_AFTER_RUNS", 5 if FREE_BETA else 0))

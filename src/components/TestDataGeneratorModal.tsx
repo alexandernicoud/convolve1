@@ -48,6 +48,7 @@ import {
 import { DateIsoInput } from "@/components/forms/DateIsoInput";
 import { NumericInput } from "@/components/forms/NumericInput";
 import { suggestTestDatasetName } from "@/features/backtest/modelRequirements";
+import { EvaluationPeriodStatus, lookbackDaysFrom, periodPair } from "@/features/backtest/EvaluationPeriodStatus";
 import type { ExperimentAssignmentOutcome } from "@/lib/api";
 
 interface TestDataGeneratorModalProps {
@@ -106,6 +107,8 @@ interface FittingInfo {
   inputPipeline?: string;
   trainingPeriodStart?: string | null;
   trainingPeriodEnd?: string | null;
+  validationPeriodStart?: string | null;
+  validationPeriodEnd?: string | null;
   modelId?: string;
   trainingRunId?: string;
   generatorRunId?: string;
@@ -194,6 +197,8 @@ function fittingFromModelMetadata(meta: ModelTrainingMetadata, modelId?: string)
     inputPipeline: meta.input_pipeline ?? (typeof tcfg.input_pipeline === "string" ? tcfg.input_pipeline : undefined),
     trainingPeriodStart: meta.training_period_start ?? base.trainingPeriodStart ?? null,
     trainingPeriodEnd: meta.training_period_end ?? base.trainingPeriodEnd ?? null,
+    validationPeriodStart: periodPair(meta.validation_period)?.start ?? periodPair(tcfg.val_period)?.start ?? base.validationPeriodStart ?? null,
+    validationPeriodEnd: periodPair(meta.validation_period)?.end ?? periodPair(tcfg.val_period)?.end ?? base.validationPeriodEnd ?? null,
     modelId,
     trainingRunId: meta.training_run_id,
     generatorRunId: meta.generator_run_id,
@@ -890,43 +895,20 @@ export default function TestDataGeneratorModal({
                 : "Training dates are never copied as test dates. Pick an independent historical period for evaluation."
             }
           >
-            <div
-              className={`mb-4 rounded-lg border p-4 ${
-                overlapsTraining
-                  ? "border-red-500/45 bg-red-500/10"
-                  : "border-[rgba(236,72,153,0.25)] bg-[rgba(236,72,153,0.08)]"
-              }`}
-            >
-              <div className="flex items-start gap-3">
-                <AlertTriangle className="mt-0.5 h-5 w-5 flex-shrink-0 text-[#fca5a5]" />
-                <div className="min-w-0">
-                  <h4 className="mb-1 text-sm font-medium text-[#fca5a5]">No overlap with training data</h4>
-                  <p className="text-sm text-[rgba(255,255,255,0.8)]">
-                    {isValidation
-                      ? "The validation period must start after training ends, or checkpoint metrics leak into the fit period."
-                      : "The test period must not overlap training — otherwise the backtest is meaningless."}
-                  </p>
-                  {trainEnd ? (
-                    <div className="mt-2 space-y-0.5 font-mono text-xs text-white/75">
-                      <div>
-                        Training: {fitting?.trainingPeriodStart ?? "unknown"} → {fitting?.trainingPeriodEnd}
-                      </div>
-                      <div>
-                        {isValidation ? "Validation" : "Test"}: {testStartIso} → {testEndIso}
-                      </div>
-                      <div className={overlapsTraining ? "font-semibold text-red-300" : "text-emerald-300/90"}>
-                        Overlap: {overlapsTraining ? "yes — generation disabled" : "no"}
-                      </div>
-                    </div>
-                  ) : null}
-                  {historyLeaksIntoTraining ? (
-                    <p className="mt-2 text-xs text-amber-200/90">
-                      Note: early test charts include up to {config.timespanCount} {config.timespanUnit} of history
-                      reaching into training. Start the test period at least one chart window after training ends.
-                    </p>
-                  ) : null}
-                </div>
-              </div>
+            <div className="mb-4">
+              <EvaluationPeriodStatus
+                trainingStart={fitting?.trainingPeriodStart}
+                trainingEnd={fitting?.trainingPeriodEnd}
+                validationStart={isValidation ? undefined : fitting?.validationPeriodStart}
+                validationEnd={isValidation ? undefined : fitting?.validationPeriodEnd}
+                testStart={testStartIso}
+                testEnd={testEndIso}
+                lookbackDays={lookbackDaysFrom(config.timespanUnit, config.timespanCount)}
+                horizonDays={lookbackDaysFrom(config.timeframe, config.horizonBars)}
+              />
+              {overlapsTraining ? (
+                <p className="mt-2 text-[12px] text-[#FCA5A5]">Generation is disabled while the selected period overlaps recorded training dates.</p>
+              ) : null}
             </div>
 
             <TestPeriodTimeline

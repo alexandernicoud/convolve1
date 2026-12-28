@@ -519,7 +519,7 @@ function TrainerPilot() {
   } = s;
 
   return (
-    <NextRequiredProvider steps={[{ id: "dataset", done: Boolean(s.trainingDataset) }]}>
+    <NextRequiredProvider steps={[{ id: "dataset", done: Boolean(s.trainingDataset), pending: Boolean(s.inheritedResolving) }]}>
     <div className={`${configPageClass} font-sans text-[#FAFAFA]`}>
       {preview ? <FixtureMonitor /> : null}
       <ExperimentContextBar experimentFolderId={s.experimentFolderId || null} className="mb-3" />

@@ -29,3 +29,5 @@ export {
   type SelectionSource,
 } from "./artifactSelection";
 export { useResearchInventory, type ResearchInventory } from "./useResearchInventory";
+export { InheritedArtifactStatus } from "./InheritedArtifactStatus";
+export { ResultActionBar, type ResultAction } from "./ResultActionBar";

@@ -453,6 +453,14 @@ function Session() {
             />
           ) : null}
           <Link to={withExperimentDestination("/tools/generator", effectiveExperimentId)} className={link}>New dataset</Link>
+          {status === "done" ? (
+            <Link
+              to={trainHref}
+              className="inline-flex min-h-10 items-center gap-1.5 rounded-full bg-[#FAFAFA] px-4 py-2 text-[13px] font-semibold text-black hover:bg-white"
+            >
+              Train model <ArrowRight className="h-3.5 w-3.5" aria-hidden />
+            </Link>
+          ) : null}
         </nav>
       </header>
       {runId ? (
@@ -844,12 +852,6 @@ function Completed({
           <button type="button" onClick={onDownload} className="inline-flex items-center gap-1.5 rounded-full border border-[#2E2E2E] px-3 py-1.5 text-[13px] text-[#FAFAFA]/80 hover:text-[#FAFAFA]">
             <Download className="h-3.5 w-3.5" aria-hidden /> Download ZIP
           </button>
-          <Link
-            to={trainHref}
-            className="inline-flex items-center gap-1.5 rounded-full bg-[#FAFAFA] px-3 py-1.5 text-[13px] font-semibold text-black"
-          >
-            Train on this dataset <ArrowRight className="h-3.5 w-3.5" aria-hidden />
-          </Link>
           <DatasetOrgControls runId={runId} registeredDatasetId={registeredDatasetId} />
         </div>
       </div>

@@ -68,15 +68,9 @@ export function ExperimentAssociatePanel({
       data-slot="experiment-associate-panel"
     >
       <div className="min-w-0 flex-1">
-        <p className="text-[13px] font-medium text-[#FAFAFA]">No originating experiment recorded</p>
-        <p className="mt-0.5 text-[12px] text-[#FAFAFA]/55">
-          {ambiguous
-            ? "This run appears in multiple folders. Choose the intended destination to associate it."
-            : "Associate this completed run with an experiment if it was started from one. Scientific results are unchanged."}
+        <p className="text-[12.5px] text-[#FAFAFA]/55">
+          Unassigned{ambiguous ? " · this run appears in multiple folders" : ""}
         </p>
-        <div className="mt-2">
-          <ExperimentSelector value={picked} onChange={setPicked} label="Associate with experiment" />
-        </div>
       </div>
     </div>
   );
