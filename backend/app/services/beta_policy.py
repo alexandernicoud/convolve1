@@ -101,7 +101,13 @@ class PolicySnapshot:
 
     def admission_required(self) -> bool:
         """Closed-beta admission follows the persisted operating mode."""
-        return str(self.operating_mode or "") == "closed_beta" or (
+        mode = str(self.operating_mode or "").strip().lower()
+        if mode == "commercial":
+            from app.services.operating_mode import payment_readiness
+
+            # A persisted commercial request is not effective while payments cannot operate.
+            return not bool(payment_readiness().get("ready"))
+        return mode == "closed_beta" or (
             not self.operating_mode and bool(self.closed_beta_enabled)
         )
 

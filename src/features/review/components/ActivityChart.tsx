@@ -65,7 +65,8 @@ export function ActivityChart({ runs }: { runs: ReviewRun[] }) {
       ) : (
       <>
       <SeriesLegend items={legend} className="mb-2 shrink-0" />
-      <div className="h-[11rem] w-full shrink-0">
+      <div className="relative h-[13rem] w-full min-h-[13rem] shrink-0">
+        <div className="absolute inset-0">
         <ResponsiveContainer width="100%" height="100%">
           <BarChart data={stats.days} margin={{ top: 4, right: 4, bottom: 0, left: 0 }} barCategoryGap="18%">
             <CartesianGrid {...gridProps} />
@@ -97,6 +98,7 @@ export function ActivityChart({ runs }: { runs: ReviewRun[] }) {
             <Bar dataKey="other" name="Other" stackId="a" fill={STACK_FILLS[6]} isAnimationActive={false} maxBarSize={18} />
           </BarChart>
         </ResponsiveContainer>
+        </div>
       </div>
       {stats.computeSeconds == null && stats.initiated > 0 ? (
         <p className="mt-2 text-[11.5px] text-white/35">Some runs lack recorded duration; compute time only sums available values.</p>

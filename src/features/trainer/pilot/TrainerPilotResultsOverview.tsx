@@ -1,12 +1,9 @@
 import { useMemo, useRef, useState } from "react";
-import { useSearchParams } from "react-router-dom";
-import { resolveInstrumentExperimentId, withExperimentDestination } from "@/features/research/laboratory";
 import type { TrainingSession } from "@/lib/api";
 import { cx } from "@/features/review/components/primitives";
 import { isFiniteNum } from "@/lib/viz/format";
 import { stoppingText } from "@/features/trainer/evaluation";
 import { modelHealth, skillVerdict } from "@/features/trainer/health";
-import { recommendedExperiment } from "@/features/trainer/improveRecommendation";
 import { MetricStrip } from "@/features/workspace/metrics";
 import { EpochTrack } from "@/features/workspace/progress";
 import { usePaneRemainder } from "./PilotLayout";
@@ -127,49 +124,6 @@ function Outcome({ session, runId }: { session: TrainingSession; runId: string }
   );
 }
 
-function NextActions({ session, runId }: { session: TrainingSession; runId: string }) {
-  const [searchParams] = useSearchParams();
-  const originatingExperimentId = resolveInstrumentExperimentId({ search: searchParams, runId });
-  const findings = useMemo(() => modelHealth(session, runId), [session, runId]);
-  const verdict = skillVerdict(findings);
-  const rec = recommendedExperiment(findings);
-  const economic = checkpointView(session).methodology === "economic";
-  const backtest = {
-    to: withExperimentDestination(`/tools/backtester?modelRunId=${encodeURIComponent(runId)}`, originatingExperimentId),
-    label: "Backtest model",
-  };
-  const improve = rec
-    ? { to: rec.to, label: rec.label }
-    : {
-        to: withExperimentDestination(
-          `/tools/improve?model=${encodeURIComponent(`trained:${runId}`)}&from=trainer`,
-          originatingExperimentId,
-        ),
-        label: "Improve model",
-      };
-  const analysis = {
-    to: withExperimentDestination(`/tools/analysis?model=${encodeURIComponent(`trained:${runId}`)}`, originatingExperimentId),
-    label: "Analyse model",
-  };
-  const deploy = {
-    to: withExperimentDestination(`/tools/deploy?trainingRunId=${encodeURIComponent(runId)}`, originatingExperimentId),
-    label: "Deploy",
-  };
-  const hub = { to: `/tools/run-log?tab=models&inspect=${encodeURIComponent(`model:${runId}`)}`, label: "Search Hub" };
-  const primary = backtest;
-  const rest = [improve, analysis].filter((a, i, all) => a.to !== primary.to && all.findIndex((b) => b.to === a.to) === i);
-  void economic;
-  void verdict;
-  void deploy;
-  void hub;
-  return (
-    <p className="text-[12.5px] text-[#FAFAFA]/55" data-help="improve-callout">
-      Next: {primary.label}
-      {rest.length ? ` · ${rest.map((a) => a.label).join(" · ")}` : ""}
-    </p>
-  );
-}
-
 export function TrainerPilotResultsOverview({ session, runId }: { session: TrainingSession; runId: string }) {
   const cp = checkpointView(session);
   const metrics = headlineMetrics(session, cp);
@@ -232,7 +186,6 @@ export function TrainerPilotResultsOverview({ session, runId }: { session: Train
         <Outcome session={session} runId={runId} />
       </div>
 
-      <NextActions session={session} runId={runId} />
       <div className="flex min-h-[220px] flex-1 flex-col">
         <PilotResultsFindings session={session} runId={runId} />
       </div>

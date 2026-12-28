@@ -404,14 +404,14 @@ function Header({
           overflow={[
             { id: "new", label: "New optimization", to: home },
           ]}
-          extra={
+          overflowExtra={
             <>
               <UseAsCurrentResearch asset={{ kind: "run", id: runId }} />
-              <ExperimentAssign placement="header" kind="run" assetId={runId} />
               {aiPrompt}
               <DownloadButton runId={runId} />
             </>
           }
+          extra={<ExperimentAssign placement="header" kind="run" assetId={runId} />}
           primary={
             generationHref
               ? { id: "generate", label: "Generate dataset with selected configuration", to: generationHref }

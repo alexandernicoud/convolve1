@@ -247,7 +247,7 @@ def commercial_billing_active() -> bool:
         state = current_effective()
         return state.payments_operational
     except HTTPException:
-        return config.BILLING_MODE != "off"
+        return False
 
 
 def checkout_allowed() -> bool:

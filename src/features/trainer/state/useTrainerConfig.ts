@@ -409,7 +409,7 @@ export function useTrainerConfig(options: UseTrainerConfigOptions = {}) {
 
   useEffect(() => {
     const runId = preferredGeneratorRunId;
-    if (!runId || manualUploadedDataset || wantedDatasetId) return;
+    if (inheritedCancelled || !runId || manualUploadedDataset || wantedDatasetId) return;
     const existing = datasetsByGenRun[runId];
     if (existing && existing.kind !== "test") {
       if (libraryDataset?.dataset_id !== existing.dataset_id) {
@@ -455,7 +455,7 @@ export function useTrainerConfig(options: UseTrainerConfigOptions = {}) {
     return () => {
       cancelled = true;
     };
-  }, [preferredGeneratorRunId, datasetsByGenRun, importToken, manualUploadedDataset, wantedDatasetId, libraryDataset?.dataset_id, runsById, refreshDatasets]);
+  }, [preferredGeneratorRunId, datasetsByGenRun, importToken, manualUploadedDataset, wantedDatasetId, libraryDataset?.dataset_id, runsById, refreshDatasets, inheritedCancelled]);
 
   const selectedArch = catalog?.architectures.find((a) => a.id === config.architecture) ?? null;
   const { effSeed, effValSplit, effEpochs } = effectiveTrainerValues(config);

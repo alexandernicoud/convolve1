@@ -628,19 +628,8 @@ export default function BacktestWorkspace({ pilot = false }: { pilot?: boolean }
       overflow={[
         ...(succeeded && deployHref ? [{ id: "deploy", label: "Deploy", to: deployHref }] : []),
       ]}
-      extra={
+      overflowExtra={
         <>
-          {runId && !activeFixture ? (
-            <ExperimentAssign
-              placement="header"
-              kind="run"
-              assetId={runId}
-              experimentIds={overviewRun?.experiment_ids}
-              onChanged={() => {
-                if (user?.id) void refreshOverview(user.id);
-              }}
-            />
-          ) : null}
           {succeeded ? <UseAsCurrentResearch asset={{ kind: "run", id: runId }} /> : null}
           {summary ? (
             <AiPromptButton
@@ -659,6 +648,19 @@ export default function BacktestWorkspace({ pilot = false }: { pilot?: boolean }
           ) : null}
           {summary && isV2(summary) ? <BacktestExportMenu runId={runId} /> : null}
         </>
+      }
+      extra={
+        runId && !activeFixture ? (
+          <ExperimentAssign
+            placement="header"
+            kind="run"
+            assetId={runId}
+            experimentIds={overviewRun?.experiment_ids}
+            onChanged={() => {
+              if (user?.id) void refreshOverview(user.id);
+            }}
+          />
+        ) : null
       }
       primary={succeeded && analyseHref ? { id: "analyse", label: "Analyse model", to: analyseHref } : succeeded && improveHref ? { id: "improve-primary", label: "Improve model", to: improveHref } : null}
     />

@@ -133,7 +133,7 @@ export default function ImprovePage({ pilot = false }: { pilot?: boolean }) {
   }, [sp]);
 
   useEffect(() => {
-    if (model.kind) return;
+    if (model.kind || inheritedImproveCancelled) return;
     const raw = sp.get("modelRunId") || sp.get("modelId") || sp.get("trainer_run");
     if (raw) {
       if (library.length === 0) return;
@@ -167,7 +167,7 @@ export default function ImprovePage({ pilot = false }: { pilot?: boolean }) {
         return n;
       }, { replace: true });
     }
-  }, [model.kind, sp, library, experimentFolderId, overviewModels, setSp]);
+  }, [model.kind, sp, library, experimentFolderId, overviewModels, setSp, inheritedImproveCancelled]);
 
   const refresh = useCallback(async () => {
     if (!runId) return;
@@ -439,9 +439,42 @@ export default function ImprovePage({ pilot = false }: { pilot?: boolean }) {
         <NextRequiredTarget id="model">
         <div id="improve-model">
           {inheritedPending ? (
-            <InheritedArtifactStatus loading loadingText="Loading your trained model..." detail={inheritedId} />
+            <InheritedArtifactStatus
+              loading
+              loadingText="Loading your trained model..."
+              onChooseAnother={() => {
+                setInheritedImproveCancelled(true);
+                setSp((cur) => {
+                  const n = new URLSearchParams(cur);
+                  n.delete("model");
+                  n.delete("modelRunId");
+                  n.delete("modelId");
+                  n.delete("trainer_run");
+                  return n;
+                }, { replace: true });
+              }}
+            />
           ) : inheritedFailed ? (
-            <InheritedArtifactStatus loading={false} error="The selected model could not be retrieved." loadingText="Loading your trained model..." onChooseAnother={() => setInheritedImproveCancelled(true)} />
+            <InheritedArtifactStatus
+              loading={false}
+              error="The selected model could not be retrieved."
+              loadingText="Loading your trained model..."
+              onRetry={() => {
+                setLibraryReady(false);
+                internalModelsApi.list().then(({ models }) => { setLibrary(models); setLibraryReady(true); }).catch(() => { setLibrary([]); setLibraryReady(true); });
+              }}
+              onChooseAnother={() => {
+                setInheritedImproveCancelled(true);
+                setSp((cur) => {
+                  const n = new URLSearchParams(cur);
+                  n.delete("model");
+                  n.delete("modelRunId");
+                  n.delete("modelId");
+                  n.delete("trainer_run");
+                  return n;
+                }, { replace: true });
+              }}
+            />
           ) : (
           <ModelPicker
             pilot={pilot}

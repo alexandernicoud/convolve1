@@ -275,7 +275,15 @@ function DatasetSources({ s }: { s: TrainerConfigState }) {
         <InheritedArtifactStatus
           loading
           loadingText="Loading your generated dataset..."
-          detail={s.wantedDatasetId || s.preferredGeneratorRunId}
+          name={
+            (s.wantedDatasetId && (datasetsById[s.wantedDatasetId]?.display_name || datasetsById[s.wantedDatasetId]?.name)) ||
+            null
+          }
+          instrument={(s.wantedDatasetId && datasetsById[s.wantedDatasetId]?.symbols) || null}
+          onChooseAnother={() => {
+            s.setInheritedCancelled(true);
+            s.setLibraryDataset(null);
+          }}
         />
       ) : s.inheritedLoadError && !manualUploadedDataset ? (
         <InheritedArtifactStatus

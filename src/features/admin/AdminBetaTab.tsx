@@ -300,10 +300,16 @@ export function AdminBetaTab() {
             acknowledge_active_subscriptions: ackSubscriptions,
           }),
         });
-        if (result.effective) {
-          setData((current) => (current ? { ...current, operating_mode: result.effective, policy: result.policy ?? current.policy } : current));
-          if (result.policy) setDraft(result.policy);
+        const effective = result.effective;
+        if (!effective || effective.operating_mode !== target || (target === "commercial" && effective.commercial_blocked)) {
+          throw new Error(
+            target === "commercial"
+              ? "Commercial mode was not activated. Payment infrastructure must be configured first."
+              : "The operating-mode change was not applied.",
+          );
         }
+        setData((current) => (current ? { ...current, operating_mode: effective, policy: result.policy ?? current.policy } : current));
+        if (result.policy) setDraft(result.policy);
         setModeDialog(null);
         window.dispatchEvent(new Event("convolve:policy-changed"));
       },
@@ -417,9 +423,9 @@ export function AdminBetaTab() {
                 type="button"
                 disabled={busyKey === "operating_mode" || modePending}
                 onClick={() => {
-                  if (!data.operating_mode.closed_beta) void openModeDialog(true);
+                  if (data.operating_mode.operating_mode !== "closed_beta") void openModeDialog(true);
                 }}
-                className={`rounded-full px-3 py-1.5 text-[12.5px] ${data.operating_mode.closed_beta ? "bg-[#FAFAFA] font-semibold text-[#050505]" : "text-[#FAFAFA]/70"}`}
+                className={`rounded-full px-3 py-1.5 text-[12.5px] ${data.operating_mode.operating_mode === "closed_beta" ? "bg-[#FAFAFA] font-semibold text-[#050505]" : "text-[#FAFAFA]/70"}`}
               >
                 Closed beta
               </button>
@@ -427,9 +433,9 @@ export function AdminBetaTab() {
                 type="button"
                 disabled={busyKey === "operating_mode" || modePending}
                 onClick={() => {
-                  if (data.operating_mode.closed_beta) void openModeDialog(false);
+                  if (data.operating_mode.operating_mode !== "commercial") void openModeDialog(false);
                 }}
-                className={`rounded-full px-3 py-1.5 text-[12.5px] ${!data.operating_mode.closed_beta ? "bg-[#FAFAFA] font-semibold text-[#050505]" : "text-[#FAFAFA]/70"}`}
+                className={`rounded-full px-3 py-1.5 text-[12.5px] ${data.operating_mode.operating_mode === "commercial" ? "bg-[#FAFAFA] font-semibold text-[#050505]" : "text-[#FAFAFA]/70"}`}
               >
                 Commercial
               </button>
@@ -505,12 +511,17 @@ export function AdminBetaTab() {
               ))}
             </ul>
             {modeError ? <p className="mt-3 text-[12.5px] text-[#FCA5A5]">{modeError}</p> : null}
-            {modeDialog.target === "commercial" && modeDialog.preview.payment_readiness.missing.length > 0 ? (
-              <ul className="mt-3 space-y-1 text-[12px] text-[#FCD34D]">
-                {modeDialog.preview.payment_readiness.missing.map((item) => (
-                  <li key={item.code}>{item.message}</li>
-                ))}
-              </ul>
+            {modeDialog.target === "commercial" && (modeDialog.preview.blocked || modeDialog.preview.payment_readiness.missing.length > 0) ? (
+              <>
+                <p className="mt-3 text-[12.5px] text-[#FCD34D]">
+                  {modeDialog.preview.block_reason || "Payment infrastructure must be configured before commercial mode can be activated."}
+                </p>
+                <ul className="mt-2 space-y-1 text-[12px] text-[#FCD34D]">
+                  {modeDialog.preview.payment_readiness.missing.map((item) => (
+                    <li key={item.code}>{item.message}</li>
+                  ))}
+                </ul>
+              </>
             ) : null}
             {modeDialog.preview.requires_subscription_acknowledgement ? (
               <label className="mt-3 flex items-start gap-2 text-[12.5px] text-[#FAFAFA]/80">
@@ -533,7 +544,7 @@ export function AdminBetaTab() {
               </button>
               <button
                 type="button"
-                disabled={busyKey === "operating_mode" || (modeDialog.preview.requires_subscription_acknowledgement && !ackSubscriptions) || (modeDialog.target === "commercial" && modeDialog.preview.payment_readiness.missing.length > 0)}
+                disabled={busyKey === "operating_mode" || (modeDialog.preview.requires_subscription_acknowledgement && !ackSubscriptions) || Boolean(modeDialog.preview.blocked) || (modeDialog.target === "commercial" && modeDialog.preview.payment_readiness.missing.length > 0)}
                 onClick={confirmModeChange}
                 className="rounded-lg bg-[#FAFAFA] px-3 py-1.5 text-xs font-semibold text-[#050505] disabled:opacity-50"
               >

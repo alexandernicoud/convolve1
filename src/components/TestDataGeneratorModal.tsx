@@ -904,7 +904,9 @@ export default function TestDataGeneratorModal({
                 testStart={testStartIso}
                 testEnd={testEndIso}
                 lookbackDays={lookbackDaysFrom(config.timespanUnit, config.timespanCount)}
-                horizonDays={lookbackDaysFrom(config.timeframe, config.horizonBars)}
+                horizonBars={config.horizonBars}
+                timeframe={config.timeframe}
+                requireValidation={!isValidation}
               />
               {overlapsTraining ? (
                 <p className="mt-2 text-[12px] text-[#FCA5A5]">Generation is disabled while the selected period overlaps recorded training dates.</p>

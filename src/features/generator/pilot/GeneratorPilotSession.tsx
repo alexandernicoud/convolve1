@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ArrowRight, Download } from "lucide-react";
+import { Download } from "lucide-react";
 import { Link, useLocation, useParams, useSearchParams } from "react-router-dom";
 import { useAdminAccess } from "@/features/admin/useIsAdmin";
 import {
@@ -26,6 +26,7 @@ import { computationWatch, generatorWaiting } from "@/features/workflow/guidance
 import { refreshOverview, useOverviewRecord } from "@/features/workflow/overviewCache";
 import { observationNote, observeDataset } from "@/features/workflow/evidence";
 import { ResultObservation, UseAsCurrentResearch } from "@/features/workflow/observation";
+import { ResultActionBar } from "@/features/research/ResultActionBar";
 import type { ScientificObservation } from "@/features/workflow/evidence";
 import { useWorkflowPage } from "@/features/workflow/provider";
 import { Bone, LoadingRegion, SkeletonPanel, SkeletonStatGrid } from "@/components/skeleton/Skeleton";
@@ -417,50 +418,59 @@ function Session() {
             {effectiveSymbols || "Chart generator"} · {status === "running" ? phase || "Running" : status === "done" ? "Completed dataset" : status === "cancelled" ? "Cancelled" : status === "error" ? "Stopped" : "Loading"}
           </p>
         </div>
-        <nav aria-label="Generator links" className="flex flex-wrap items-center gap-x-5 gap-y-2">
-          {runId ? (
-            <UseAsCurrentResearch
-              asset={registered?.dataset_id ? { kind: "dataset", id: registered.dataset_id } : { kind: "run", id: runId }}
-            />
-          ) : null}
-          {runId && status === "done" ? (
-            <ExperimentAssign
-              placement="header"
-              kind="dataset"
-              assetId={
-                datasetOrganizationId(
-                  overviewDataset ?? {
-                    id: `generated:${runId}`,
-                    dataset_id: registered?.dataset_id,
-                    generator_run_id: runId,
-                    representation: registered?.dataset_id ? "extracted" : "archive",
-                  },
-                ) ?? `generated:${runId}`
-              }
-              experimentIds={overviewDataset?.experiment_ids}
-              onChanged={() => {
-                if (user?.id) void refreshOverview(user.id);
-              }}
-            />
-          ) : runId ? (
-            <ExperimentAssign
-              placement="header"
-              kind="run"
-              assetId={runId}
-              onChanged={() => {
-                if (user?.id) void refreshOverview(user.id);
-              }}
-            />
-          ) : null}
-          <Link to={withExperimentDestination("/tools/generator", effectiveExperimentId)} className={link}>New dataset</Link>
+        <nav aria-label="Generator links" className="flex flex-wrap items-center justify-end gap-2">
           {status === "done" ? (
-            <Link
-              to={trainHref}
-              className="inline-flex min-h-10 items-center gap-1.5 rounded-full bg-[#FAFAFA] px-4 py-2 text-[13px] font-semibold text-black hover:bg-white"
-            >
-              Train model <ArrowRight className="h-3.5 w-3.5" aria-hidden />
-            </Link>
-          ) : null}
+            <ResultActionBar
+              overflow={[
+                { id: "new", label: "New dataset", to: withExperimentDestination("/tools/generator", effectiveExperimentId) },
+                { id: "download", label: "Download ZIP", onClick: () => void download() },
+              ]}
+              overflowExtra={
+                runId ? (
+                  <UseAsCurrentResearch
+                    asset={registered?.dataset_id ? { kind: "dataset", id: registered.dataset_id } : { kind: "run", id: runId }}
+                  />
+                ) : null
+              }
+              extra={
+                runId ? (
+                  <ExperimentAssign
+                    placement="header"
+                    kind="dataset"
+                    assetId={
+                      datasetOrganizationId(
+                        overviewDataset ?? {
+                          id: `generated:${runId}`,
+                          dataset_id: registered?.dataset_id,
+                          generator_run_id: runId,
+                          representation: registered?.dataset_id ? "extracted" : "archive",
+                        },
+                      ) ?? `generated:${runId}`
+                    }
+                    experimentIds={overviewDataset?.experiment_ids}
+                    onChanged={() => {
+                      if (user?.id) void refreshOverview(user.id);
+                    }}
+                  />
+                ) : null
+              }
+              primary={{ id: "train", label: "Train model", to: trainHref }}
+            />
+          ) : (
+            <>
+              {runId ? (
+                <ExperimentAssign
+                  placement="header"
+                  kind="run"
+                  assetId={runId}
+                  onChanged={() => {
+                    if (user?.id) void refreshOverview(user.id);
+                  }}
+                />
+              ) : null}
+              <Link to={withExperimentDestination("/tools/generator", effectiveExperimentId)} className={link}>New dataset</Link>
+            </>
+          )}
         </nav>
       </header>
       {runId ? (

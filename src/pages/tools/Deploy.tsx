@@ -44,6 +44,7 @@ export default function Deploy({ pilot = false }: { pilot?: boolean } = {}) {
   const wantedRun = searchParams.get("trainingRunId") || searchParams.get("modelRunId");
   const wantedModel = searchParams.get("modelId");
   const [inheritedCancelled, setInheritedCancelled] = useState(false);
+  const [libraryReloadKey, setLibraryReloadKey] = useState(0);
   const wantedBacktest = searchParams.get("backtestRunId");
   const experimentFolderId =
     parseExperimentId(searchParams.get("experiment")) ||
@@ -166,13 +167,15 @@ export default function Deploy({ pilot = false }: { pilot?: boolean } = {}) {
 
   useEffect(() => {
     let cancelled = false;
+    setLibrary(null);
+    setLibraryError(null);
     internalModelsApi.list().then(
       (res) => {
         if (cancelled) return;
         const usable = candidatesLast(res.models.filter((m) => !m.archived));
         setLibrary(usable);
         // Never silently select or substitute another model: resolve ONLY explicit URL context if provided.
-        if (wantedRun || wantedModel) {
+        if (!inheritedCancelled && (wantedRun || wantedModel)) {
           const exact = usable.find((m) =>
             wantedRun
               ? m.training_run_id === wantedRun || m.model_id === wantedRun
@@ -203,7 +206,7 @@ export default function Deploy({ pilot = false }: { pilot?: boolean } = {}) {
     return () => {
       cancelled = true;
     };
-  }, [wantedRun, wantedModel]);
+  }, [wantedRun, wantedModel, inheritedCancelled, libraryReloadKey]);
 
   const selectedModel = useMemo(
     () => library?.find((m) => libraryKey(m) === selectedKey) ?? null,
@@ -855,6 +858,7 @@ export default function Deploy({ pilot = false }: { pilot?: boolean } = {}) {
           setInheritedCancelled(true);
           setSelectedKey("");
         }}
+        onRetryInherited={() => setLibraryReloadKey((n) => n + 1)}
         experimentFolderId={experimentFolderId}
         modelSource={modelSource}
         setModelSource={setModelSource}

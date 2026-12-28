@@ -239,8 +239,23 @@ function CompletedResults({
         (r.links?.trainer_run_id === runId || r.links?.model_id === runId),
     ) ?? null;
   }, [overview.data?.runs, runId]);
+  const compatibleTestDatasetId = useMemo(() => {
+    const datasets = overview.data?.datasets ?? [];
+    const related = datasets.filter((d) => {
+      if (d.kind !== "test" || d.catalog_only) return false;
+      if (d.training_run_id && d.training_run_id !== runId) return false;
+      if (d.model_id && d.model_id !== runId && d.training_run_id !== runId) return false;
+      const relatedToModel = d.training_run_id === runId || d.model_id === runId || (d.used_by_training_runs ?? []).includes(runId);
+      const inExperiment = Boolean(originatingExperimentId && (d.experiment_ids ?? []).includes(originatingExperimentId));
+      return relatedToModel || inExperiment;
+    });
+    const lineage = related.filter((d) => d.training_run_id === runId || d.model_id === runId || (d.used_by_training_runs ?? []).includes(runId));
+    if (lineage.length === 1) return lineage[0]!.dataset_id || lineage[0]!.id;
+    if (!lineage.length && related.length === 1) return related[0]!.dataset_id || related[0]!.id;
+    return null;
+  }, [overview.data?.datasets, originatingExperimentId, runId]);
   const backtestHref = withExperimentDestination(
-    `/tools/backtester?modelRunId=${encodeURIComponent(runId)}`,
+    `/tools/backtester?modelRunId=${encodeURIComponent(runId)}${compatibleTestDatasetId ? `&datasetId=${encodeURIComponent(compatibleTestDatasetId)}` : ""}`,
     originatingExperimentId,
   );
   const existingBacktestHref = existingBacktest
@@ -317,9 +332,8 @@ function CompletedResults({
                 { id: "new", label: "New training", to: withExperimentDestination("/tools/trainer", originatingExperimentId) },
                 { id: "prev", label: "Previous runs", to: "/tools/run-log/trainer" },
               ]}
+              overflowExtra={<UseAsCurrentResearch asset={{ kind: "run", id: runId }} />}
               extra={
-                <>
-                <UseAsCurrentResearch asset={{ kind: "run", id: runId }} />
                 <ExperimentAssign
                   placement="header"
                   kind="run"
@@ -329,7 +343,6 @@ function CompletedResults({
                     if (user?.id) void refreshOverview(user.id);
                   }}
                 />
-                </>
               }
               primary={{
                 id: "backtest",

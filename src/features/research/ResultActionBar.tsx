@@ -38,20 +38,23 @@ export function ResultActionBar({
   primary,
   secondary = [],
   overflow = [],
+  overflowExtra,
   extra,
 }: {
   primary?: ResultAction | null;
   secondary?: ResultAction[];
   overflow?: ResultAction[];
+  overflowExtra?: ReactNode;
   extra?: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
+  const hasOverflow = overflow.length > 0 || Boolean(overflowExtra);
   return (
     <div className="flex flex-wrap items-center justify-end gap-2">
       {secondary.map((action) => (
         <ActionControl key={action.id} action={action} className={secondaryClass} />
       ))}
-      {overflow.length ? (
+      {hasOverflow ? (
         <div className="relative">
           <button
             type="button"
@@ -77,6 +80,11 @@ export function ResultActionBar({
                   className={menuItemClass}
                 />
               ))}
+              {overflowExtra ? (
+                <div className="border-t border-[#2E2E2E] px-2 py-1 [&_button]:w-full [&_button]:justify-start [&_button]:rounded-none [&_button]:border-0 [&_button]:bg-transparent [&_button]:px-2 [&_button]:py-2 [&_button]:text-[12.5px] [&_button]:font-normal [&_button]:text-[#FAFAFA]/80">
+                  {overflowExtra}
+                </div>
+              ) : null}
             </div>
           ) : null}
         </div>

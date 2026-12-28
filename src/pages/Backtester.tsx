@@ -2042,22 +2042,25 @@ const DEFAULT_MODEL_DERIVED_CONFIG = {
             testStart={pickedDataset?.period_start ?? testDataResult?.summary.start_date}
             testEnd={pickedDataset?.period_end ?? testDataResult?.summary.end_date}
             lookbackDays={lookbackDaysFrom(resolvedModel.timespanUnit, resolvedModel.timespanCount)}
-            horizonDays={lookbackDaysFrom(resolvedModel.timeframe, resolvedModel.horizonBars)}
+            horizonBars={resolvedModel.horizonBars}
+            timeframe={resolvedModel.timeframe}
             trainingDataset={pickedDataset?.kind === "training"}
           />
         ) : null}
         {pilot && showTestDataBanner ? (
           <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
             <Note>{testDataBannerMessage}</Note>
-            {testDataResult?.dataset_id ? (
-              <button
-                type="button"
-                className="inline-flex min-h-10 items-center gap-1.5 rounded-full bg-[#FAFAFA] px-4 py-2 text-[13px] font-semibold text-[#050505]"
-                onClick={() => document.getElementById("backtest-data")?.scrollIntoView({ behavior: "smooth", block: "start" })}
-              >
-                Backtest on dataset
-              </button>
-            ) : null}
+          </div>
+        ) : null}
+        {pilot && testDataResult?.dataset_id && pickedDatasetId === testDataResult.dataset_id ? (
+          <div className="flex shrink-0 justify-end">
+            <button
+              type="button"
+              className="inline-flex min-h-10 items-center gap-1.5 rounded-full bg-[#FAFAFA] px-4 py-2 text-[13px] font-semibold text-[#050505]"
+              onClick={() => reviewAnchorRef.current?.scrollIntoView({ behavior: "smooth", block: "start" })}
+            >
+              Backtest on dataset
+            </button>
           </div>
         ) : null}
         <form onSubmit={handleSubmit} className={pilot ? configGridClass : "space-y-4"}>
@@ -2092,7 +2095,6 @@ const DEFAULT_MODEL_DERIVED_CONFIG = {
                         loading={!modelsReady && !modelsError}
                         error={modelsError || (modelsReady ? "The selected model could not be retrieved." : null)}
                         loadingText="Loading your trained model..."
-                        detail={searchParams.get("modelRunId") || searchParams.get("modelId") || searchParams.get("model")}
                         onRetry={() => window.location.reload()}
                         onChooseAnother={() => {
                           inheritedCancelledRef.current = true;
@@ -2260,7 +2262,6 @@ const DEFAULT_MODEL_DERIVED_CONFIG = {
                         loading={!datasetsReady}
                         error={datasetsReady && !datasets.some((d) => d.dataset_id === searchParams.get("datasetId")) ? "The selected test dataset could not be retrieved." : null}
                         loadingText="Retrieving the selected test dataset..."
-                        detail={searchParams.get("datasetId")}
                         onRetry={() => void loadDatasets()}
                         onChooseAnother={() => setInheritedDatasetCancelled(true)}
                       />

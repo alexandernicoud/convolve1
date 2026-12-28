@@ -73,6 +73,7 @@ export interface DeployPilotProps {
   wantedModel: string | null;
   inheritedCancelled?: boolean;
   onCancelInherited?: () => void;
+  onRetryInherited?: () => void;
   backtests: ReviewRun[] | null;
   backtestId: string;
   setBacktestId: (v: string) => void;
@@ -338,7 +339,7 @@ export function DeployPilotForm(p: DeployPilotProps) {
   return (
     <NextRequiredProvider
       steps={[
-        { id: "model", done: hasModel },
+        { id: "model", done: hasModel, pending: Boolean(!p.inheritedCancelled && (p.wantedRun || p.wantedModel) && !hasModel && !p.libraryError) },
         { id: "instrument", done: Boolean(p.walletCurrency) },
         { id: "wallet", done: ws !== "uninitialized" },
       ]}
@@ -427,7 +428,7 @@ export function DeployPilotForm(p: DeployPilotProps) {
                       loading={p.library == null && !p.libraryError}
                       error={p.libraryError || (p.library ? "The selected model could not be retrieved." : null)}
                       loadingText="Loading your trained model..."
-                      detail={p.wantedRun || p.wantedModel}
+                      onRetry={() => p.onRetryInherited?.()}
                       onChooseAnother={() => p.onCancelInherited?.()}
                     />
                   ) : (

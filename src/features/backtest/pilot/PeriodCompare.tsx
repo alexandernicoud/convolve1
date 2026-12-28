@@ -10,7 +10,10 @@ export function PeriodCompare({
   testEnd,
   lookbackDays,
   horizonDays,
+  horizonBars,
+  timeframe,
   trainingDataset,
+  requireValidation,
 }: {
   trainingStart?: string | null;
   trainingEnd?: string | null;
@@ -20,7 +23,10 @@ export function PeriodCompare({
   testEnd?: string | null;
   lookbackDays?: number | null;
   horizonDays?: number | null;
+  horizonBars?: number | null;
+  timeframe?: string | null;
   trainingDataset?: boolean;
+  requireValidation?: boolean;
 }) {
   if (!trainingStart && !trainingEnd && !testStart && !testEnd) return null;
   return (
@@ -33,7 +39,10 @@ export function PeriodCompare({
       testEnd={testEnd}
       lookbackDays={lookbackDays}
       horizonDays={horizonDays}
+      horizonBars={horizonBars}
+      timeframe={timeframe}
       trainingDataset={trainingDataset}
+      requireValidation={requireValidation}
     />
   );
 }
