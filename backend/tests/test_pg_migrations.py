@@ -24,7 +24,7 @@ from sqlalchemy.engine import make_url
 BACKEND = Path(__file__).resolve().parents[1]
 ADMIN_URL = os.getenv("CONVOLVE_PG_ADMIN_URL", "").strip()
 BASELINE = "289c17a09fbb"
-HEAD = "b6e2d9f4a1c7"
+HEAD = "c8e1a4f27b90"
 UUID_COLUMNS = {
     ("founding_discounts", "user_id"),
     ("referral_codes", "user_id"),
@@ -36,6 +36,7 @@ UUID_COLUMNS = {
     ("credit_lots", "user_id"),
     ("billing_refunds", "user_id"),
     ("feedback_responses", "user_id"),
+    ("feedback_contact_permissions", "user_id"),
     ("contact_messages", "user_id"),
     ("profiles", "id"),
     ("credit_accounts", "user_id"),

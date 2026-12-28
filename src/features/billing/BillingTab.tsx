@@ -68,7 +68,7 @@ export function BillingTab() {
           Sandbox: payments use the provider's test mode and never charge a card. Prices shown are proposals pending approval.
         </p>
       )}
-      <BetaBenefitsCard freeBeta={false} />
+      <BetaBenefitsCard closedBeta={false} />
       <SimulatedCheckout onDone={reloadAll} provider={state.data?.provider ?? null} />
       <CheckoutReturn state={state.data} reload={reloadAll} />
       <AsyncBoundary

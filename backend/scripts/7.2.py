@@ -14,10 +14,14 @@ import json
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from app.services import label_grid  # noqa: E402
+from app.services import label_optimizer_spec as search_spec  # noqa: E402
 
 # ================================
 # CONFIG
 # ================================
+# These constants are the legacy fixed search. run_headless replaces them from a validated
+# request before any simulation. An incomplete saved file keeps them and records that choice
+# as reconstructed legacy, not as settings the user applied.
 
 # "fast" = first-passage kernels (app.services.label_grid), bit-identical to "legacy" = per-bar walk.
 LABEL_ENGINE = os.environ.get("CONVOLVE_LABEL_ENGINE", "fast").strip().lower()
@@ -44,6 +48,30 @@ START_CAPITAL = 100_000.0
 FEE_RATE = 0.001      # 0.1% per side
 SPREAD_RATE = 0.0001  # 0.01% spread
 TOTAL_COST_FRAC = 2 * FEE_RATE + SPREAD_RATE
+
+# Set by run_headless for the duration of one run. None keeps the legacy constants above.
+_ACTIVE: search_spec.EffectiveSearch | None = None
+
+
+def activate(spec: search_spec.EffectiveSearch) -> None:
+    """Point every cost and axis read in this process at one validated search."""
+    global _ACTIVE, FEE_RATE, TOTAL_COST_FRAC, MIN_TRADES
+    _ACTIVE = spec
+    FEE_RATE = float(spec.fee_per_side)
+    TOTAL_COST_FRAC = float(spec.round_trip)
+    MIN_TRADES = int(spec.min_trades)
+
+
+def restore_legacy_costs() -> None:
+    """Return module costs and axes to the historical constants.
+
+    A finished or failed run must not leave its fee in place for the next caller.
+    """
+    global _ACTIVE, FEE_RATE, TOTAL_COST_FRAC, MIN_TRADES
+    _ACTIVE = None
+    FEE_RATE = 0.001
+    TOTAL_COST_FRAC = 2 * FEE_RATE + SPREAD_RATE
+    MIN_TRADES = 50
 
 # ==============================
 # PARALLEL POSITION MODEL
@@ -81,7 +109,7 @@ class ProgressWriter:
         self.start = time.time()
         self.total_steps = total_steps
 
-    def update(self, phase: str, percent: float | None = None, step: int | None = None):
+    def update(self, phase: str, percent: float | None = None, step: int | None = None, **extra):
         now = time.time()
         elapsed = now - self.start
         payload = {
@@ -92,6 +120,9 @@ class ProgressWriter:
             "step": step,
             "total_steps": self.total_steps,
         }
+        for key, value in extra.items():
+            if value is not None:
+                payload[key] = value
         with open(self.path, "w") as f:
             json.dump(payload, f)
 
@@ -776,9 +807,7 @@ def simulate_compounded_equity_path(
 # ================================
 
 def _run_grid_search_python(df: pd.DataFrame, progress: ProgressWriter | None = None) -> pd.DataFrame:
-    tp_values = np.linspace(TP_MIN, TP_MAX, TP_STEPS)
-    sl_values = np.linspace(SL_MIN, SL_MAX, SL_STEPS)
-    horizon_values = np.arange(HORIZON_MIN, HORIZON_MAX + 1)
+    tp_values, sl_values, horizon_values = grid_axes()
 
     results = []
     total_combos = len(tp_values) * len(sl_values) * len(horizon_values)
@@ -884,10 +913,36 @@ def _append_grid_rows(rows, stats_iter):
 
 
 def grid_axes():
+    if _ACTIVE is not None:
+        return _ACTIVE.tp_values, _ACTIVE.sl_values, _ACTIVE.horizon_values
     tp_values = np.ascontiguousarray(np.linspace(TP_MIN, TP_MAX, TP_STEPS), dtype=np.float64)
     sl_values = np.ascontiguousarray(np.linspace(SL_MIN, SL_MAX, SL_STEPS), dtype=np.float64)
     horizon_values = np.ascontiguousarray(np.arange(HORIZON_MIN, HORIZON_MAX + 1), dtype=np.int64)
     return tp_values, sl_values, horizon_values
+
+
+def select_winner(df: pd.DataFrame | None):
+    """The eligible cell the recorded objective selects. None when nothing qualifies.
+
+    With no active search, this is the finite compounded-CAGR maximum and no trade-count filter,
+    which is the legacy ranking. Ties break by smallest take-profit, then stop-loss, then horizon.
+    """
+    if df is None or df.empty:
+        return None
+    if _ACTIVE is None:
+        finite = df[np.isfinite(df["compounded_cagr_pct"].to_numpy(dtype=float))]
+        if finite.empty:
+            return None
+        ordered = finite.sort_values(
+            ["compounded_cagr_pct", "tp_frac", "sl_frac", "horizon_days"],
+            ascending=[False, True, True, True],
+            kind="mergesort",
+        )
+        return ordered.iloc[0]
+    ordered = search_spec.select_frame(df, _ACTIVE)
+    if ordered.empty:
+        return None
+    return ordered.iloc[0]
 
 
 def _grid_frame(tp_values, sl_values, horizon_values, years, start_equity, state) -> pd.DataFrame:
@@ -1030,13 +1085,18 @@ def run_grid_search(df: pd.DataFrame, progress: ProgressWriter | None = None) ->
     use_python = mode in {"python", "original", "fallback"} or _NUMBA_BROKEN
     if not use_python:
         try:
-            return _run_grid_search_numba(df, progress)
+            frame = _run_grid_search_numba(df, progress)
         except Exception as exc:
             if not _numba_exception(exc):
                 raise
             _NUMBA_BROKEN = True
             print(f"Label grid: Numba path failed ({exc}); using the original Python grid.")
-    return _run_grid_search_python(df, progress)
+            frame = _run_grid_search_python(df, progress)
+    else:
+        frame = _run_grid_search_python(df, progress)
+    if _ACTIVE is not None and frame is not None and not frame.empty:
+        frame = _ACTIVE.annotate(frame)
+    return frame
 
 
 # ================================
@@ -1159,7 +1219,8 @@ def make_time_visuals_for_best_system(df_price: pd.DataFrame, best_row: pd.Serie
     ax.plot(asset_lin_pct.index, asset_lin_pct.values, color="gray", alpha=0.7, label=f"{symbol} Buy & Hold (Linear)")
     ax.set_xlabel("Date")
     ax.set_ylabel("Cumulative return (%)")
-    ax.set_title(f"{symbol}: Cumulative linear performance (TP={tp:.3f}, SL={sl:.3f}, H={h})")
+    criterion = "label-payoff CAGR" if _ACTIVE is None else _ACTIVE.short
+    ax.set_title(f"{symbol}: Selected cell, {criterion} (TP={tp:.3f}, SL={sl:.3f}, H={h})")
     ax.legend(loc="upper left")
     ax.grid(True, linestyle="--", alpha=0.3)
     fig.tight_layout()
@@ -1184,7 +1245,7 @@ def make_time_visuals_for_best_system(df_price: pd.DataFrame, best_row: pd.Serie
     ax.plot(asset_lin_pct.index, asset_lin_pct.values, color="gray", alpha=0.7, label=f"{symbol} Buy & Hold (Linear)")
     ax.set_xlabel("Date")
     ax.set_ylabel("Cumulative return (%)")
-    ax.set_title(f"{symbol}: Cumulative compounded performance (TP={tp:.3f}, SL={sl:.3f}, H={h})")
+    ax.set_title(f"{symbol}: Selected cell compounded equity, {criterion} (TP={tp:.3f}, SL={sl:.3f}, H={h})")
     ax.legend(loc="upper left")
     ax.grid(True, linestyle="--", alpha=0.3)
     fig.tight_layout()
@@ -1199,6 +1260,8 @@ def make_time_visuals_for_best_system(df_price: pd.DataFrame, best_row: pd.Serie
         "price_norm": [float(x) for x in asset_lin_pct.values],
         "strategy_cum_linear": [float(x) for x in strat_lin_pct.values],
         "strategy_cum_compounded": [float(x) for x in strat_comp_pct],
+        "role": "selected_cell",
+        "criterion": criterion,
     }
     _write_json(os.path.join(out_dir, f"{symbol}_best_timeseries.json"), timeseries_json)
 
@@ -1561,9 +1624,9 @@ def make_visualizations(df_res: pd.DataFrame, symbol: str, out_dir: str, asset_s
     df["ratio_annual_vs_asset"] = df["pnl_linear_per_year"] / asset_annual_lin if abs(asset_annual_lin) > 1e-12 else np.nan
     df["ratio_cagr_vs_asset"] = df["compounded_cagr"] / asset_cagr if abs(asset_cagr) > 1e-12 else np.nan
 
-    # Best system by CAGR
-    best_idx = df["compounded_cagr"].idxmax()
-    best_row = df.loc[best_idx]
+    # CAGR charts below stay CAGR diagnostics. Files named "best" follow the selected cell.
+    selected = select_winner(df)
+    best_row = selected
 
     if not STATIC_OUTPUTS:
         hs = [1, 5, 20, 50, 100, 200]
@@ -1571,7 +1634,8 @@ def make_visualizations(df_res: pd.DataFrame, symbol: str, out_dir: str, asset_s
                                 os.path.join(out_dir, f"{symbol}_tp_sl_heatmap_grid_cagr.png"))
         save_tp_sl_heatmap_grid(df, hs, "pnl_linear_per_year_pct", f"{symbol}: TP–SL heatmaps (Annual Linear P/L %) for key horizons",
                                 os.path.join(out_dir, f"{symbol}_tp_sl_heatmap_grid_annual_linear_pl.png"))
-        make_time_visuals_for_best_system(df_price, best_row, symbol, out_dir)
+        if best_row is not None:
+            make_time_visuals_for_best_system(df_price, best_row, symbol, out_dir)
         make_html_voxel_cube(df_res, symbol, out_dir)
         return
 
@@ -1866,10 +1930,9 @@ def make_visualizations(df_res: pd.DataFrame, symbol: str, out_dir: str, asset_s
             out_path=os.path.join(out_dir, f"{symbol}_tp_sl_heatmap_grid_annual_linear_pl.png")
         )
 
-    # =========================
-    # 14) Time-based visuals for best system
-    # =========================
-    make_time_visuals_for_best_system(df_price, best_row, symbol, out_dir)
+    # Time-series files follow the selected cell. The charts above remain CAGR diagnostics.
+    if best_row is not None:
+        make_time_visuals_for_best_system(df_price, best_row, symbol, out_dir)
 
     # =========================
     # 15) Voxel cube (CAGR)
@@ -1881,26 +1944,46 @@ def make_visualizations(df_res: pd.DataFrame, symbol: str, out_dir: str, asset_s
 # RAW DATA EXPORTS FOR INTERACTIVE DASHBOARD
 # ================================
 
-def _voxel_records(df: pd.DataFrame) -> list:
+def _voxel_records(df: pd.DataFrame, metric_col: str = "compounded_cagr_pct", metric_name: str = "cagr", role: str = "label_payoff_cagr_diagnostic") -> list:
     tp = df["tp_frac"].to_numpy(dtype=float).tolist()
     sl = df["sl_frac"].to_numpy(dtype=float).tolist()
     h = df["horizon_days"].to_numpy().astype(np.int64).tolist()
-    metric = df["compounded_cagr_pct"].to_numpy(dtype=float).tolist()
-    return [{"tp": a, "sl": b, "h": c, "metric": d, "metric_name": "cagr"} for a, b, c, d in zip(tp, sl, h, metric)]
+    metric = df[metric_col].to_numpy(dtype=float).tolist()
+    return [
+        {"tp": a, "sl": b, "h": c, "metric": d, "metric_name": metric_name, "role": role}
+        for a, b, c, d in zip(tp, sl, h, metric)
+    ]
 
 
 def export_voxel_data(df_res: pd.DataFrame, out_dir: str):
-    """Export voxel points for 3D interactive plot."""
+    """Export voxel points for 3D interactive plot.
+
+    voxel_points.json and voxel_points_top.json stay label-payoff CAGR diagnostics.
+    voxel_points_objective_top.json is the top tenth under the recorded ranking objective.
+    """
     if df_res.empty:
         return
 
     with open(os.path.join(out_dir, "voxel_points.json"), "w") as f:
         f.write(json.dumps(_voxel_records(df_res), separators=(",", ":")))
 
-    # Top 10% by CAGR
+    # Top 10% by label-payoff CAGR. This is not the selected objective unless that objective is CAGR.
     df_top = df_res.nlargest(max(1, len(df_res) // 10), "compounded_cagr_pct")
     with open(os.path.join(out_dir, "voxel_points_top.json"), "w") as f:
         f.write(json.dumps(_voxel_records(df_top), separators=(",", ":")))
+
+    objective_top: list = []
+    if _ACTIVE is not None and _ACTIVE.column in df_res.columns:
+        ordered = search_spec.select_frame(df_res, _ACTIVE)
+        if not ordered.empty:
+            objective_top = _voxel_records(
+                ordered.head(max(1, len(df_res) // 10)),
+                metric_col=_ACTIVE.column,
+                metric_name=_ACTIVE.column,
+                role="ranking_objective",
+            )
+    with open(os.path.join(out_dir, "voxel_points_objective_top.json"), "w") as f:
+        f.write(json.dumps(objective_top, separators=(",", ":")))
 
 
 def _heatmap_matrices(df_res: pd.DataFrame, col: str, tp_values, sl_values, horizons) -> dict:
@@ -2020,16 +2103,45 @@ def export_metrics_json(df_res: pd.DataFrame, symbol: str, start: str, end: str,
     if df_res.empty:
         return
     
-    best = df_res.nlargest(1, "compounded_cagr_pct").iloc[0]
-    
+    best = select_winner(df_res)
+    spec = _ACTIVE
+
+    if best is None:
+        metrics = {
+            "symbol": symbol,
+            "start": start,
+            "end": end,
+            "outcome": "no_eligible",
+            "engine_version": None if spec is None else spec.engine_version,
+            "objective_key": None if spec is None else spec.objective_key,
+            "objective_column": None if spec is None else spec.column,
+            "best_tp": None,
+            "best_sl": None,
+            "best_h": None,
+            "best_cagr": None,
+            "objective_value": None,
+        }
+        with open(os.path.join(out_dir, "metrics.json"), "w") as f:
+            f.write(json.dumps(metrics, separators=(",", ":")))
+        return
+
+    objective_value = None
+    if spec is not None and spec.column in best and not pd.isna(best[spec.column]):
+        objective_value = float(best[spec.column])
+
     metrics = {
         "symbol": symbol,
         "start": start,
         "end": end,
+        "outcome": "selected",
+        "engine_version": None if spec is None else spec.engine_version,
+        "objective_key": None if spec is None else spec.objective_key,
+        "objective_column": None if spec is None else spec.column,
+        "objective_value": objective_value,
         "best_tp": float(best["tp_frac"]),
         "best_sl": float(best["sl_frac"]),
         "best_h": int(best["horizon_days"]),
-        "best_cagr": float(best["compounded_cagr_pct"]),
+        "best_cagr": float(best["compounded_cagr_pct"]) if not pd.isna(best["compounded_cagr_pct"]) else None,
         "best_linear_annual_pl": float(best["pnl_linear_per_year_pct"]),
         # Negative percent (max_drawdown_pct is a positive magnitude); was clipped to 0 before v2.
         "max_drawdown": float(-min(100.0, max(0.0, best["max_drawdown_pct"]))),
@@ -2049,7 +2161,7 @@ def export_metrics_json(df_res: pd.DataFrame, symbol: str, start: str, end: str,
         metrics["volatility_annual"] = float(best["volatility_annual"])
     elif "sharpe_annual" in best and not pd.isna(best["sharpe_annual"]):
         # Approximate volatility from Sharpe if CAGR and Sharpe are available
-        if metrics["best_cagr"] != 0 and best["sharpe_annual"] != 0:
+        if metrics["best_cagr"] not in (0, None) and best["sharpe_annual"] not in (0, None) and not pd.isna(best["sharpe_annual"]):
             metrics["volatility_annual"] = abs(metrics["best_cagr"] / best["sharpe_annual"])
     
     # Add risk-adjusted metrics
@@ -2057,7 +2169,7 @@ def export_metrics_json(df_res: pd.DataFrame, symbol: str, start: str, end: str,
         metrics["sharpe_annual"] = float(best["sharpe_annual"])
     if "calmar_ratio" in best and not pd.isna(best["calmar_ratio"]):
         metrics["calmar_ratio"] = float(best["calmar_ratio"])
-    if metrics["max_drawdown"] != 0:
+    if metrics["max_drawdown"] != 0 and metrics["best_cagr"] not in (None,):
         metrics["return_drawdown_ratio"] = abs(metrics["best_cagr"] / metrics["max_drawdown"])
     
     # Add additional data for advanced charts (only if data is valid)
@@ -2121,7 +2233,7 @@ def export_metrics_json(df_res: pd.DataFrame, symbol: str, start: str, end: str,
 
         # 4. Benchmark data for best system vs benchmarks
         try:
-            best_cagr = float(best["compounded_cagr_pct"]) if not pd.isna(best["compounded_cagr_pct"]) else 0
+            best_cagr = float(best["compounded_cagr_pct"]) if not pd.isna(best["compounded_cagr_pct"]) else None
             asset_cagr = float(asset_stats.get("annual_cagr_pct", 0))
 
             # Calculate additional benchmarks based on typical market performance
@@ -2137,7 +2249,7 @@ def export_metrics_json(df_res: pd.DataFrame, symbol: str, start: str, end: str,
         except Exception as e:
             print(f"Warning: Benchmark calculation failed: {e}")
             # Fallback
-            best_cagr = float(best["compounded_cagr_pct"]) if not pd.isna(best["compounded_cagr_pct"]) else 0
+            best_cagr = float(best["compounded_cagr_pct"]) if not pd.isna(best["compounded_cagr_pct"]) else None
             asset_cagr = float(asset_stats.get("annual_cagr_pct", 0))
             metrics["benchmark_data"] = {
                 "names": ["Best System", "Buy & Hold"],
@@ -2150,10 +2262,11 @@ def export_metrics_json(df_res: pd.DataFrame, symbol: str, start: str, end: str,
         if len(corr_cols) >= 2 and len(df_res) > 5:
             try:
                 corr_matrix = df_res[corr_cols].corr()
-                # Convert NaN to 0 for JSON serialization
-                corr_matrix = corr_matrix.fillna(0)
+                matrix = []
+                for row in corr_matrix.to_numpy(dtype=float):
+                    matrix.append([None if not np.isfinite(v) else float(v) for v in row])
                 metrics["correlation_data"] = {
-                    "matrix": corr_matrix.values.tolist(),
+                    "matrix": matrix,
                     "labels": corr_cols
                 }
             except:
@@ -2187,7 +2300,11 @@ def export_horizon_best_data(df_res: pd.DataFrame, out_dir: str):
         })
     
     with open(os.path.join(out_dir, "horizon_best.json"), "w") as f:
-        f.write(json.dumps({"data": horizon_best}, separators=(",", ":")))
+        f.write(json.dumps({
+            "diagnostic": "label_payoff_cagr",
+            "meaning": "Highest label-payoff CAGR in each horizon. This is the selected cell only when the run ranked by compounded CAGR.",
+            "data": horizon_best,
+        }, separators=(",", ":")))
 
 
 def export_cagr_vs_horizon_spread_json(df_res: pd.DataFrame, out_dir: str, n_bins: int = 8) -> None:
@@ -2424,7 +2541,7 @@ def print_and_save_summary(symbol: str, start: str, end: str, df_res: pd.DataFra
         if res is not None:
             bm_results[name] = {"ticker": tick, **res}
 
-    print("\n=== Best system (by CAGR) ===")
+    print("\n=== Highest label-payoff CAGR (diagnostic, not necessarily the selected objective) ===")
     print(best[[
         "tp_frac", "sl_frac", "horizon_days",
         "trades",
@@ -2442,7 +2559,7 @@ def print_and_save_summary(symbol: str, start: str, end: str, df_res: pd.DataFra
     lines.append(f"Symbol: {symbol}")
     lines.append(f"Period: {start} to {end}")
     lines.append("")
-    lines.append("Best system by CAGR:")
+    lines.append("Highest label-payoff CAGR (diagnostic). This is the selected cell only when compounded CAGR is the ranking objective:")
     lines.append(best.to_string())
     lines.append("")
     lines.append("Underlying asset buy & hold:")
@@ -2616,28 +2733,34 @@ def _day(ts) -> str:
     return str(pd.Timestamp(ts).date())
 
 
-def research_periods(df_all: pd.DataFrame, sel_end: int, requested: dict) -> dict:
+def research_periods(df_all: pd.DataFrame, sel_end: int, requested: dict, *, status: str = "not_requested", status_reason: str | None = None) -> dict:
     n = len(df_all)
     closes = df_all["Close"].to_numpy(dtype=float)
     out = {
         "research": {"start": _day(df_all.index[0]), "end": _day(df_all.index[sel_end]), "bars": int(sel_end + 1)},
         "evaluation": None,
+        "evaluation_status": status,
         "requested": requested,
         "boundary": (
-            "Ranking and every in-sample figure use the research period only. Research outcomes read no bar after "
-            "the research end: a TP or SL touch must happen inside the period, and an untouched window that would need later bars is excluded. Evaluation entries "
-            "start at the first bar after the research end and never influence the ranking."
+            search_spec.BOUNDARY
+            + " Evaluation entries, when a later bar exists, start at the first bar after the research end and never influence the ranking."
         ),
     }
-    if sel_end < n - 1:
+    if status == "reserved" and sel_end < n - 1:
         out["evaluation"] = {
             "start": _day(df_all.index[sel_end + 1]),
             "end": _day(df_all.index[-1]),
             "bars": int(n - 1 - sel_end),
             "buy_and_hold_return_pct": round(float((closes[-1] / closes[sel_end] - 1.0) * 100.0), 2),
         }
-    if requested.get("selection_end") and sel_end == n - 1:
+        out["evaluation_status"] = "reserved"
+    elif status == "evaluation_unavailable":
+        out["evaluation_status"] = "unavailable"
+        out["evaluation_reason"] = status_reason
+    elif status == "legacy" and requested.get("selection_end") and sel_end == n - 1:
+        # Preserved for an incomplete historical configuration only. New runs do not use this branch.
         out["note"] = "The requested research end left no evaluation bars inside the data; the whole range was used for research."
+        out["evaluation_status"] = "legacy_full_range"
     return out
 
 
@@ -2691,103 +2814,162 @@ def export_research(df_all: pd.DataFrame, sel_end: int, df_res: pd.DataFrame, ou
 
 
 def run_headless(symbol: str, start: str, end: str, run_dir: str, *, df: pd.DataFrame | None = None, stages: _Stages | None = None) -> dict:
-    global STATIC_OUTPUTS
-    STATIC_OUTPUTS = os.environ.get("CONVOLVE_LO_STATIC_OUTPUTS", "0") == "1"
-    stages = stages or _Stages()
-    out_dir = os.path.join(run_dir, "artifacts")
-    os.makedirs(out_dir, exist_ok=True)
-    cfg = _read_config(run_dir)
-
-    progress = ProgressWriter(
-        path=os.path.join(run_dir, "progress.json"),
-        timeseries_path=os.path.join(run_dir, "progress_timeseries.jsonl"),
-        total_steps=TP_STEPS * SL_STEPS * (HORIZON_MAX - HORIZON_MIN + 1),
-    )
-    progress.update("starting", percent=0.0, step=0)
-
-    stages("load")
-    df_all = load_data(symbol, start, end) if df is None else df
-    if df_all.empty:
-        raise SystemExit("No data.")
-
-    # Research period: everything that ranks or scores candidates sees only these bars.
-    from app.services.label_research import selection_index
-    sel_end = selection_index(df_all.index, cfg.get("selection_end"))
-    df = df_all.iloc[: sel_end + 1]
-    research_end = _day(df.index[-1])
-    periods = research_periods(df_all, sel_end, {"start": start, "end": end, "selection_end": cfg.get("selection_end")})
-
-    asset_stats = compute_asset_stats_from_df(df)
-    stages("grid")
-    df_res = run_grid_search(df, progress=progress)
-    if df_res.empty:
-        raise SystemExit("No results.")
-    stages("frame")
-
-    asset_total = asset_stats["total_ret"]
-    asset_annual_lin = asset_stats["annual_lin"]
-    asset_cagr = asset_stats["annual_cagr"]
-
-    df_res["ratio_total_vs_asset"] = df_res["pnl_linear"] / asset_total if abs(asset_total) > 1e-12 else np.nan
-    df_res["ratio_annual_vs_asset"] = df_res["pnl_linear_per_year"] / asset_annual_lin if abs(asset_annual_lin) > 1e-12 else np.nan
-    df_res["ratio_cagr_vs_asset"] = df_res["compounded_cagr"] / asset_cagr if abs(asset_cagr) > 1e-12 else np.nan
-
-    df_res = mark_cnn_candidates(df_res, asset_cagr)
-
-    if STATIC_OUTPUTS:
-        stages("csv")
-        df_res.to_csv(os.path.join(out_dir, f"{symbol}_LO_full.csv"), index=False)
-        df_cnn = df_res[df_res["is_cnn_candidate"]].copy().sort_values("cnn_rank_score", ascending=False)
-        df_cnn.to_csv(os.path.join(out_dir, f"{symbol}_cnn_candidates.csv"), index=False)
-        csv_best = os.path.join(out_dir, f"label_grid_best_{symbol}_{start}_to_{research_end}.csv")
-        df_res.sort_values("compounded_cagr", ascending=False).head(TOP_N_SAVE).to_csv(csv_best, index=False)
-
-    stages("visuals")
-    make_visualizations(df_res, symbol, out_dir, asset_stats, df)
-    if STATIC_OUTPUTS:
-        stages("summary")
-        print_and_save_summary(symbol, start, research_end, df_res, out_dir, asset_stats)
-
-    stages("exports")
-    export_voxel_data(df_res, out_dir)
-    export_heatmap_data(df_res, out_dir)
-    export_metrics_json(df_res, symbol, start, research_end, asset_stats, out_dir)
-    best_row = df_res.nlargest(1, "compounded_cagr_pct").iloc[0]
-    export_horizon_best_data(df_res, out_dir)
-    export_cagr_vs_horizon_spread_json(df_res, out_dir, n_bins=8)
-    export_best_system_timeseries(df, best_row, symbol, out_dir)
-    export_yearly_compounded_returns(df, best_row, symbol, out_dir)
-    export_best_system_heatmap(df_res, best_row, out_dir)
-    export_best_system_trades(df, best_row, out_dir)
-
-    stages("research")
-    progress.update("label research", percent=98.0, step=progress.total_steps)
-    cube_mtm = None
     try:
-        cube_mtm = export_research(df_all, sel_end, df_res, out_dir, periods)
-    except Exception as exc:  # diagnostics never block the optimizer's own results
-        print(f"Research diagnostics skipped: {exc}")
+        global STATIC_OUTPUTS
+        STATIC_OUTPUTS = os.environ.get("CONVOLVE_LO_STATIC_OUTPUTS", "0") == "1"
+        stages = stages or _Stages()
+        out_dir = os.path.join(run_dir, "artifacts")
+        os.makedirs(out_dir, exist_ok=True)
+        cfg = _read_config(run_dir)
+        try:
+            spec = search_spec.resolve_saved_config(cfg)
+        except search_spec.LabelOptimizerConfigError as exc:
+            print(str(exc), file=sys.stderr)
+            raise SystemExit(2)
+        activate(spec)
 
-    # Methodology audit (diagnostic only; never changes the grid results above)
-    stages("audit")
-    try:
-        progress.update("methodology audit", percent=99.0, step=progress.total_steps)
-        _audit_module().run_audit(
-            df, df_res, out_dir, symbol=symbol, start=start, end=research_end,
-            engine=sys.modules[__name__], config=cfg, cube_mtm=cube_mtm,
+        progress = ProgressWriter(
+            path=os.path.join(run_dir, "progress.json"),
+            timeseries_path=os.path.join(run_dir, "progress_timeseries.jsonl"),
+            total_steps=spec.combinations,
         )
-    except Exception as exc:
-        print(f"Methodology audit skipped: {exc}")
+        progress.update("starting", percent=0.0, step=0, simulated=spec.combinations)
 
-    seconds = stages.done()
-    _write_json(os.path.join(out_dir, "optimizer_run.json"), {
-        "methodology_version": 2,
-        "label_engine": LABEL_ENGINE if label_grid.HAVE_NUMBA else "python",
-        "periods": periods,
-        "stages_s": seconds,
-    })
-    progress.update("done", percent=100.0, step=progress.total_steps)
-    return seconds
+        stages("load")
+        df_all = load_data(symbol, start, end) if df is None else df
+        if df_all.empty:
+            print("No daily bars were returned for this symbol and window.", file=sys.stderr)
+            raise SystemExit(2)
+
+        # Research period: everything that ranks sees only these bars.
+        if spec.applied:
+            boundary = search_spec.resolve_research_end(df_all.index, cfg.get("selection_end"))
+            if boundary["status"] == "blocked":
+                print(boundary["reason"], file=sys.stderr)
+                _write_json(os.path.join(out_dir, "optimizer_run.json"), {
+                    "methodology_version": search_spec.METHODOLOGY_VERSION,
+                    "engine_version": spec.engine_version,
+                    "outcome": "blocked",
+                    "reason": boundary["reason"],
+                })
+                raise SystemExit(2)
+            sel_end = int(boundary["sel_end"])
+            period_status = boundary["status"]
+            period_reason = boundary["reason"]
+        else:
+            from app.services.label_research import selection_index
+            sel_end = selection_index(df_all.index, cfg.get("selection_end"))
+            period_status, period_reason = "legacy", None
+        df = df_all.iloc[: sel_end + 1]
+        if len(df) < 3:
+            print("The research window has fewer than 3 daily bars, so the search was not run.", file=sys.stderr)
+            raise SystemExit(2)
+        research_end = _day(df.index[-1])
+        periods = research_periods(
+            df_all, sel_end, {"start": start, "end": end, "selection_end": cfg.get("selection_end")},
+            status=period_status, status_reason=period_reason,
+        )
+        warnings = []
+        if int(spec.horizon_values.max()) > len(df) - 1:
+            warnings.append(
+                "The longest horizon is longer than the research window. Those cells are still simulated. No horizon cap was applied."
+            )
+
+        asset_stats = compute_asset_stats_from_df(df)
+        stages("grid")
+        df_res = run_grid_search(df, progress=progress)
+        if df_res.empty:
+            raise SystemExit("No results.")
+        stages("frame")
+
+        asset_total = asset_stats["total_ret"]
+        asset_annual_lin = asset_stats["annual_lin"]
+        asset_cagr = asset_stats["annual_cagr"]
+
+        df_res["ratio_total_vs_asset"] = df_res["pnl_linear"] / asset_total if abs(asset_total) > 1e-12 else np.nan
+        df_res["ratio_annual_vs_asset"] = df_res["pnl_linear_per_year"] / asset_annual_lin if abs(asset_annual_lin) > 1e-12 else np.nan
+        df_res["ratio_cagr_vs_asset"] = df_res["compounded_cagr"] / asset_cagr if abs(asset_cagr) > 1e-12 else np.nan
+
+        df_res = mark_cnn_candidates(df_res, asset_cagr)
+
+        if STATIC_OUTPUTS:
+            stages("csv")
+            df_res.to_csv(os.path.join(out_dir, f"{symbol}_LO_full.csv"), index=False)
+            df_cnn = df_res[df_res["is_cnn_candidate"]].copy().sort_values("cnn_rank_score", ascending=False)
+            df_cnn.to_csv(os.path.join(out_dir, f"{symbol}_cnn_candidates.csv"), index=False)
+            csv_best = os.path.join(out_dir, f"label_grid_best_{symbol}_{start}_to_{research_end}.csv")
+            ranked_out = search_spec.select_frame(df_res, spec)
+            ranked_out.head(TOP_N_SAVE).to_csv(csv_best, index=False)
+
+        stages("visuals")
+        make_visualizations(df_res, symbol, out_dir, asset_stats, df)
+        if STATIC_OUTPUTS:
+            stages("summary")
+            print_and_save_summary(symbol, start, research_end, df_res, out_dir, asset_stats)
+
+        stages("exports")
+        export_voxel_data(df_res, out_dir)
+        export_heatmap_data(df_res, out_dir)
+        export_metrics_json(df_res, symbol, start, research_end, asset_stats, out_dir)
+        best_row = select_winner(df_res)
+        export_horizon_best_data(df_res, out_dir)
+        export_cagr_vs_horizon_spread_json(df_res, out_dir, n_bins=8)
+        if best_row is not None:
+            export_best_system_timeseries(df, best_row, symbol, out_dir)
+            export_yearly_compounded_returns(df, best_row, symbol, out_dir)
+            export_best_system_heatmap(df_res, best_row, out_dir)
+            export_best_system_trades(df, best_row, out_dir)
+
+        stages("research")
+        progress.update("label research", percent=98.0, step=progress.total_steps)
+        cube_mtm = None
+        try:
+            cube_mtm = export_research(df_all, sel_end, df_res, out_dir, periods)
+        except Exception as exc:  # diagnostics never block the optimizer's own results
+            print(f"Research diagnostics skipped: {exc}")
+
+        # Methodology audit (diagnostic only; never changes the grid results above)
+        stages("audit")
+        try:
+            progress.update("methodology audit", percent=99.0, step=progress.total_steps)
+            _audit_module().run_audit(
+                df, df_res, out_dir, symbol=symbol, start=start, end=research_end,
+                engine=sys.modules[__name__], config=cfg, cube_mtm=cube_mtm,
+            )
+        except Exception as exc:
+            print(f"Methodology audit skipped: {exc}")
+
+        seconds = stages.done()
+        counts = spec.counts(df_res)
+        coverage = {
+            "requested_start": start,
+            "requested_end": end,
+            "first_bar": _day(df_all.index[0]),
+            "last_bar": _day(df_all.index[-1]),
+            "bars_downloaded": int(len(df_all)),
+            "research_bars": int(len(df)),
+        }
+        effective = search_spec.json_ready(spec, coverage=coverage, periods=periods, counts=counts, warnings=warnings)
+        _write_json(os.path.join(out_dir, "effective_configuration.json"), effective)
+        _write_json(os.path.join(out_dir, "optimizer_run.json"), {
+            "methodology_version": search_spec.METHODOLOGY_VERSION,
+            "engine_version": spec.engine_version,
+            "configuration_record": spec.configuration_record,
+            "outcome": "selected" if best_row is not None else "no_eligible",
+            "label_engine": LABEL_ENGINE if label_grid.HAVE_NUMBA else "python",
+            "objective": spec.objective_public(),
+            "eligibility": spec.ranking_record()["eligibility"],
+            "counts": counts,
+            "periods": periods,
+            "stages_s": seconds,
+        })
+        progress.update(
+            "done", percent=100.0, step=progress.total_steps,
+            simulated=counts["simulated"], finite_scored=counts["finite"], eligible=counts["eligible"],
+        )
+        return seconds
+    finally:
+        restore_legacy_costs()
 
 
 if __name__ == "__main__":

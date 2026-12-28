@@ -5,7 +5,7 @@ import { ArrowRight } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
 import { cn } from "@/lib/utils";
 import { asset, screen } from "../data";
-import { CHAPTER, ChapterTitle, Container, EASE, cinematicLength, usePinEnabled } from "../ui";
+import { CHAPTER, ChapterTitle, Container, EASE, ScrollIn, cinematicLength, usePinEnabled } from "../ui";
 import { CtaTrace } from "./CtaTrace";
 
 /**
@@ -493,7 +493,45 @@ function ImproverVisual() {
   const gradcam = asset("gradcam_interpret_panel.png");
   return (
     <StageShell>
-      <div className="grid h-[min(100%,98%)] min-h-0 w-full grid-cols-1 items-stretch gap-2.5 lg:grid-cols-[minmax(0,2.1fr)_minmax(0,1fr)] lg:gap-2.5">
+      <div className="relative h-full min-h-[10rem] w-full lg:hidden">
+        <div className="absolute inset-x-0 top-0 bottom-[22%]">
+          <AppChrome path="Improve / DIS1">
+            {main ? (
+              <img
+                src={main}
+                alt="Improve page: DIS1 model health, recommended experiment and experiment list"
+                className="absolute inset-0 h-full w-full object-cover object-left-top bg-[#060709]"
+                draggable={false}
+              />
+            ) : null}
+          </AppChrome>
+        </div>
+        <figure className="absolute bottom-0 left-0 z-[2] w-[46%] overflow-hidden rounded-[12px] border border-white/[0.1] bg-[#08090b]">
+          <div className="flex h-6 items-center border-b border-white/[0.07] px-2">
+            <span className="truncate font-mono text-[9px] text-white/45">Analyse · Grad-CAM</span>
+          </div>
+          <div className="relative aspect-[4/3] w-full">
+            {gradcam ? (
+              <img
+                src={gradcam}
+                alt="Grad-CAM attribution on a financial chart from a recorded Analysis Lab run, with intensity scale"
+                className="absolute inset-0 h-full w-full object-contain"
+                draggable={false}
+              />
+            ) : null}
+          </div>
+        </figure>
+        <div className="absolute bottom-0 right-0 z-[2] w-[50%] rounded-[12px] border border-white/[0.1] bg-[#0a0b0d] px-2.5 py-2">
+          <p className="font-mono text-[9px] uppercase tracking-[0.14em] text-[#a6ecc8]/80">Iterative loop</p>
+          <ol className="mt-1 space-y-0.5 font-mono text-[10px] leading-snug text-white/55">
+            <li>1 · Recorded model</li>
+            <li>2 · Diagnosis</li>
+            <li>3 · One controlled change</li>
+            <li>4 · Compare the evidence</li>
+          </ol>
+        </div>
+      </div>
+      <div className="hidden h-[min(100%,98%)] min-h-0 w-full grid-cols-1 items-stretch gap-2.5 lg:grid lg:grid-cols-[minmax(0,2.1fr)_minmax(0,1fr)] lg:gap-2.5">
         <AppChrome path="Improve / DIS1">
           {main ? (
             <img
@@ -579,8 +617,8 @@ function ResearchLayout({
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="shrink-0">
-        <ChapterTitle line1="Beyond the prediction." line2="Your own research laboratory" />
-        <p className={CHAPTER.intro}>
+        <ChapterTitle line1="Beyond the prediction." line2="Your own research laboratory" className="max-lg:!text-[1.55rem]" />
+        <p className={cn(CHAPTER.intro, "max-lg:mt-3 max-lg:text-[15px] max-lg:leading-snug")}>
           Develop hypotheses, compare models and investigate financial markets through controlled AI experiments.
         </p>
       </div>
@@ -611,25 +649,25 @@ function ResearchLayout({
         ) : null}
       </div>
 
-      <div className="mt-5 grid min-h-0 flex-1 grid-cols-1 items-stretch gap-8 lg:mt-6 lg:grid-cols-12 lg:gap-8">
-        <div className="flex h-full min-h-0 flex-col justify-center lg:col-span-4">
+      <div className="mt-3 grid min-h-0 flex-1 grid-cols-1 grid-rows-[auto_minmax(0,1fr)] items-stretch gap-3 lg:mt-6 lg:grid-cols-12 lg:grid-rows-1 lg:gap-8">
+        <div className="flex min-h-0 flex-col justify-center lg:col-span-4 lg:h-full">
           <div>
             {/* Single active copy block — same pattern as ProductCapabilities */}
             <div key={stage.id}>
               <p className="font-mono text-[12px] tracking-[0.16em] text-[#a6ecc8]">{stage.num}</p>
               <h3
-                className="mt-3 whitespace-pre-line tracking-[-0.03em] text-white"
-                style={{ fontSize: "clamp(1.85rem, 2.8vw, 2.55rem)", lineHeight: 1.12 }}
+                className="mt-2 whitespace-pre-line tracking-[-0.03em] text-white lg:mt-3"
+                style={{ fontSize: "clamp(1.35rem, 2.8vw, 2.55rem)", lineHeight: 1.12 }}
               >
                 {stage.title}
               </h3>
-              <p className="mt-4 max-w-[28rem] leading-[1.55] text-white/65" style={{ fontSize: "clamp(1.05rem, 1.25vw, 1.2rem)" }}>
+              <p className="mt-2 max-w-[28rem] leading-[1.45] text-white/65 lg:mt-4 lg:leading-[1.55]" style={{ fontSize: "clamp(0.95rem, 1.25vw, 1.2rem)" }}>
                 {stage.body}
               </p>
             </div>
             <Link
               to={href}
-              className="group convolve-magnetic relative mt-8 inline-flex h-[52px] w-fit shrink-0 items-center justify-center gap-2.5 self-start overflow-hidden rounded-full accent-btn convolve-press px-9 text-[14.5px] font-medium tracking-[-0.01em] focus:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--convolve-focus-ring)] focus-visible:ring-offset-2 focus-visible:ring-offset-black"
+              className="group convolve-magnetic relative mt-4 inline-flex h-[48px] w-fit shrink-0 items-center justify-center gap-2.5 self-start overflow-hidden rounded-full accent-btn convolve-press px-8 text-[14.5px] font-medium tracking-[-0.01em] focus:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--convolve-focus-ring)] focus-visible:ring-offset-2 focus-visible:ring-offset-black lg:mt-8 lg:h-[52px] lg:px-9"
             >
               <CtaTrace variant="primary" phase={0.25} />
               <span className="relative">Start an experiment</span>
@@ -637,7 +675,7 @@ function ResearchLayout({
             </Link>
           </div>
         </div>
-        <div className="h-full min-h-0 lg:col-span-8">
+        <div className="min-h-0 overflow-hidden lg:col-span-8 lg:h-full">
           <VisualStage active={active} />
         </div>
       </div>
@@ -664,7 +702,6 @@ function PinnedResearch() {
   const { session } = useAuth();
   const href = session ? EXPERIMENT_HREF : `/signup?next=${encodeURIComponent(EXPERIMENT_HREF)}`;
   const trackRef = useRef<HTMLDivElement>(null);
-  /* Same pin progress convention as Showcase / Pinned chapters. */
   const { scrollYProgress } = useScroll({ target: trackRef, offset: ["start start", "end end"] });
   const [step, setStep] = useState(0);
 
@@ -696,9 +733,82 @@ function PinnedResearch() {
   );
 }
 
+const FLOW_FRAME: Record<StageId, string> = {
+  configure: "h-[820px]",
+  experiments: "h-[460px]",
+  "research-mode": "h-[980px]",
+  improver: "h-[980px]",
+};
+
+function ResearchVisual({ id, active }: { id: StageId; active: boolean }) {
+  if (id === "configure") return <ConfigureVisual active={active} />;
+  if (id === "experiments") return <ExperimentsVisual />;
+  if (id === "research-mode") return <ResearchModeVisual active={active} />;
+  return <ImproverVisual />;
+}
+
+function ResearchArticle({ stage }: { stage: (typeof STAGES)[number] }) {
+  const ref = useRef<HTMLElement>(null);
+  const [seen, setSeen] = useState(false);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const io = new IntersectionObserver(
+      ([entry]) => {
+        if (entry?.isIntersecting) setSeen(true);
+      },
+      { threshold: 0.2 }
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, []);
+  return (
+    <ScrollIn>
+      <article ref={ref} className="border-t border-white/[0.06] pt-10">
+        <p className="font-mono text-[12px] tracking-[0.16em] text-[#a6ecc8]">{stage.num}</p>
+        <h3 className="mt-3 whitespace-pre-line tracking-[-0.03em] text-white" style={{ fontSize: "clamp(1.7rem, 7vw, 2.4rem)", lineHeight: 1.12 }}>
+          {stage.title}
+        </h3>
+        <p className="mt-4 max-w-[36rem] text-[16px] leading-relaxed text-white/65">{stage.body}</p>
+        <div className={cn("relative mt-6 w-full overflow-hidden", FLOW_FRAME[stage.id])}>
+          <div className="absolute inset-0">
+            <ResearchVisual id={stage.id} active={seen} />
+          </div>
+        </div>
+      </article>
+    </ScrollIn>
+  );
+}
+
+/** Phones and short windows: methodology and improver stack in document order instead of a clipped pin. */
+function ResearchFlow({ href }: { href: string }) {
+  return (
+    <section id="research-lab" className="relative isolate scroll-mt-20 border-t border-white/[0.06] py-16">
+      <Container>
+        <ChapterTitle line1="Beyond the prediction." line2="Your own research laboratory" />
+        <p className={CHAPTER.intro}>
+          Develop hypotheses, compare models and investigate financial markets through controlled AI experiments.
+        </p>
+        <Link
+          to={href}
+          className="group convolve-magnetic relative mt-8 inline-flex h-[52px] w-full items-center justify-center gap-2.5 overflow-hidden rounded-full accent-btn convolve-press px-9 text-[14.5px] font-medium tracking-[-0.01em] focus:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--convolve-focus-ring)] focus-visible:ring-offset-2 focus-visible:ring-offset-black sm:w-auto"
+        >
+          <CtaTrace variant="primary" phase={0.25} />
+          <span className="relative">Start an experiment</span>
+          <ArrowRight className="relative h-4 w-4 transition-transform duration-200 group-hover:translate-x-1" aria-hidden />
+        </Link>
+        <div className="mt-14 space-y-16">
+          {STAGES.map((stage) => (
+            <ResearchArticle key={stage.id} stage={stage} />
+          ))}
+        </div>
+      </Container>
+    </section>
+  );
+}
+
 export function ResearchSection() {
   const pin = usePinEnabled(720);
-  const [manual, setManual] = useState(0);
   const { session } = useAuth();
   const href = session ? EXPERIMENT_HREF : `/signup?next=${encodeURIComponent(EXPERIMENT_HREF)}`;
 
@@ -707,13 +817,7 @@ export function ResearchSection() {
   }, []);
 
   if (!pin) {
-    return (
-      <section id="research-lab" className="relative isolate scroll-mt-20 border-t border-white/[0.06] py-16 lg:py-20">
-        <Container>
-          <ResearchLayout active={manual} onSelect={setManual} href={href} />
-        </Container>
-      </section>
-    );
+    return <ResearchFlow href={href} />;
   }
 
   return (

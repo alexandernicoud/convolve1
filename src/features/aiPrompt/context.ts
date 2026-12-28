@@ -8,7 +8,7 @@ export type AiTool = "backtester" | "analysis" | "optimizer";
 
 export const CONVOLVE_CONTEXT = `## What Convolve is
 
-Convolve (we-convolve.com) is a research platform, currently in a free beta, where users train convolutional neural networks (CNNs) on images of price charts and then test, with strict out-of-sample methodology, whether the model's signals would have made money. It is a research tool, not a broker and not investment advice. Prices come from Yahoo Finance via yfinance (split- and dividend-adjusted daily, weekly or monthly OHLC bars).
+Convolve (tradeconvolve.com) is a research platform where users train convolutional neural networks (CNNs) on images of price charts and then test, with strict out-of-sample methodology, whether the model's signals would have made money. It is a research tool, not a broker and not investment advice. Prices come from Yahoo Finance via yfinance (split- and dividend-adjusted daily, weekly or monthly OHLC bars).
 
 The workflow has six tools, run in this order:
 

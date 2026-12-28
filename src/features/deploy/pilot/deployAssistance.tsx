@@ -7,8 +7,8 @@ const TOPICS: AssistanceTopic[] = [
     id: "method",
     title: "Paper execution",
     body: "paper_next_open_v1 decides at the close of the latest completed bar. A BUY stays pending and fills at the next bar’s open, once that bar has completed, at open × (1 + slippage). Nothing fills at a price that was not yet observable. Take-profit and stop are fixed from that entry open. If both are touched in one bar, the stop wins. An open through the stop fills at that open. Otherwise the position exits at the close of the horizon bar, counting the entry bar as bar 1, at price × (1 − slippage). Commission is charged on traded notional on both sides.",
-    more: "The position is long only, and only one is open. A BUY while a position is open is recorded and not traded. Size is the position-size percent of cash at the fill. The open position is marked at the latest completed close × (1 − slippage), net of both commissions. Prices are Yahoo Finance via yfinance, split- and dividend-adjusted. There is no exchange holiday calendar: a closed market produces no new bar.",
-    misconception: "This is not a broker order, a short, or a multi-position portfolio. Simulated results are not a forecast of live returns.",
+    more: "Positions are long only. By default a bot holds one position at a time, or multiple independent positions up to the configured cap when multi-position execution is enabled. A BUY at the position cap is recorded as skipped and not traded. Size is the position-size percent of available cash at the fill. Open positions are marked at the latest completed close × (1 − slippage), net of both commissions. Prices are Yahoo Finance via yfinance, split- and dividend-adjusted. There is no exchange holiday calendar: a closed market produces no new bar.",
+    misconception: "This is simulated paper execution, not a live broker order or short sale. Simulated results are not a forecast of live returns.",
   },
   {
     id: "score",
@@ -24,7 +24,7 @@ const TOPICS: AssistanceTopic[] = [
   {
     id: "size",
     title: "Position size and the paper wallet",
-    body: "Position size is a percent of cash at the fill, not a share of a broker account. Starting capital is simulated. The available figure is the paper wallet in this browser minus starting capital already assigned to non-archived bots. It is not a cash balance at a broker. An empty capital field is sent as 10000, an empty position size as 10, an empty commission as 0.1, and an empty slippage as 0.05.",
+    body: "Position size is a percent of available bot cash at the fill, not a share of a broker account. Starting capital is simulated and funded from your server-side paper wallet in the bot’s currency compartment. It is not a real cash balance at a broker. An empty capital field is sent as 10000, an empty position size as 10, an empty commission as 0.1, and an empty slippage as 0.05.",
   },
   {
     id: "schedule",
@@ -87,6 +87,18 @@ export function deployContext(args: {
       .filter((c) => c.state === "ok")
       .map((c) => ({ id: `ok-${c.label}`, title: c.label, severity: "ok" as const, detail: c.detail })),
     recommendations: [],
+    researchRef: {
+      tool: "deploy",
+      page: "configuration",
+      label: args.title ? `Deploy · ${args.title}` : "Deploy",
+      config_draft: {
+        title: args.title || null,
+        block_reason: args.blockReason,
+        advice: args.advice,
+        warnings: args.checks.filter((c) => c.state === "warn").map((c) => `${c.label}: ${c.detail}`),
+        passed_checks: args.checks.filter((c) => c.state === "ok").map((c) => c.label),
+      },
+    },
   };
 }
 

@@ -302,3 +302,48 @@ def test_plan_params_mapping_and_estimate():
     extended = estimate_generator_counts({**cfg, "extendHistory": True}, loader)
     assert extended["window_per_class"] == out["window_per_class"]
     assert extended["final_total"] >= out["final_total"]
+
+
+def test_natural_distribution_distinguished_from_balanced_plan_and_weighted_across_assets():
+    from app.main import estimate_generator_counts
+
+    # Symbol A: 2 years falling drift (rare label 1); Symbol B: 6 months rising drift (high label 1, fewer bars)
+    df_a = synthetic(start="2021-01-01", end="2022-12-31", drift=-0.004, seed=11)
+    df_b = synthetic(start="2022-07-01", end="2022-12-31", drift=0.004, seed=12)
+
+    def loader(sym, tf, end, start):
+        return df_a if sym == "FALL" else df_b
+
+    cfg = {
+        **_REQ,
+        "symbols": "FALL,RISE",
+        "chartsPerLabel": 20,
+        "takeProfitFraction": 0.04,
+        "stopLossFraction": 0.01,
+        "balanceMode": "match_minority",
+        "referenceEndIso": "2022-12-30",
+        "timespanUnit": "weeks",
+        "timespanCount": 2,
+    }
+    out = estimate_generator_counts(cfg, loader)
+    nat = out["natural"]
+    assert nat["eligible_observations"] == nat["label1_count"] + nat["label0_count"]
+    assert nat["eligible_observations"] > out["final_total"]
+    # Weighted aggregate pct (must equal count ratio, not unweighted average of per-symbol pcts)
+    expected_l1_pct = round(100.0 * nat["label1_count"] / nat["eligible_observations"], 2)
+    assert nat["label1_pct"] == expected_l1_pct
+    ps = {r["symbol"]: r for r in nat["per_symbol"]}
+    assert ps["FALL"]["eligible_observations"] > ps["RISE"]["eligible_observations"]
+    unweighted = round((ps["FALL"]["label1_pct"] + ps["RISE"]["label1_pct"]) / 2, 2)
+    assert nat["label1_pct"] != unweighted
+    # Planned balanced output stays 50/50 while natural frequency reflects actual rarity
+    assert out["final_label0"] == out["final_label1"]
+    assert out["sampling"]["sampling_with_replacement"] is False
+    assert out["sampling"]["allows_repeated_observations"] is False
+    assert out["sampling"]["unique_observations_per_image"] == 1
+
+    # Zero-eligible case returns None percentages (never coerced to 0%)
+    empty_out = estimate_generator_counts(cfg, lambda sym, tf, end, start: pd.DataFrame())
+    assert empty_out["natural"]["eligible_observations"] == 0
+    assert empty_out["natural"]["label1_pct"] is None
+    assert empty_out["natural"]["label0_pct"] is None

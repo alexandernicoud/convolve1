@@ -45,7 +45,7 @@ export const TYPE = {
  * Do not use leading-[0.95] on these headlines.
  */
 export const CHAPTER = {
-  title: "font-extralight tracking-[-0.05em] text-[clamp(2.75rem,5.5vw,5.25rem)]",
+  title: "font-extralight tracking-[-0.05em] text-[clamp(1.9rem,5.5vw,5.25rem)]",
   line: "block leading-[1.08]",
   intro: "mt-5 max-w-2xl text-[17px] leading-[1.55] text-white/60 lg:text-[18px]",
   /** Gap from intro copy to the main presentation region */
@@ -179,18 +179,24 @@ export function SectionHead({
   );
 }
 
-/** Pinning needs a desktop viewport, a precise pointer and motion; elsewhere sections render as normal flow. */
+/**
+ * Scroll-locked chapters on desktop and on phones. Reduced motion stays in normal flow.
+ * A short desktop window does not pin. Phones pin from 520px tall so the cinematic lock
+ * survives a browser toolbar, and complex chapters use substages instead of a long stack.
+ */
 export function usePinEnabled(minHeight = 720) {
   const reduce = useReducedMotion();
-  const fits = useMediaQuery(`(min-width: 1024px) and (min-height: ${minHeight}px) and (hover: hover) and (pointer: fine)`);
-  return fits && !reduce;
+  const desktop = useMediaQuery(`(min-width: 1024px) and (min-height: ${minHeight}px) and (hover: hover) and (pointer: fine)`);
+  const handheld = useMediaQuery("(max-width: 1023px) and (min-height: 520px)");
+  return (desktop || handheld) && !reduce;
 }
 
 /**
- * Homepage V2 cinematic pace: animation progress advances at ~0.75× for equal scroll input
- * by lengthening the pin track (no wheel interception).
+ * Homepage V2 cinematic pace: animation progress advances at 0.4875× for equal scroll input
+ * by lengthening the pin track (no wheel interception). 0.4875 is half of the previous
+ * 0.975 pace, so each locked track is twice as long.
  */
-export const V2_SCROLL_PACE = 0.75;
+export const V2_SCROLL_PACE = 0.4875;
 
 /** Convert a design-intent vh length through cinematic pace (and optional extra scale). */
 export function cinematicLength(vh: number, pace = V2_SCROLL_PACE, scale = 1): string {

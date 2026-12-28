@@ -14,6 +14,9 @@ import {
   type SortKey,
 } from "../research";
 import { Card, TONE_TEXT } from "../ui";
+import { observeSearch } from "@/features/workflow/evidence";
+import { ResultObservation } from "@/features/workflow/observation";
+import { useWorkflowPage } from "@/features/workflow/provider";
 import { useResults, type CellIdx } from "../state";
 
 const pct = (v: number | null | undefined, digits = 0) => (v == null || !Number.isFinite(v) ? "—" : `${(v * 100).toFixed(digits)}%`);
@@ -91,9 +94,48 @@ export function CellDiagnostics({ at }: { at: CellIdx }) {
   );
 }
 
+/** Publishes an explicit cell into the shared workflow. The automatic best cell is not a selection. */
+export function OptimizerCandidateHandoff() {
+  const { surface, runId, symbol, rankMode, candidates, audit, metrics, pilot, cell, cellExplicit, hIndex, experimentFolderId } = useResults();
+  const at = cellExplicit && cell ? { hi: hIndex, si: cell.si, ti: cell.ti } : null;
+  const href = at && surface && symbol
+    ? generatorTransferHref({
+        runId,
+        symbol,
+        timeframe: "1d",
+        tp: surface.tp[at.ti]!,
+        sl: surface.sl[at.si]!,
+        h: surface.horizons[at.hi]!,
+        mode: rankMode,
+        researchStart: candidates?.periods.research?.start ?? audit?.start ?? metrics?.start,
+        researchEnd: candidates?.periods.research?.end ?? audit?.end ?? metrics?.end,
+        methodologyVersion: candidates?.version,
+        experimentFolderId: experimentFolderId || undefined,
+      }, pilot ? "pilot" : "classic")
+    : null;
+  const searchObservation = observeSearch({
+    assetId: runId,
+    ties: audit?.best?.ties ?? null,
+    objective: audit?.objective?.label ?? null,
+    evaluation: audit?.evaluation === "in_sample" || audit?.evaluation === "out_of_sample" ? audit.evaluation : null,
+    inspectHref: `/tools/optimizer/results/${encodeURIComponent(runId)}`,
+  });
+  useWorkflowPage({
+    instrument: "define",
+    formAsset: { kind: "run", id: runId },
+    requirement: null,
+    observation: searchObservation,
+    evidence: href
+      ? { label: "Configure Generator", to: href, limitation: "Opens Generator with this cell's recorded settings. It does not start generation." }
+      : null,
+  });
+  if (!searchObservation) return null;
+  return <div className="mb-3"><ResultObservation observation={searchObservation} /></div>;
+}
+
 /** Opens the Generator prefilled with this cell; it never starts a generation. */
 export function GenerateDatasetLink({ at, className }: { at: CellIdx; className?: string }) {
-  const { surface, runId, symbol, rankMode, candidates, audit, metrics, pilot } = useResults();
+  const { surface, runId, symbol, rankMode, candidates, audit, metrics, pilot, experimentFolderId } = useResults();
   if (!surface || !symbol) return null;
   const research = candidates?.periods.research;
   const href = generatorTransferHref({
@@ -107,6 +149,7 @@ export function GenerateDatasetLink({ at, className }: { at: CellIdx; className?
     researchStart: research?.start ?? audit?.start ?? metrics?.start,
     researchEnd: research?.end ?? audit?.end ?? metrics?.end,
     methodologyVersion: candidates?.version,
+    experimentFolderId: experimentFolderId || undefined,
   }, pilot ? "pilot" : "classic");
   return (
     <Link to={href} className={cx(btnSm, className)} title="Opens the Generator with these values filled in. Nothing is generated until you start it.">

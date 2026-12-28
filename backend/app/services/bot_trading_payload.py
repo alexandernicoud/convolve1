@@ -15,7 +15,9 @@ from app.schemas.bot import (
     BotEquityPointOut,
     BotOpenTradeRowOut,
     BotOut,
+    BotPendingEntryRowOut,
     BotPerformanceSectionOut,
+    BotPortfolioSummaryOut,
     BotPredictionHistoryRowOut,
     BotRunOut,
     BotSummarySectionOut,
@@ -30,7 +32,6 @@ from app.services.trade_lifecycle import (
     TRADE_OPEN,
     _last_bar_ohlc,
     all_closed_trade_statuses,
-    compute_equity_and_unrealized,
     count_closed_trades,
     win_rate_wins_over_total_closed,
 )
@@ -50,21 +51,37 @@ def build_trading_detail_full(
     *,
     market_data: Optional[pd.DataFrame] = None,
 ) -> BotTradingDetailFullOut:
+    valuation_stale = False
     if market_data is None:
         try:
             market_data = load_completed_bars(db, bot, datetime.now(timezone.utc))
         except Exception as exc:
             logger.warning(
-                "fetch_market_data failed for symbol=%s bot=%s: %s",
+                "Market-data refresh unavailable for symbol=%s bot=%s: %s",
                 bot.symbol,
                 bot.id,
                 exc,
             )
             market_data = pd.DataFrame()
+            valuation_stale = True
 
-    total_eq, realized, unreal = compute_equity_and_unrealized(db, bot, market_data)
-    start = float(bot.starting_capital)
-    total_return_pct = ((total_eq - start) / start * 100.0) if start else 0.0
+    st = paper_engine.portfolio_state(db, bot, market_data, valuation_stale=valuation_stale)
+    total_eq, realized, unreal = st.current_equity, st.realized_pnl, st.unrealized_pnl
+    total_trading_pnl = realized + unreal
+    has_external_flows = (
+        abs(st.additional_capital_contributed) > 1e-6 or abs(st.capital_returned) > 1e-6
+    )
+    if has_external_flows:
+        # Cash-flow-adjusted return: divide trading P&L (realised + unrealised) by gross contributed capital
+        # so adding or returning capital never fabricates trading profit or loss.
+        gross_contrib = float(bot.starting_capital) + st.additional_capital_contributed
+        denom = st.net_contributed_capital if st.net_contributed_capital > 1e-6 else gross_contrib
+        total_return_pct = (total_trading_pnl / denom * 100.0) if denom > 1e-6 else 0.0
+        return_methodology = "cash_flow_adjusted_pnl_over_capital"
+    else:
+        start = float(bot.starting_capital)
+        total_return_pct = (total_trading_pnl / start * 100.0) if start > 1e-6 else 0.0
+        return_methodology = "simple_no_flows"
 
     latest_run = (
         db.query(BotRun)
@@ -79,9 +96,7 @@ def build_trading_detail_full(
     created = bot.created_at
     if created and created.tzinfo is None:
         created = created.replace(tzinfo=timezone.utc)
-    started_days = 0
-    if created:
-        started_days = max(0, (now_utc - created).days)
+    started_days = max(0, (now_utc - created).days) if created else 0
 
     pred_count = db.query(BotRun).filter(BotRun.bot_id == bot.id, BotRun.status == "success").count()
 
@@ -94,26 +109,64 @@ def build_trading_detail_full(
     open_trades = (
         db.query(BotTrade)
         .filter(BotTrade.bot_id == bot.id, BotTrade.status == TRADE_OPEN)
-        .order_by(BotTrade.entry_date.desc())
+        .order_by(BotTrade.entry_date.desc(), BotTrade.created_at.desc())
         .all()
     )
     for t in open_trades:
+        qty = paper_engine.lot_quantity(t)
+        entry_comm = paper_engine.lot_entry_commission(bot, t)
+        entry_cost = float(t.position_notional) + entry_comm
         u = _per_trade_unrealized(bot, t, market_data) if market_data is not None and not market_data.empty else 0.0
-        days_held = 0
-        if bar_date:
-            days_held = max(0, (bar_date - t.entry_date).days)
+        cur_mv = (qty * last_close) if last_close is not None else None
+        unreal_pct = (u / entry_cost * 100.0) if entry_cost > 0 else None
+        days_held = max(0, (bar_date - t.entry_date).days) if bar_date else 0
+        bars_held = int(t.bars_held) if t.bars_held is not None else None
+        horizon = int(t.horizon_days) if t.horizon_days is not None else None
+        remaining = max(0, horizon - bars_held) if (horizon is not None and bars_held is not None) else None
+        drift_warn = paper_engine.detect_price_basis_drift(t, market_data)
         open_rows.append(
             BotOpenTradeRowOut(
                 id=t.id,
+                symbol=bot.symbol,
+                prediction_run_id=t.prediction_run_id,
+                decision_session_id=t.decision_session_id,
                 entry_date=t.entry_date,
                 entry_price=t.entry_price,
+                raw_entry_price=t.raw_entry_price,
+                quantity=qty,
+                position_notional=float(t.position_notional),
+                entry_commission=entry_comm,
                 tp_price=t.tp_price,
                 sl_price=t.sl_price,
                 current_price=last_close,
+                current_market_value=cur_mv,
                 unrealized_pnl=u,
+                unrealized_return_pct=unreal_pct,
                 days_held=days_held,
+                bars_held=bars_held,
+                horizon_days=horizon,
+                remaining_bars=remaining,
+                status=t.status,
+                price_basis_warning=drift_warn,
             )
         )
+
+    pending_runs = paper_engine.pending_entries(db, bot)
+    pending_rows = [
+        BotPendingEntryRowOut(
+            run_id=r.id,
+            decision_session_id=r.decision_session_id,
+            signal=r.signal,
+            confidence=r.confidence,
+            intended_entry_session=r.intended_entry_session,
+            reserved_notional=r.reserved_notional,
+            reserved_commission=r.reserved_commission,
+            entry_state=r.entry_state or paper_engine.ENTRY_PENDING,
+            rejection_reason=r.entry_rejection_reason,
+            created_at=r.created_at,
+        )
+        for r in pending_runs
+    ]
 
     closed_trades = (
         db.query(BotTrade)
@@ -156,18 +209,30 @@ def build_trading_detail_full(
     pred_rows: list[BotPredictionHistoryRowOut] = []
     for r in runs:
         tid = trade_by_run.get(r.id)
-        trade_opened = bool(tid)
+        exp_status = getattr(r, "explanation_status", None)
+        if not exp_status:
+            if r.heatmap_path:
+                exp_status = "available"
+            elif r.status == "success":
+                exp_status = "unavailable"
         pred_rows.append(
             BotPredictionHistoryRowOut(
                 run_id=r.id,
                 run_at=r.run_at,
                 chart_date=r.chart_date,
+                decision_session_id=r.decision_session_id,
                 signal=r.signal,
                 confidence=r.confidence,
                 label=r.label,
                 status=r.status,
-                trade_opened=trade_opened,
+                execution_state=r.execution_state,
+                entry_state=r.entry_state,
+                entry_rejection_reason=r.entry_rejection_reason,
+                trade_opened=bool(tid),
                 linked_trade_id=tid,
+                explanation_status=exp_status,
+                worker_exit_class=getattr(r, "worker_exit_class", None),
+                duration_ms=getattr(r, "duration_ms", None),
             )
         )
 
@@ -179,6 +244,7 @@ def build_trading_detail_full(
             "derived_status": derived,
             "next_scheduled_run_iso": next_iso,
             "lifecycle_state": getattr(bot, "lifecycle_state", "active"),
+            "execution_assumptions": paper_engine.assumptions(bot),
         }
     )
 
@@ -204,6 +270,23 @@ def build_trading_detail_full(
         slippage_pct=bot.slippage_pct,
         run_time=bot.run_time,
         timezone=bot.timezone,
+        engine_version=paper_engine.engine_version_of(bot),
+        position_policy=paper_engine.position_policy_of(bot),
+        sizing_basis=getattr(bot, "sizing_basis", None) or (
+            paper_engine.SIZING_PREV_CLOSE_EQUITY
+            if paper_engine.engine_version_of(bot) == paper_engine.ENGINE_VERSION_V2
+            else paper_engine.SIZING_REALIZED_CASH
+        ),
+        max_concurrent_positions=paper_engine.max_concurrent_of(bot),
+        max_gross_exposure_pct=paper_engine.max_gross_exposure_of(bot),
+        max_positions_per_symbol=paper_engine.max_positions_per_symbol_of(bot),
+    )
+
+    bot_currency = (getattr(bot, "currency", None) or "USD").upper()
+    portfolio = BotPortfolioSummaryOut(
+        **st.as_dict(),
+        currency=bot_currency,
+        return_methodology=return_methodology,
     )
 
     trade_wr, _, trade_wr_n = trade_win_rate_db(db, [bot.id])
@@ -217,6 +300,7 @@ def build_trading_detail_full(
         accuracy_winning_trades_over_total_closed=win_rate_wins_over_total_closed(db, bot.id),
         closed_trades_count=count_closed_trades(db, bot.id),
         open_trades_count=len(open_trades),
+        pending_entries_count=len(pending_rows),
         predictions_count=int(pred_count),
     )
 
@@ -224,8 +308,10 @@ def build_trading_detail_full(
         bot=bot_out,
         summary=summary,
         config=config,
+        portfolio=portfolio,
         performance=perf,
         open_trades_detail=open_rows,
+        pending_entries=pending_rows,
         closed_trades=[BotTradeOut.model_validate(t) for t in closed_trades],
         prediction_history=pred_rows,
         equity_history=equity_points,

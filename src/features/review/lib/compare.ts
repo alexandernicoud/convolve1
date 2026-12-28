@@ -4,6 +4,7 @@
  * results produced under different conditions is not a like-for-like comparison.
  */
 import type { ReviewBacktestSummary, ReviewModel, ReviewRun } from "@/lib/api";
+import { positionPolicyLabel } from "@/features/backtest/positionPolicy";
 import { formatPeriod, formatValue, int, isNum, money, num, pctFrac, pctUnits } from "./format";
 
 export type Unit = "pctUnits" | "pctFrac" | "num" | "int" | "money" | "ratio";
@@ -117,6 +118,10 @@ export function backtestMetric(b: ReviewBacktestSummary | undefined, key: string
 const ASSUMPTION_LABELS: [keyof ReviewBacktestSummary["assumptions"], string][] = [
   ["starting_capital", "Starting capital"],
   ["position_size_pct", "Position size %"],
+  ["position_policy", "Position policy"],
+  ["max_concurrent_positions", "Max open positions"],
+  ["max_positions_per_symbol", "Per-asset cap"],
+  ["max_exposure_pct", "Max exposure %"],
   ["commission_pct", "Commission %"],
   ["slippage_pct", "Slippage %"],
   ["confidence_threshold", "Confidence threshold"],
@@ -143,7 +148,18 @@ export function compareBacktests(runs: ReviewRun[], modelTitle: (id?: string | n
       return id ? modelTitle(id) : "—";
     })),
     setupRow("Test dataset", runs.map((r) => formatValue(r.links?.dataset_id))),
-    ...ASSUMPTION_LABELS.map(([k, label]) => setupRow(label, summaries.map((b) => formatValue(b?.assumptions?.[k])))),
+    ...ASSUMPTION_LABELS.map(([k, label]) =>
+      setupRow(
+        label,
+        summaries.map((b) =>
+          k === "position_policy"
+            ? b?.assumptions?.position_policy
+              ? positionPolicyLabel(String(b.assumptions.position_policy))
+              : "Not recorded"
+            : formatValue(b?.assumptions?.[k]),
+        ),
+      ),
+    ),
   ];
   const warnings: CompareWarning[] = [];
   const warnFor: Record<string, string> = {
@@ -153,6 +169,10 @@ export function compareBacktests(runs: ReviewRun[], modelTitle: (id?: string | n
     "Commission %": "Cost assumptions differ; net results are not directly comparable.",
     "Slippage %": "Cost assumptions differ; net results are not directly comparable.",
     "Position size %": "Position sizing differs.",
+    "Position policy": "Execution policies differ (single vs. multiple simultaneous positions per asset); trade counts, exposure, and drawdowns are not directly comparable.",
+    "Max open positions": "Maximum concurrent position limits differ.",
+    "Per-asset cap": "Per-asset position caps differ.",
+    "Max exposure %": "Portfolio gross exposure limits differ.",
     "Starting capital": "Starting capital differs; compare percentages, not P&L.",
     "Confidence threshold": "Signal thresholds differ.",
     "Take profit %": "Exit rules differ.",

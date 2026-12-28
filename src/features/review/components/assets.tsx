@@ -6,6 +6,7 @@ import { scopedPath } from "@/features/research/pilotRoutes";
 import { useResearchPilot } from "@/features/research/pilotScope";
 import { useReview, type AssetRef } from "../ReviewContext";
 import { shortId } from "../lib/format";
+import { trainOnDatasetHref } from "../lib/datasetOrg";
 import { btnSm, cx, Missing } from "./primitives";
 
 /** Primary title with secondary identifier (immutable id, or derived name when renamed). */
@@ -74,12 +75,17 @@ export function OpenInTool({ to, label = "Open in tool" }: { to: string; label?:
 
 export { backtestRouteForModel, deployRouteForModel } from "../lib/nodeActions";
 
-export function datasetActions(d: ReviewDataset, pilot = false): { to: string; label: string }[] {
+export function datasetActions(d: ReviewDataset, pilot = false): { to: string; label: string; primary?: boolean }[] {
   const to = (route: string) => scopedPath(pilot, route);
-  const out: { to: string; label: string }[] = [];
-  if (d.representation === "archive" && d.generator_run_id) out.push({ to: to(`/tools/generator/runs/${encodeURIComponent(d.generator_run_id)}`), label: "Generator run" });
-  if (d.kind === "training" && d.representation !== "archive") out.push({ to: to("/tools/trainer"), label: "Train on it" });
-  if ((d.kind === "test" || d.kind === "unknown") && d.dataset_id) out.push({ to: to(`/tools/backtester?datasetId=${encodeURIComponent(d.dataset_id)}`), label: "Backtest on it" });
+  const out: { to: string; label: string; primary?: boolean }[] = [];
+  const train = trainOnDatasetHref(d);
+  if (train && d.kind !== "test") out.push({ to: to(train), label: "Train on this dataset", primary: true });
+  if (d.representation === "archive" && d.generator_run_id) {
+    out.push({ to: to(`/tools/generator/runs/${encodeURIComponent(d.generator_run_id)}`), label: "Open generator result" });
+  }
+  if ((d.kind === "test" || d.kind === "unknown") && d.dataset_id) {
+    out.push({ to: to(`/tools/backtester?datasetId=${encodeURIComponent(d.dataset_id)}`), label: "Backtest on it", primary: true });
+  }
   return out;
 }
 

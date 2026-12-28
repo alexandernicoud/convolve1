@@ -11,7 +11,7 @@ const TOPICS: AssistanceTopic[] = [
   {
     id: "paper",
     title: "Paper execution",
-    body: "paper_next_open_v1 decides at the close of the latest completed bar. A BUY stays pending until the next bar has completed, then fills at that open times one plus slippage. Take-profit and stop are fixed from the entry open. If both are touched in one bar, the stop wins. Otherwise the position exits at the close of the horizon bar. The entry bar counts as bar 1. Exits use price times one minus slippage. Commission is charged on traded notional on both sides. Long only, one position. A BUY while a position is open is recorded and not traded.",
+    body: "paper_next_open_v1 decides at the close of the latest completed bar. A BUY stays pending until the next bar has completed, then fills at that open times one plus slippage. Take-profit and stop are fixed from the entry open. If both are touched in one bar, the stop wins. Otherwise the position exits at the close of the horizon bar. The entry bar counts as bar 1. Exits use price times one minus slippage. Commission is charged on traded notional on both sides. Long only; supports single or multiple independent positions up to the bot’s configured cap. A BUY at the cap is recorded as skipped and not traded.",
     misconception: "This page does not place broker orders, and it does not show whether scheduled execution is turned on.",
   },
   {
@@ -48,6 +48,11 @@ export function monitorContext(title: string): AssistanceContext {
     topics: TOPICS,
     findings: [],
     recommendations: [],
+    researchRef: {
+      tool: "bot_monitor",
+      page: "live",
+      label: title ? `Bot · ${title}` : "Bot Monitor",
+    },
   };
 }
 

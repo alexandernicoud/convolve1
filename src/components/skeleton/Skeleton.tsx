@@ -14,7 +14,7 @@ import { cn } from "@/lib/utils";
  */
 
 export function Bone({ className, style }: { className?: string; style?: React.CSSProperties }) {
-  return <div aria-hidden className={cn("rounded-md bg-white/[0.06] motion-safe:animate-skeleton", className)} style={style} />;
+  return <div aria-hidden className={cn("rounded-md bg-white/[0.05] motion-safe:animate-skeleton", className)} style={style} />;
 }
 
 export function LoadingRegion({ label, children, className }: { label: string; children: ReactNode; className?: string }) {
@@ -25,6 +25,70 @@ export function LoadingRegion({ label, children, className }: { label: string; c
         {children}
       </div>
     </div>
+  );
+}
+
+/**
+ * Quiet full-content fallback used ONLY for protected routes before the authenticated shell
+ * finishes mounting (auth initialization, terms check, or cold deep-link chunk load).
+ * Never rendered on public pages.
+ */
+export function WorkspaceRouteFallback({ label = "Loading workspace" }: { label?: string }) {
+  return (
+    <div className="flex min-h-[60vh] flex-1 flex-col bg-[#050505] px-5 py-7 sm:px-8" role="status" aria-live="polite" aria-busy="true">
+      <span className="sr-only">{label}</span>
+      <div aria-hidden className="mx-auto w-full max-w-6xl space-y-5">
+        <div className="flex items-center justify-between gap-4">
+          <div className="space-y-2">
+            <Bone className="h-5 w-44" />
+            <Bone className="h-3 w-64 max-w-[70vw]" />
+          </div>
+          <Bone className="h-8 w-24 rounded-lg" />
+        </div>
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          {Array.from({ length: 4 }, (_, i) => (
+            <div key={i} className="rounded-xl border border-[#2E2E2E]/60 bg-[#0D0D0D] px-4 py-3.5">
+              <Bone className="h-2.5 w-20" />
+              <Bone className="mt-2.5 h-6 w-16" />
+            </div>
+          ))}
+        </div>
+        <div className="rounded-xl border border-[#2E2E2E]/60 bg-[#0D0D0D] p-5">
+          <Bone className="h-3.5 w-32" />
+          <div className="mt-4 space-y-3">
+            <Bone className="h-10 w-full rounded-lg" />
+            <Bone className="h-10 w-full rounded-lg" />
+            <Bone className="h-10 w-5/6 rounded-lg" />
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Compact collection placeholder for modal/drawer artifact pickers while research inventory loads.
+ * Mirrors dataset/model list rows without spinners or synthetic metric values.
+ */
+export function SkeletonPickerRows({ rows = 4, label = "Loading research library" }: { rows?: number; label?: string }) {
+  return (
+    <LoadingRegion label={label} className="space-y-2 py-1">
+      {Array.from({ length: rows }, (_, i) => (
+        <div
+          key={i}
+          className="flex items-center justify-between gap-3 rounded-xl border border-[#2E2E2E]/60 bg-[#0D0D0D] px-3.5 py-3"
+        >
+          <div className="min-w-0 flex-1 space-y-2">
+            <div className="flex items-center gap-2">
+              <Bone className={cn("h-3.5", i % 2 === 0 ? "w-48 max-w-[65%]" : "w-36 max-w-[55%]")} />
+              <Bone className="h-4 w-14 rounded-full" />
+            </div>
+            <Bone className={cn("h-2.5", i % 2 === 0 ? "w-64 max-w-[85%]" : "w-52 max-w-[75%]")} />
+          </div>
+          <Bone className="h-3 w-12 shrink-0" />
+        </div>
+      ))}
+    </LoadingRegion>
   );
 }
 
@@ -44,9 +108,9 @@ export function SkeletonStatGrid({ count = 4, className }: { count?: number; cla
   return (
     <div className={cn("grid grid-cols-2 gap-3 lg:grid-cols-4", className)}>
       {Array.from({ length: count }, (_, i) => (
-        <div key={i} className="rounded-xl border border-white/[0.07] px-4 py-3.5">
-          <Bone className="h-6 w-16" />
-          <Bone className="mt-2 h-2.5 w-24" />
+        <div key={i} className="rounded-xl border border-[#2E2E2E]/60 bg-[#0D0D0D] px-4 py-3.5">
+          <Bone className="h-2.5 w-20" />
+          <Bone className="mt-2.5 h-6 w-16" />
         </div>
       ))}
     </div>
@@ -56,7 +120,7 @@ export function SkeletonStatGrid({ count = 4, className }: { count?: number; cla
 /** Rows of a list or table: leading mark, two text lines, trailing value. */
 export function SkeletonRows({ rows = 5, className, trailing = true }: { rows?: number; className?: string; trailing?: boolean }) {
   return (
-    <ul className={cn("divide-y divide-white/[0.06]", className)}>
+    <ul className={cn("divide-y divide-[#2E2E2E]/50", className)}>
       {Array.from({ length: rows }, (_, i) => (
         <li key={i} className="flex items-center gap-4 py-3.5">
           <Bone className="h-8 w-8 shrink-0 rounded-lg" />
@@ -73,8 +137,8 @@ export function SkeletonRows({ rows = 5, className, trailing = true }: { rows?: 
 
 export function SkeletonTable({ rows = 6, cols = 4, className }: { rows?: number; cols?: number; className?: string }) {
   return (
-    <div className={cn("overflow-hidden rounded-xl border border-white/[0.07]", className)}>
-      <div className="grid gap-4 border-b border-white/[0.07] px-4 py-3" style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}>
+    <div className={cn("overflow-hidden rounded-xl border border-[#2E2E2E]/60 bg-[#0D0D0D]", className)}>
+      <div className="grid gap-4 border-b border-[#2E2E2E]/60 px-4 py-3" style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}>
         {Array.from({ length: cols }, (_, i) => (
           <Bone key={i} className="h-2.5 w-16" />
         ))}
@@ -82,7 +146,7 @@ export function SkeletonTable({ rows = 6, cols = 4, className }: { rows?: number
       {Array.from({ length: rows }, (_, r) => (
         <div
           key={r}
-          className="grid gap-4 border-b border-white/[0.04] px-4 py-3.5 last:border-b-0"
+          className="grid gap-4 border-b border-[#2E2E2E]/35 px-4 py-3.5 last:border-b-0"
           style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}
         >
           {Array.from({ length: cols }, (_, c) => (
@@ -99,8 +163,8 @@ export function SkeletonCards({ count = 6, className, thumb = true }: { count?: 
   return (
     <div className={cn("grid gap-4 sm:grid-cols-2 xl:grid-cols-3", className)}>
       {Array.from({ length: count }, (_, i) => (
-        <div key={i} className="rounded-2xl border border-white/[0.08] bg-white/[0.015] p-4">
-          {thumb && <Bone className="mb-4 aspect-[16/9] w-full rounded-xl" />}
+        <div key={i} className="rounded-xl border border-[#2E2E2E]/60 bg-[#0D0D0D] p-4">
+          {thumb && <Bone className="mb-4 aspect-[16/9] w-full rounded-lg" />}
           <Bone className="h-3.5 w-8/12" />
           <Bone className="mt-2.5 h-2.5 w-5/12" />
           <div className="mt-4 flex gap-2">
@@ -116,7 +180,7 @@ export function SkeletonCards({ count = 6, className, thumb = true }: { count?: 
 /** A chart frame: axis baseline and flat bars of fixed heights (no fake data shape). */
 export function SkeletonChart({ className, height = 160 }: { className?: string; height?: number }) {
   return (
-    <div className={cn("rounded-xl border border-white/[0.07] p-4", className)}>
+    <div className={cn("rounded-xl border border-[#2E2E2E]/60 bg-[#0D0D0D] p-4", className)}>
       <Bone className="h-3 w-28" />
       <div className="mt-4 flex items-end gap-[3px]" style={{ height }}>
         <Bone className="h-full w-full rounded-lg" />
@@ -128,10 +192,10 @@ export function SkeletonChart({ className, height = 160 }: { className?: string;
 /** A titled panel (account cards, analysis panels) with rows of label/value pairs. */
 export function SkeletonPanel({ rows = 3, className, title = true }: { rows?: number; className?: string; title?: boolean }) {
   return (
-    <div className={cn("rounded-2xl border border-white/[0.09] bg-white/[0.02] p-5 sm:p-7", className)}>
-      {title && <Bone className="mb-6 h-4 w-40" />}
+    <div className={cn("rounded-xl border border-[#2E2E2E]/60 bg-[#0D0D0D] p-5 sm:p-6", className)}>
+      {title && <Bone className="mb-5 h-3.5 w-36" />}
       {Array.from({ length: rows }, (_, i) => (
-        <div key={i} className="flex items-center justify-between border-t border-white/[0.06] py-3.5 first:border-t-0 first:pt-0">
+        <div key={i} className="flex items-center justify-between border-t border-[#2E2E2E]/45 py-3.5 first:border-t-0 first:pt-0">
           <Bone className="h-3 w-24" />
           <Bone className="h-3 w-20" />
         </div>

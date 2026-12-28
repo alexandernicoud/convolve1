@@ -2,7 +2,9 @@ import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { AuthDivider, AuthField, AuthGoogleButton, AuthShell, AuthSubmit } from "@/components/auth/AuthShell";
 import { useAuth } from "@/context/AuthContext";
-import { parseOAuthCallbackError, safeAppPath } from "@/lib/authRedirect";
+import { authContinuation, parseOAuthCallbackError } from "@/lib/authRedirect";
+import { getSupabaseClient } from "@/lib/supabase";
+import { markInteractiveAuth } from "@/features/entry/pending";
 
 export default function Login() {
   const { signIn, signInWithGoogle, configured, session, loading } = useAuth();
@@ -12,7 +14,7 @@ export default function Login() {
   const [busy, setBusy] = useState(false);
   const navigate = useNavigate();
   const [params] = useSearchParams();
-  const next = useMemo(() => safeAppPath(params.get("next")), [params]);
+  const next = useMemo(() => authContinuation(params.get("next")), [params]);
   const confirmedNotice = params.get("notice") === "confirmed";
   const oauthError = useMemo(
     () => params.get("error") || parseOAuthCallbackError(params.toString()),
@@ -33,6 +35,9 @@ export default function Login() {
     setBusy(true);
     try {
       await signIn(email.trim(), password);
+      const { data } = await getSupabaseClient().auth.getSession();
+      const userId = data.session?.user?.id;
+      if (userId) markInteractiveAuth(userId, next);
       navigate(next, { replace: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Sign in failed");

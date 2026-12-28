@@ -2,7 +2,13 @@ import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { Loader2 } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
-import { confirmRun, chargeRunCredits, takeRunStartHeaders } from "@/state/creditsStore";
+import {
+  confirmRun,
+  chargeRunCredits,
+  resolveRunStartAccepted,
+  resolveRunStartRejected,
+  takeRunStartHeaders,
+} from "@/state/creditsStore";
 import {
   claimFirstModelIntent,
   clearFirstModelIntent,
@@ -52,13 +58,17 @@ export default function FirstModelLaunch() {
             : crypto.randomUUID();
         saveFirstModelIntent({ symbol, years, action: "beginner-train", launchKey }, userId);
 
-        const ok = await confirmRun("trainer", {
-          architecture: "convolve-cnn-compact-v1",
-          epochs: 12,
-          batch_size: 16,
-          image_height: 224,
-          image_width: 224,
-        });
+        const ok = await confirmRun(
+          "trainer",
+          {
+            architecture: "convolve-cnn-compact-v1",
+            epochs: 12,
+            batch_size: 16,
+            image_height: 224,
+            image_width: 224,
+          },
+          { payload: { symbol, years, launchKey } },
+        );
         if (!ok) {
           setError("Training was not confirmed.");
           started.current = false;
@@ -69,11 +79,14 @@ export default function FirstModelLaunch() {
         const headers = takeRunStartHeaders("/trainer/runs");
         setStatus("Starting training…");
         const result = await launchFirstModel({ symbol, years, launchKey, headers });
+        const dest = result.route || `/tools/trainer/runs/${result.run_id}`;
+        resolveRunStartAccepted("trainer", result.run_id, dest);
         chargeRunCredits("trainer");
         clearFirstModelIntent();
         setStatus("Learning from historical charts…");
-        navigate(result.route || `/tools/trainer/runs/${result.run_id}`, { replace: true });
+        navigate(dest, { replace: true });
       } catch (e) {
+        resolveRunStartRejected("trainer");
         started.current = false;
         setError(e instanceof Error ? e.message : "Could not start training.");
       }

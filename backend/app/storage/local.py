@@ -14,6 +14,22 @@ KERAS_ARCHIVE_MAGIC = b"PK\x03\x04"
 NOT_KERAS_DETAIL = "Not a Keras model: a .keras file is a zip archive"
 
 
+def assert_keras_archive_processable(source) -> None:
+    """Reject zip bombs and non-archives before model load or storage."""
+    import zipfile
+
+    try:
+        with zipfile.ZipFile(source, "r") as zf:
+            extracted = sum(info.file_size for info in zf.infolist())
+    except zipfile.BadZipFile as exc:
+        raise HTTPException(status_code=400, detail=NOT_KERAS_DETAIL) from exc
+    if extracted > MAX_KERAS_UPLOAD_BYTES * 4:
+        raise HTTPException(
+            status_code=413,
+            detail="Keras archive expands beyond the allowed processing size.",
+        )
+
+
 async def _stream_upload_to_path(upload: UploadFile, dest: Path) -> tuple[int, str, str]:
     """Returns (byte_size, original_filename, content_type)."""
     if not upload.filename or not upload.filename.lower().endswith(".keras"):
@@ -44,6 +60,11 @@ async def _stream_upload_to_path(upload: UploadFile, dest: Path) -> tuple[int, s
     if head != KERAS_ARCHIVE_MAGIC:
         dest.unlink(missing_ok=True)
         raise HTTPException(status_code=400, detail=NOT_KERAS_DETAIL)
+    try:
+        assert_keras_archive_processable(dest)
+    except HTTPException:
+        dest.unlink(missing_ok=True)
+        raise
     return total, original, ct
 
 
@@ -54,6 +75,7 @@ def _copy_keras_file(src: Path, dest: Path) -> int:
             status_code=413,
             detail=f"File size exceeds {MAX_KERAS_UPLOAD_BYTES // (1024 * 1024)}MB limit",
         )
+    assert_keras_archive_processable(src)
     shutil.copyfile(src, dest)
     return size
 

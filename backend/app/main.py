@@ -1,6 +1,6 @@
-from fastapi import FastAPI, HTTPException, BackgroundTasks, UploadFile, File, Form, Request, Depends
+from fastapi import FastAPI, HTTPException, BackgroundTasks, UploadFile, File, Form, Request, Depends, Query
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, StreamingResponse, JSONResponse
+from fastapi.responses import FileResponse, Response, StreamingResponse, JSONResponse
 from pydantic import BaseModel, model_validator
 from typing import Optional, Dict, Any, List, Tuple, Union, Callable
 import subprocess
@@ -27,9 +27,11 @@ from threading import Thread
 from app import pricing
 from app.process_registry import kill_managed, popen_managed, running_processes, wait_managed
 from app.bots_api import router as bots_router, run_active_bots_once
+from app.wallet_api import router as wallet_router
 from app.dashboard_api import router as dashboard_router
 from app.config import (
     APP_MODE,
+    APP_PROFILE,
     AUTH_REQUIRED,
     CORS_ORIGINS,
     LIVE_DEPLOY_ENABLED,
@@ -106,6 +108,7 @@ _API_STARTED_AT = time.time()
 app = FastAPI(title="Labeling Optimizer API", version="1.0.0")
 
 app.include_router(bots_router)
+app.include_router(wallet_router)
 app.include_router(dashboard_router)
 app.include_router(models_upload_router)
 app.include_router(uploads_router)
@@ -116,19 +119,31 @@ app.include_router(billing_router)
 app.include_router(feedback_router)
 app.include_router(rewards_router)
 app.include_router(admin_router)
+from app.routers.first_model import router as first_model_router
+from app.routers.notifications import router as notifications_router
+from app.routers.assistant import router as assistant_router
+
+app.include_router(first_model_router)
+app.include_router(notifications_router)
+app.include_router(assistant_router)
 
 logger = logging.getLogger("app.main")
 
 
 @app.middleware("http")
 async def supabase_auth_middleware(request: Request, call_next):
-    """Require a valid Supabase JWT on every non-public path when AUTH_REQUIRED is on."""
+    """Require a valid Supabase JWT on every non-public path when AUTH_REQUIRED is on.
+
+    JWT verification and profile ensure are synchronous (JWKS urllib + SQLAlchemy).
+    They must not run on the event loop: a hung JWKS DNS/fetch otherwise accepts TCP
+    but never answers HTTP, which blanks every instrument page behind the Vite proxy.
+    """
     if not AUTH_REQUIRED:
         return await call_next(request)
     if request.method == "OPTIONS" or request.url.path in PUBLIC_PATHS or request.url.path.startswith(PUBLIC_PREFIXES):
         return await call_next(request)
     try:
-        request.state.user_id = authenticate_request(request)
+        request.state.user_id = await run_in_threadpool(authenticate_request, request)
     except HTTPException as exc:
         return JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
     return await call_next(request)
@@ -158,6 +173,9 @@ def _resolve_pipeline_script(filename: str) -> Path:
 @app.on_event("startup")
 def startup() -> None:
     configure_logging()
+    from app.config import assert_http_auth_enabled
+
+    assert_http_auth_enabled()
     if APP_MODE == "job":
         logger.warning(
             "APP_MODE=job but this process is the FastAPI app; "
@@ -172,15 +190,38 @@ def startup() -> None:
         )
     if research_jobs.enabled():
         try:
+            healed = research_jobs.heal_undelivered()
             failed = research_jobs.reconcile_all()
             started = research_jobs.pump_queue()
             logger.info(
-                "Research queue (%s): %s stale run(s) failed, %s waiting run(s) started",
-                RESEARCH_EXECUTION, failed, len(started),
+                "Research queue (%s): healed %s, %s stale failed, %s waiting started",
+                RESEARCH_EXECUTION,
+                healed,
+                failed,
+                len(started),
             )
         except Exception:
             logger.exception("Research queue recovery at startup failed")
-    logger.info("Startup complete: database initialized.")
+    if trainer_jobs.job_mode_enabled():
+        try:
+            # Do not mark healthy local_process workers interrupted: their worker_id is job/…
+            # and reconcile_orphaned_pipeline_runs already skips those. Heal undelivered, then pump.
+            healed_train = trainer_jobs.heal_undelivered()
+            started_train = trainer_jobs.pump_queue()
+            logger.info(
+                "Trainer queue (%s): healed %s, started %s waiting run(s)",
+                trainer_jobs.TRAINER_EXECUTION,
+                healed_train,
+                len(started_train),
+            )
+        except Exception:
+            logger.exception("Trainer queue recovery at startup failed")
+    logger.info(
+        "Startup complete: database initialized (APP_PROFILE=%s, TRAINER_EXECUTION=%s, RESEARCH_EXECUTION=%s).",
+        APP_PROFILE,
+        trainer_jobs.TRAINER_EXECUTION,
+        RESEARCH_EXECUTION,
+    )
     started = start_bot_scheduler()
     if started:
         logger.info(
@@ -207,7 +248,7 @@ class RunRequest(BaseModel):
     symbol: str
     start: str
     end: str
-    # Optional — persisted to optimizer_config.json; core script still uses symbol/start/end
+    # Applied by the daily engine (2026-12-11.1). Weekly and monthly are rejected.
     timeframe: Optional[str] = None
     tp_min_pct: Optional[float] = None
     tp_max_pct: Optional[float] = None
@@ -222,6 +263,8 @@ class RunRequest(BaseModel):
     objective: Optional[str] = None
     # Last day of the research period; later bars form an evaluation period that never ranks.
     selection_end: Optional[str] = None
+    # Phase 4 research workspace folder (experiment_folders).
+    experiment_folder_id: Optional[str] = None
 
     @model_validator(mode="after")
     def _check_selection_end(self):
@@ -319,6 +362,9 @@ class TrainingChartGeneratorRequest(BaseModel):
     # Fixed training period only: walk past the training start until the target is met
     # (never past the optimizer research start).
     extendHistory: bool = False
+    experiment_folder_id: Optional[str] = None
+    # Optional GEN-01 preflight snapshot recorded at submission time (planning provenance only).
+    preflightSummary: Optional[Dict[str, Any]] = None
 
     @model_validator(mode="after")
     def _clean_source(self):
@@ -448,14 +494,18 @@ class ChartPreviewRequest(BaseModel):
 
 class RunResponse(BaseModel):
     run_id: str
+    """Optional organisation outcome; computation success does not depend on this."""
+    experiment_assignment: Optional[Dict[str, Any]] = None
 
 class BacktestRunRequest(BaseModel):
     """Model reference: trainer_run_id (internal trained model), model_id (upload registry id),
-    or model_path (resolved by server)."""
+    or model_path (resolved by server). Optional research_epoch materialises a research checkpoint."""
 
     model_path: Optional[str] = None
     model_id: Optional[str] = None
     trainer_run_id: Optional[str] = None
+    research_epoch: Optional[int] = None
+    research_criterion: Optional[str] = None
     dataset_path: str
     sample_size: Union[str, int] = "all"
     confidence_threshold: float = 0.5
@@ -473,21 +523,30 @@ class BacktestRunRequest(BaseModel):
     threshold_mode: str = "fixed"  # "fixed" | "validation"
     max_exposure_pct: float = 100.0
     max_concurrent_positions: int = 10
+    position_policy: str = "single_position_per_symbol"  # "single_position_per_symbol" | "multiple_positions_per_symbol"
+    max_positions_per_symbol: Optional[int] = None
     embargo_bars: int = 0
     allow_reuse_override: bool = False
+    experiment_folder_id: Optional[str] = None
 
     @model_validator(mode="after")
     def _require_model_ref(self) -> "BacktestRunRequest":
         if not self.model_path and not self.model_id and not self.trainer_run_id:
             raise ValueError("Either trainer_run_id, model_id or model_path is required")
+        if self.research_epoch is not None and not self.trainer_run_id:
+            raise ValueError("research_epoch requires trainer_run_id")
         if self.engine not in ("auto", "v1", "v2"):
             raise ValueError("engine must be auto, v1 or v2")
         if self.threshold_mode not in ("fixed", "validation"):
             raise ValueError("threshold_mode must be fixed or validation")
+        if self.position_policy not in ("single_position_per_symbol", "multiple_positions_per_symbol"):
+            raise ValueError("position_policy must be single_position_per_symbol or multiple_positions_per_symbol")
+        if self.max_positions_per_symbol is not None and self.max_positions_per_symbol < 1:
+            raise ValueError("max_positions_per_symbol must be >= 1 when set")
         return self
 
 class BacktestStatusResponse(BaseModel):
-    status: str  # "running", "succeeded", "failed", "cancelled", "interrupted"
+    status: str  # "queued", "running", "succeeded", "failed", "cancelled", "interrupted"
     progress: float  # 0.0 to 1.0
     message: str
     log_tail: str
@@ -498,6 +557,12 @@ class BacktestStatusResponse(BaseModel):
     terminal: bool = False
     started_at: Optional[float] = None
     updated_at: Optional[float] = None
+    stage: Optional[str] = None
+    units_done: Optional[int] = None
+    units_total: Optional[int] = None
+    experiment_folder_id: Optional[str] = None
+    config: Optional[Dict[str, Any]] = None
+    dataset_meta: Optional[Dict[str, Any]] = None
 
 class BacktestResultResponse(BaseModel):
     kpis: Dict[str, Any]
@@ -564,22 +629,35 @@ class TrainerRequest(BaseModel):
     embargo_bars: Optional[int] = None
     label_horizon_bars: Optional[int] = None
     label_timeframe: Optional[str] = None
+    # internal = chronological/random split of the training set; external_dataset = separate val stream.
+    validation_source: Optional[str] = None
+    validation_dataset_id: Optional[str] = None
     optimizer: Optional[Dict[str, Any]] = None
     lr_schedule: Optional[Dict[str, Any]] = None
     regularization: Optional[Dict[str, Any]] = None
     early_stopping: Optional[Dict[str, Any]] = None
+    training_methodology: Optional[str] = None  # ml | economic (Phase 5)
+    research_retention: Optional[str] = None  # standard | research_efficient | research_full (Phase 6)
+    research_criteria: Optional[List[str]] = None
     selection_metric: Optional[str] = None
+    prediction_threshold: Optional[float] = None
+    economic_costs: Optional[Dict[str, Any]] = None
+    execution: Optional[Dict[str, Any]] = None  # VTR SimConfig fields
     class_weighting: Optional[str] = None
     augmentation: Optional[List[str]] = None
     transfer: Optional[Dict[str, Any]] = None
     # Improve-model experiment (app/services/experiments.py); the server replaces it with the stored record.
     experiment: Optional[Dict[str, Any]] = None
+    # Phase 4 research workspace folder (experiment_folders); distinct from Improve ``experiment``.
+    experiment_folder_id: Optional[str] = None
 
 
 class SplitPreviewRequest(BaseModel):
     dataset_id: str
     generator_run_id: Optional[str] = None
     validation_method: Optional[str] = None
+    validation_source: Optional[str] = None
+    validation_dataset_id: Optional[str] = None
     val_split: Optional[float] = None
     test_fraction: Optional[float] = None
     random_seed: Optional[int] = None
@@ -624,6 +702,7 @@ class AnalysisStandaloneRequest(BaseModel):
     model_id: Optional[str] = None
     trainer_run_id: Optional[str] = None
     dataset_id: str
+    experiment_folder_id: Optional[str] = None
 
 
 class AnalysisStandaloneResponse(BaseModel):
@@ -671,6 +750,8 @@ class GlobalRun(BaseModel):
     analysis_id: Optional[str] = None
     download_zip_url: Optional[str] = None  # optional hint for list UI
     user_id: Optional[str] = None
+    # Mutable overlay; immutable id stays ``id``. Also mirrored into run_manifest.json locally.
+    display_name: Optional[str] = None
 
 
 def _suggest_download_zip_url(
@@ -709,6 +790,7 @@ def _persist_run_manifest_disk(run: GlobalRun) -> None:
         "analysis_id": run.analysis_id,
         "download_zip_url": run.download_zip_url,
         "user_id": run.user_id,
+        "display_name": run.display_name,
     }
     try:
         with open(os.path.join(manifest_dir, "run_manifest.json"), "w", encoding="utf-8") as f:
@@ -750,6 +832,7 @@ def _infer_tool_from_run_dir(dirname: str, run_path: str) -> Optional[str]:
 
 
 def _global_run_from_manifest_dict(m: Dict[str, Any]) -> GlobalRun:
+    dn = m.get("display_name")
     return GlobalRun(
         id=str(m["id"]),
         tool=str(m["tool"]),
@@ -771,6 +854,7 @@ def _global_run_from_manifest_dict(m: Dict[str, Any]) -> GlobalRun:
             m.get("analysis_id"),
         ),
         user_id=str(m["user_id"]) if m.get("user_id") else None,
+        display_name=(str(dn).strip() or None) if dn is not None else None,
     )
 
 
@@ -1042,20 +1126,32 @@ def _discover_backtest_runs_from_disk() -> Dict[str, GlobalRun]:
             api_status = "succeeded"
         elif st == "failed":
             api_status = "failed"
+        elif st in ("cancelled", "canceled"):
+            api_status = "cancelled"
+        elif st == "interrupted":
+            api_status = "interrupted"
         elif st in ("queued",):
             api_status = "queued"
         else:
-            api_status = "running"
+            # Completed results on disk win over a stale in-progress marker after API restart.
+            if (child / "output" / "backtest_results.json").is_file() or (
+                child / "backtest_output" / "backtest_results.json"
+            ).is_file():
+                api_status = "succeeded"
+                st = "succeeded"
+            else:
+                api_status = "running"
         prog = float(info.get("progress", 0.0) or 0.0)
         msg = str(info.get("message", "") or "")
         started = float(info.get("started_at", 0) or 0)
         updated = float(info.get("updated_at", started) or started)
         uid = str(info["user_id"]) if info.get("user_id") else owner
+        dn = info.get("display_name")
         out[rid] = GlobalRun(
             id=rid,
             tool="backtester",
             status=api_status,
-            progress=prog,
+            progress=1.0 if api_status == "succeeded" else prog,
             stage=st,
             message=msg,
             created_at=started or updated,
@@ -1063,6 +1159,7 @@ def _discover_backtest_runs_from_disk() -> Dict[str, GlobalRun]:
             route=f"/tools/backtester/runs/{rid}",
             download_zip_url=None,
             user_id=uid,
+            display_name=(str(dn).strip() or None) if dn is not None else None,
         )
     return out
 
@@ -1101,29 +1198,70 @@ def discover_runs_merged_from_disk_and_memory(limit: int, user_id: Optional[str]
     merged.update(_discover_backtest_runs_from_disk())
     scope = user_id if AUTH_REQUIRED and user_id else None
     for state in list_pipeline_run_states(scope, limit=max(limit, 500)):
-        if state["id"] in all_runs:
+        mem_run = all_runs.get(state["id"])
+        db_terminal = state["status"] in TERMINAL_RUN_STATUSES
+        if mem_run is not None:
+            # Never let a stale in-memory "running"/"queued" entry hide a terminal DB state
+            # (e.g. realtime backtester or out-of-process worker runs).
+            if db_terminal and mem_run.status not in TERMINAL_RUN_STATUSES:
+                persisted = _global_run_from_persisted(state)
+                if mem_run.display_name and not persisted.display_name:
+                    persisted = persisted.model_copy(update={"display_name": mem_run.display_name})
+                all_runs[state["id"]] = persisted
+                merged[state["id"]] = persisted
             continue
         persisted = _global_run_from_persisted(state)
         existing = merged.get(state["id"])
         if existing is None:
             merged[state["id"]] = persisted
             continue
-        db_terminal = state["status"] in TERMINAL_RUN_STATUSES
+        # Local disk evidence of success outranks a stale interrupted DB row (common after
+        # API restart when older runners did not terminalize pipeline_runs).
+        if (
+            APP_PROFILE == "local"
+            and existing.status == "succeeded"
+            and state["status"] == "interrupted"
+        ):
+            if not existing.display_name and persisted.display_name:
+                merged[state["id"]] = existing.model_copy(update={"display_name": persisted.display_name})
+            continue
         disk_terminal = existing.status in TERMINAL_RUN_STATUSES
         if db_terminal or not disk_terminal or _state_is_remote_job(state):
+            # Preserve a disk display_name when the DB row has none.
+            if existing.display_name and not persisted.display_name:
+                persisted = persisted.model_copy(update={"display_name": existing.display_name})
             merged[state["id"]] = persisted
-    for rid, run in all_runs.items():
-        merged[rid] = run
+    for rid, run in list(all_runs.items()):
+        existing = merged.get(rid)
+        if existing is not None and existing.status in TERMINAL_RUN_STATUSES and run.status not in TERMINAL_RUN_STATUSES:
+            # Terminal disk/DB evidence always wins over a stale in-memory non-terminal entry.
+            if run.display_name and not existing.display_name:
+                existing = existing.model_copy(update={"display_name": run.display_name})
+            all_runs[rid] = existing
+            merged[rid] = existing
+        else:
+            merged[rid] = run
     rows = sorted(merged.values(), key=lambda r: r.updated_at, reverse=True)
     if AUTH_REQUIRED and user_id:
-        rows = [r for r in rows if r.user_id == user_id]
+        from app.paths import canonical_user_id, is_user_uuid
+
+        if is_user_uuid(user_id):
+            want = canonical_user_id(user_id)
+            rows = [
+                r
+                for r in rows
+                if r.user_id and is_user_uuid(r.user_id) and canonical_user_id(r.user_id) == want
+            ]
+        else:
+            rows = [r for r in rows if r.user_id == user_id]
     return rows[:limit]
 
 
 def try_resolve_run_from_disk(run_id: str) -> Optional[GlobalRun]:
-    """Single-run recovery when not present in all_runs."""
-    if run_id in all_runs:
-        return all_runs[run_id]
+    """Single-run resolution: never let a stale in-memory running entry shadow terminal DB/disk state."""
+    mem = all_runs.get(run_id)
+    if mem is not None and mem.status in TERMINAL_RUN_STATUSES:
+        return mem
     disk_run: Optional[GlobalRun] = None
     p = get_run_dir(run_id)
     if os.path.isdir(p):
@@ -1131,18 +1269,32 @@ def try_resolve_run_from_disk(run_id: str) -> Optional[GlobalRun]:
     if disk_run is None:
         disk_run = _discover_backtest_runs_from_disk().get(run_id)
     state = fetch_pipeline_run_state(run_id)
+    resolved: Optional[GlobalRun] = None
     if state is None:
-        return disk_run
-    persisted = _global_run_from_persisted(state)
-    if disk_run is None:
-        return persisted
-    if (
-        state["status"] in TERMINAL_RUN_STATUSES
-        or disk_run.status not in TERMINAL_RUN_STATUSES
-        or _state_is_remote_job(state)
-    ):
-        return persisted
-    return disk_run
+        resolved = disk_run
+    else:
+        persisted = _global_run_from_persisted(state)
+        if disk_run is None:
+            resolved = persisted
+        elif (
+            state["status"] in TERMINAL_RUN_STATUSES
+            or disk_run.status not in TERMINAL_RUN_STATUSES
+            or _state_is_remote_job(state)
+        ):
+            resolved = persisted
+        else:
+            resolved = disk_run
+    if mem is not None:
+        if resolved is not None and (
+            resolved.status in TERMINAL_RUN_STATUSES
+            or (resolved.tool == "backtester" and resolved.progress > mem.progress)
+        ):
+            if mem.display_name and not resolved.display_name:
+                resolved = resolved.model_copy(update={"display_name": mem.display_name})
+            all_runs[run_id] = resolved
+            return resolved
+        return mem
+    return resolved
 
 
 def _state_is_remote_job(state: Dict[str, Any]) -> bool:
@@ -1169,6 +1321,7 @@ class BacktesterStartRequest(BaseModel):
     # Risk management
     max_drawdown_pct: float = 20.0  # Max drawdown before stopping
     max_trades_per_day: int = 10  # Maximum trades per simulated day
+    experiment_folder_id: Optional[str] = None
 
 class BacktesterStatusResponse(BaseModel):
     status: str
@@ -1208,6 +1361,7 @@ class TestDataGeneratorRequest(BaseModel):
     model_id: Optional[str] = None
     training_run_id: Optional[str] = None
     generator_run_id: Optional[str] = None
+    experiment_folder_id: Optional[str] = None
 
 class TestDataGeneratorStatusResponse(BaseModel):
     status: str
@@ -1221,6 +1375,7 @@ class TestDataGeneratorResultResponse(BaseModel):
     download_zip_url: str
     dataset_name: Optional[str] = None
     summary: Dict[str, Any]
+    experiment_assignment: Optional[Dict[str, Any]] = None
 
 def _count_dataset_images(images_dir: Union[str, Path, None]) -> Optional[int]:
     """Number of chart images under ``images_dir`` (pricing input); None when unreadable."""
@@ -1256,7 +1411,13 @@ def register_run(
     the optional ``X-Expected-Credits`` and ``Idempotency-Key`` headers.
     """
     from app.billing import BillingError
-    from app.services.credits import DuplicateSubmission, InsufficientCredits, PriceChanged, billing_enabled
+    from app.services.credits import (
+        DuplicateSubmission,
+        InsufficientCredits,
+        OperationPayloadMismatch,
+        PriceChanged,
+        billing_enabled,
+    )
 
     extra = {}
     if trainer_run_id:
@@ -1297,7 +1458,8 @@ def register_run(
             stage="starting",
             message="Initializing...",
             artifact_ref=download_zip_url,
-            worker_id=current_worker_id() if user_id else None,
+            # Queued job-mode runs must not look like in-process workers; durable enqueue sets job/waiting.
+            worker_id=(None if status == "queued" else (current_worker_id() if user_id else None)),
             charge=charge,
             price=price,
             expected_cost=expected_cost,
@@ -1316,12 +1478,28 @@ def register_run(
                 "expected": exc.expected,
             },
         ) from exc
+    except OperationPayloadMismatch as exc:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "operation_payload_mismatch",
+                "message": (
+                    "Your browser sent a previous submission request with different settings. "
+                    "Inspect the existing run first, or start this configuration intentionally as a new run. "
+                    "The earlier run was left unchanged."
+                ),
+                "run_id": exc.run_id,
+            },
+        ) from exc
     except DuplicateSubmission as exc:
         raise HTTPException(
             status_code=409,
             detail={
                 "code": "duplicate_submission",
-                "message": "This request was already submitted; it was not started or charged again.",
+                "message": (
+                    "This run was already submitted and is being processed. "
+                    "Inspect the existing run instead of submitting again."
+                ),
                 "run_id": exc.run_id,
             },
         ) from exc
@@ -1367,6 +1545,56 @@ def register_run(
     _persist_run_manifest_disk(all_runs[run_id])
 
 
+def _assign_run_to_experiment_folder(
+    user_id: Optional[str],
+    run_id: str,
+    *,
+    experiment_folder_id: Optional[str] = None,
+    inherit_from: Optional[List[tuple]] = None,
+) -> Optional[Dict[str, Any]]:
+    """Soft-link a new run into an experiment workspace when requested or unambiguous.
+
+    Returns a small status dict for the client. Never raises into the run path —
+    scientific completion must not depend on optional organisation.
+    """
+    intended = (experiment_folder_id or "").strip() or None
+    try:
+        from app.services import experiment_workspaces as exp_ws
+
+        assigned = exp_ws.assign_new_run(
+            user_id,
+            run_id=run_id,
+            experiment_folder_id=experiment_folder_id,
+            inherit_from=inherit_from,
+        )
+        if assigned:
+            return {"status": "ok", "experiment_folder_id": assigned, "intended_folder_id": intended or assigned}
+        if intended:
+            return {
+                "status": "failed",
+                "experiment_folder_id": None,
+                "intended_folder_id": intended,
+                "message": (
+                    "Computation completed, but the research destination could not be organised. "
+                    "The run remains accessible; retry membership without re-running."
+                ),
+            }
+        return {"status": "skipped", "experiment_folder_id": None, "intended_folder_id": None}
+    except Exception:  # noqa: BLE001 — membership must not fail the run
+        logger.exception("experiment folder assignment failed for run %s", run_id)
+        if intended:
+            return {
+                "status": "failed",
+                "experiment_folder_id": None,
+                "intended_folder_id": intended,
+                "message": (
+                    "Computation completed, but the research destination could not be organised. "
+                    "The run remains accessible; retry membership without re-running."
+                ),
+            }
+        return {"status": "failed", "experiment_folder_id": None, "intended_folder_id": None}
+
+
 def update_run_progress(run_id: str, progress: float, stage: str, message: str = "", status: Optional[str] = None) -> None:
     """Update run progress.
 
@@ -1394,34 +1622,52 @@ def update_run_progress(run_id: str, progress: float, stage: str, message: str =
             message = (err or "Completed outputs could not be stored")[:500]
     if run_id in all_runs:
         run = all_runs[run_id]
+        if not status:
+            mapped, _, _ = _progress_phase_to_run_fields(stage, message)
+            if mapped in ("succeeded", "failed", "cancelled"):
+                status = mapped
+        next_status = status or run.status
+        download_zip_url = _suggest_download_zip_url(
+            run.tool, run.id, run.trainer_run_id, run.analysis_id
+        )
+        if not run.user_id:
+            existing = fetch_pipeline_run_state(run_id)
+            if existing and existing.get("user_id"):
+                logger.warning("Progress for %s was not applied; the in-memory run has no recorded owner", run_id)
+                return
+        accepted = update_pipeline_run_state(
+            run_id,
+            status=next_status,
+            progress=progress,
+            stage=stage,
+            message=message,
+            error_summary=message if next_status in TERMINAL_RUN_STATUSES else None,
+            artifact_ref=download_zip_url,
+            owner_id=run.user_id,
+        )
+        if not accepted:
+            locked = fetch_pipeline_run_state(run_id)
+            recorded = str((locked or {}).get("user_id") or "")
+            same_owner = False
+            if locked and run.user_id and recorded:
+                try:
+                    same_owner = uuid.UUID(recorded) == uuid.UUID(str(run.user_id))
+                except (ValueError, TypeError):
+                    same_owner = recorded == str(run.user_id)
+            if locked and run.user_id and not same_owner:
+                logger.warning("Progress for %s was not applied; the run belongs to another account", run_id)
+                return
+            if locked and locked["status"] in TERMINAL_RUN_STATUSES:
+                all_runs[run_id] = _global_run_from_persisted(locked)
+                return
         run.progress = progress
         run.stage = stage
         run.message = message
         run.updated_at = time.time()
-        if not status:
-            mapped, _, _ = _progress_phase_to_run_fields(stage, message)
-            # Only adopt a terminal mapping; keep "running" as-is unless told otherwise.
-            if mapped in ("succeeded", "failed", "cancelled"):
-                status = mapped
         if status:
             run.status = status
-        run.download_zip_url = _suggest_download_zip_url(
-            run.tool, run.id, run.trainer_run_id, run.analysis_id
-        )
+        run.download_zip_url = download_zip_url
         _persist_run_manifest_disk(run)
-        accepted = update_pipeline_run_state(
-            run_id,
-            status=run.status,
-            progress=run.progress,
-            stage=run.stage,
-            message=run.message,
-            error_summary=run.message if run.status in TERMINAL_RUN_STATUSES else None,
-            artifact_ref=run.download_zip_url,
-        )
-        if not accepted:
-            locked = fetch_pipeline_run_state(run_id)
-            if locked and locked["status"] in TERMINAL_RUN_STATUSES:
-                all_runs[run_id] = _global_run_from_persisted(locked)
     else:
         update_pipeline_run_state(
             run_id,
@@ -1515,17 +1761,41 @@ def cancel_run_process(run_id: str, message: str = "Cancelled by user") -> Dict[
 
 
 def _queue_research_run(run_id: str, tool: str, payload: Dict[str, Any], user_id: str, register: Callable[[], None]) -> None:
-    """Register (status queued) and enqueue a research run for a worker; see app.services.research_jobs."""
+    """Register (status queued) and enqueue a research run for a worker; see app.services.research_jobs.
+
+    Charge+ownership commit in ``register()``. Payload + WAITING are written immediately after.
+    If enqueue fails after registration, the run is failed so the existing refund path can run.
+    """
     fp = research_jobs.fingerprint(tool, payload)
+    registered = False
     try:
         research_jobs.check_admission(user_id, tool, fp)
         register()
+        registered = True
         # The worker reports only to the row; a stale copy here would shadow it in run lists.
         all_runs.pop(run_id, None)
         research_jobs.save_payload(run_id, tool, payload, fp)
         ok, detail = research_jobs.submit(run_id)
     except research_jobs.AdmissionError as exc:
+        if registered and exc.status_code != 409:
+            update_pipeline_run_state(
+                run_id,
+                status="failed",
+                progress=0.0,
+                stage="error",
+                message=str(exc.detail.get("message") or "Could not enqueue research run")[:500],
+            )
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    except Exception as exc:
+        if registered:
+            update_pipeline_run_state(
+                run_id,
+                status="failed",
+                progress=0.0,
+                stage="error",
+                message=f"Could not enqueue research run: {exc}"[:500],
+            )
+        raise
     if not ok:
         raise HTTPException(status_code=503, detail={"code": "worker_unavailable", "message": detail, "run_id": run_id})
 
@@ -1999,6 +2269,9 @@ def run_training_chart_generator(config: Dict[str, Any], run_id: str):
         breakdown = _generation_breakdown(run_dir, int(x), balance_mode, total_charts)
         if breakdown:
             dataset_stats["breakdown"] = breakdown
+        preflight = config.get("preflightSummary")
+        if isinstance(preflight, dict) and preflight:
+            dataset_stats["preflight_preview"] = preflight
 
         with open(os.path.join(artifacts_dir, "dataset_stats.json"), 'w') as f:
             json.dump(dataset_stats, f)
@@ -2061,11 +2334,20 @@ async def start_run(
     http_request: Request,
 ):
     """Start a labeling optimizer run"""
+    from app.services.label_optimizer_spec import LabelOptimizerConfigError, validate_request
+
+    try:
+        validate_request(request.dict())
+    except LabelOptimizerConfigError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
     run_id = generate_run_id()
     uid = get_current_user_id(http_request)
     beta_limits.check_optimizer(request.start, request.end, uid)
+    assignment: Optional[Dict[str, Any]] = None
 
     def register(status: str = "running") -> None:
+        nonlocal assignment
         register_run(
             run_id,
             "labeling-optimizer",
@@ -2076,17 +2358,96 @@ async def start_run(
             http_request=http_request,
             params={"start": request.start, "end": request.end},
         )
+        assignment = _assign_run_to_experiment_folder(
+            uid, run_id, experiment_folder_id=request.experiment_folder_id, inherit_from=None
+        )
 
     if research_jobs.enabled() and uid:
         _queue_research_run(run_id, "labeling-optimizer", request.dict(), uid, lambda: register("queued"))
-        return RunResponse(run_id=run_id)
+        return RunResponse(run_id=run_id, experiment_assignment=assignment)
 
     register()
 
     # Start the script in background
     background_tasks.add_task(run_labeling_optimizer, request, run_id)
 
-    return RunResponse(run_id=run_id)
+    return RunResponse(run_id=run_id, experiment_assignment=assignment)
+
+
+@app.get("/api/research/operations/{operation_id}")
+async def reconcile_research_operation(operation_id: str, http_request: Request) -> Dict[str, Any]:
+    """Read-only reconciliation of an ambiguous credit-consuming submission.
+
+    Never charges, never dispatches a worker. Account-scoped via the caller's JWT.
+    """
+    from app.auth import require_user_id
+    from app.services import credits as credits_svc
+
+    uid = require_user_id(http_request)
+    return credits_svc.resolve_operation(uid, operation_id)
+
+
+@app.post("/api/research/operations/{operation_id}/recover-dispatch")
+async def recover_research_operation_dispatch(operation_id: str, http_request: Request) -> Dict[str, Any]:
+    """Explicit safe redispatch of a confirmed undispatched original run.
+
+    Never charges. Never mints a new run id. Refuses when prior dispatch outcome is ambiguous.
+    """
+    from app.auth import require_user_id
+    from app.services import credits as credits_svc
+
+    uid = require_user_id(http_request)
+    resolved = credits_svc.resolve_operation(uid, operation_id)
+    if resolved.get("outcome") != "accepted" or not resolved.get("run_id"):
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "recovery_unavailable",
+                "message": resolved.get("message") or "No recoverable run for this operation.",
+                "operation": resolved,
+            },
+        )
+    if not resolved.get("recovery_eligible"):
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "recovery_unavailable",
+                "message": (
+                    resolved.get("uncertainty")
+                    or resolved.get("message")
+                    or "Safe redispatch is not available for this operation state."
+                ),
+                "operation": resolved,
+            },
+        )
+    run_id = str(resolved["run_id"])
+    tool = resolved.get("tool")
+    if tool in research_jobs.TOOLS:
+        result = research_jobs.attempt_safe_redispatch(run_id, uid)
+    elif tool == "trainer":
+        result = trainer_jobs.attempt_safe_redispatch(run_id, uid)
+    else:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "recovery_unavailable",
+                "message": "Safe redispatch is only available for queued research and trainer job-mode runs.",
+                "operation": resolved,
+            },
+        )
+    if not result.get("ok"):
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "code": "recovery_failed",
+                "message": result.get("message") or "Redispatch failed.",
+                "run_id": run_id,
+                "dispatch_state": result.get("dispatch_state"),
+            },
+        )
+    refreshed = credits_svc.resolve_operation(uid, operation_id)
+    return {"recovery": result, "operation": refreshed}
+
 
 @app.get("/api/labeling-optimizer/progress/{run_id}")
 async def get_progress(run_id: str = Depends(require_owned_run)) -> ProgressResponse:
@@ -2123,7 +2484,11 @@ async def get_artifact(name: str, run_id: str = Depends(require_owned_run)):
     if not os.path.exists(file_path):
         raise HTTPException(status_code=404, detail="Artifact not found")
 
-    return FileResponse(file_path, media_type="application/json")
+    return FileResponse(
+        file_path,
+        media_type="application/json",
+        headers={"Cache-Control": "private, no-store"},
+    )
 
 @app.get("/api/labeling-optimizer/download-visuals/{run_id}")
 async def download_visuals(run_id: str = Depends(require_owned_run)):
@@ -2201,9 +2566,20 @@ async def start_training_chart_generator(
     """Start a training chart generator run"""
     run_id = generate_run_id()
     uid = get_current_user_id(http_request)
-    beta_limits.check_generator(request.symbols, request.chartsPerLabel, request.imageDimension, uid)
+    beta_limits.check_generator(
+        request.symbols,
+        request.chartsPerLabel,
+        request.imageDimension,
+        uid,
+        start_date=getattr(request, "startDate", None),
+        end_date=getattr(request, "endDate", None),
+        timeframe=getattr(request, "timeframe", "1d") or "1d",
+    )
+
+    assignment: Optional[Dict[str, Any]] = None
 
     def register(status: str = "running") -> None:
+        nonlocal assignment
         register_run(
             run_id,
             "training-chart-generator",
@@ -2219,11 +2595,19 @@ async def start_training_chart_generator(
                 },
             ),
             http_request=http_request,
+            params={
+                "symbols": request.symbols,
+                "charts_per_label": request.chartsPerLabel,
+                "image_dimension": request.imageDimension,
+            },
+        )
+        assignment = _assign_run_to_experiment_folder(
+            uid, run_id, experiment_folder_id=request.experiment_folder_id, inherit_from=None
         )
 
     if research_jobs.enabled() and uid:
         _queue_research_run(run_id, "training-chart-generator", request.dict(), uid, lambda: register("queued"))
-        return RunResponse(run_id=run_id)
+        return RunResponse(run_id=run_id, experiment_assignment=assignment)
 
     register()
 
@@ -2254,7 +2638,7 @@ async def start_training_chart_generator(
     # Start the script in background
     background_tasks.add_task(run_training_chart_generator, request.dict(), run_id)
 
-    return RunResponse(run_id=run_id)
+    return RunResponse(run_id=run_id, experiment_assignment=assignment)
 
 
 # --- Live single-chart preview (Step 3 of the generator) ------------------------------------
@@ -2444,6 +2828,9 @@ class ChartEstimateRequest(BaseModel):
 _ESTIMATE_HISTORY_CACHE: Dict[tuple, tuple] = {}
 _ESTIMATE_HISTORY_TTL_S = 600.0
 _ESTIMATE_CACHE_MAX = 64
+_NATURAL_PLAN_CACHE: Dict[tuple, tuple] = {}
+_NATURAL_PLAN_TTL_S = 600.0
+_NATURAL_PLAN_CACHE_MAX = 64
 
 
 def _estimate_history(symbol: str, timeframe: str, end_date, start_date):
@@ -2464,10 +2851,15 @@ def _estimate_history(symbol: str, timeframe: str, end_date, start_date):
 
 
 def estimate_generator_counts(config: Dict[str, Any], load_history) -> Dict[str, Any]:
-    """Pre-run chart counts from real bars, using the generator's own sample walk.
+    """Pre-run chart counts and natural candidate distribution from real bars.
+
+    Uses the generator's own sample walk (``generator_plan``) twice on the same loaded bars:
+    - Capped walk (``per_class``): planned output after balancing and per-symbol target stop.
+    - Uncapped walk (``per_class=0``): exact natural candidate population across the permitted period.
 
     ``load_history(symbol, timeframe, end_date, start_date)`` returns the bars to plan on.
     """
+    import time as _time
     from dataclasses import replace
     from app.services import generator_plan as gplan
 
@@ -2475,22 +2867,85 @@ def estimate_generator_counts(config: Dict[str, Any], load_history) -> Dict[str,
     symbols = [s for s in str(config.get("symbols") or "").upper().replace(" ", "").split(",") if s][:GEN_MAX_SYMBOLS]
     balance = config.get("balanceMode") or "match_minority"
     candles = bool(config.get("useCandles", True))
+    loaded_cache: Dict[tuple, Any] = {}
+
+    def get_hist(sym: str, p) -> tuple[Any, bool]:
+        start = gplan.history_fetch_start(p)
+        key = (sym, p.timeframe, p.end_date, start)
+        if key in loaded_cache:
+            return loaded_cache[key]
+        try:
+            hist = load_history(sym, p.timeframe, p.end_date, start)
+            ok = True
+        except Exception as exc:  # noqa: BLE001 — a failed download is reported per symbol
+            logger.warning("Estimate fetch failed for %s/%s: %s", sym, p.timeframe, exc)
+            hist = None
+            ok = False
+        loaded_cache[key] = (hist, ok)
+        return hist, ok
 
     def run(p):
         plans, failed = [], []
-        start = gplan.history_fetch_start(p)
         for sym in symbols:
-            try:
-                hist = load_history(sym, p.timeframe, p.end_date, start)
-            except Exception as exc:  # noqa: BLE001 — a failed download is reported per symbol
-                logger.warning("Estimate fetch failed for %s/%s: %s", sym, p.timeframe, exc)
-                hist = None
+            hist, ok = get_hist(sym, p)
+            if not ok:
                 failed.append(sym)
             plans.append(gplan.plan_symbol(sym, hist, p, use_candles=candles))
         return plans, failed
 
     plans, failed = run(params)
+
+    # Uncapped natural population over the exact permitted period.
+    # Cache only when using the standard market-data loader so test loaders always run fresh.
+    natural_params = replace(params, per_class=0)
+    natural_key = (
+        tuple(symbols),
+        natural_params.timeframe,
+        natural_params.lookback_unit,
+        natural_params.lookback_count,
+        natural_params.horizon,
+        natural_params.tp,
+        natural_params.sl,
+        candles,
+        natural_params.end_date,
+        natural_params.start_date,
+        natural_params.floor_date,
+        natural_params.extend,
+    )
+    use_natural_cache = load_history is _estimate_history
+    natural_info: Optional[Dict[str, Any]] = None
+    now = _time.time()
+    if use_natural_cache:
+        hit = _NATURAL_PLAN_CACHE.get(natural_key)
+        if hit and now - hit[0] < _NATURAL_PLAN_TTL_S:
+            natural_info = hit[1]
+
+    natural_plans: Optional[List[Any]] = None
+    if natural_info is None:
+        natural_plans, _ = run(natural_params)
+        natural_info = gplan.natural_summary(natural_plans)
+        if use_natural_cache and not failed:
+            if len(_NATURAL_PLAN_CACHE) >= _NATURAL_PLAN_CACHE_MAX:
+                _NATURAL_PLAN_CACHE.pop(next(iter(_NATURAL_PLAN_CACHE)))
+            _NATURAL_PLAN_CACHE[natural_key] = (now, natural_info)
+
+    natural_by_sym = {row["symbol"]: row for row in natural_info.get("per_symbol", [])}
     out = gplan.finalize(plans, params.per_class, balance)
+    enriched_per_symbol = []
+    for p in plans:
+        row = p.summary()
+        nat = natural_by_sym.get(p.symbol)
+        if nat:
+            row["natural_eligible"] = nat["eligible_observations"]
+            row["natural_label1"] = nat["label1_count"]
+            row["natural_label0"] = nat["label0_count"]
+            row["natural_label1_pct"] = nat["label1_pct"]
+            row["natural_label0_pct"] = nat["label0_pct"]
+            row["natural_incomplete_horizon"] = nat["incomplete_horizon"]
+            row["natural_invalid_windows"] = nat["invalid_windows"]
+        row["failed"] = p.symbol in failed
+        enriched_per_symbol.append(row)
+
     out.update({
         "ok": True,
         "source": "market_data",
@@ -2499,10 +2954,25 @@ def estimate_generator_counts(config: Dict[str, Any], load_history) -> Dict[str,
         "floor_date": params.floor_date.isoformat() if params.floor_date else None,
         "extend": params.extend,
         "failed_symbols": failed,
-        "per_symbol": [p.summary() for p in plans],
+        "per_symbol": enriched_per_symbol,
+        "natural": natural_info,
+        "sampling": {
+            "balance_mode": out["balance_mode"],
+            "sampling_with_replacement": False,
+            "allows_repeated_observations": False,
+            "augmentation": False,
+            "balancing_strategy": "under_sample_majority" if out["balance_mode"] == "match_minority" else "none",
+            "unique_observations_per_image": 1,
+            "methodology": "LABEL_METHOD_V2",
+            "tie_break": "stop_loss_before_take_profit",
+            "entry_price": "next_bar_open",
+        },
     })
     if params.start_date is not None:
-        cap, _ = run(replace(params, per_class=0, extend=False))
+        if not params.extend and natural_plans is not None:
+            cap = natural_plans
+        else:
+            cap, _ = run(replace(params, per_class=0, extend=False))
         per_class = [
             (min(p.kept_label0, p.kept_label1) if balance != "keep_all" else max(p.kept_label0, p.kept_label1))
             for p in cap
@@ -2670,18 +3140,145 @@ def preview_training_chart(request: ChartPreviewRequest, http_request: Request) 
     }
 
 
-@app.get("/api/training-chart-generator/config/{run_id}")
-async def get_training_chart_generator_config(run_id: str = Depends(require_owned_run)) -> Dict[str, Any]:
-    """Return the saved generator request for this run (for results / history)."""
+def _resolve_generator_run_config(run_id: str) -> Optional[Dict[str, Any]]:
+    """Resolve Generator run settings from trustworthy persisted sources only.
+
+    Source hierarchy (never invents current defaults):
+    1. Recorded ``generator_config.json`` in the run directory.
+    2. Recorded ``pipeline_runs.extra_json["research_job"]["payload"]`` snapshot.
+    3. Partial characteristics derived strictly from persisted ``artifacts/dataset_stats.json``,
+       ``generation_report.json``, or an extracted dataset ``summary.json`` whose
+       ``generator_run_id`` matches ``run_id``.
+    """
     run_dir = get_run_dir(run_id)
     path = os.path.join(run_dir, "generator_config.json")
-    if not os.path.isfile(path):
-        raise HTTPException(status_code=404, detail="No saved configuration for this run")
+    if os.path.isfile(path):
+        try:
+            with open(path, "r") as f:
+                cfg = json.load(f)
+            if isinstance(cfg, dict):
+                return {**cfg, "_metadata_source": "recorded_config"}
+        except (json.JSONDecodeError, OSError) as exc:
+            raise HTTPException(status_code=500, detail=f"Could not read configuration: {exc}") from exc
+
+    # Fallback 1: persisted job request payload in pipeline_runs.extra_json
     try:
-        with open(path, "r") as f:
-            return json.load(f)
-    except (json.JSONDecodeError, OSError) as exc:
-        raise HTTPException(status_code=500, detail=f"Could not read configuration: {exc}") from exc
+        from app.db import SessionLocal
+        from app.models import PipelineRun
+
+        db = SessionLocal()
+        try:
+            row = db.get(PipelineRun, run_id)
+            if row and row.extra_json:
+                extra = json.loads(row.extra_json)
+                payload = (extra.get("research_job") or {}).get("payload") if isinstance(extra, dict) else None
+                if isinstance(payload, dict) and payload:
+                    return {**payload, "_metadata_source": "recorded_run_payload"}
+        finally:
+            db.close()
+    except Exception:  # noqa: BLE001 — fall through to stats/report recovery
+        pass
+
+    # Fallback 2: partial characteristics from persisted stats/report/dataset summary
+    stats = _read_json_dict(os.path.join(run_dir, "artifacts", "dataset_stats.json")) or {}
+    report = _read_json_dict(os.path.join(run_dir, "generation_report.json")) or {}
+    derived: Dict[str, Any] = {}
+    derived_fields: List[str] = []
+
+    breakdown = stats.get("breakdown") if isinstance(stats.get("breakdown"), dict) else {}
+    per_symbol = breakdown.get("per_symbol") if isinstance(breakdown.get("per_symbol"), list) else []
+    syms = [str(item.get("symbol")).strip() for item in per_symbol if isinstance(item, dict) and item.get("symbol")]
+    if syms:
+        derived["symbols"] = ", ".join(syms)
+        derived_fields.append("symbols")
+
+    tf = stats.get("timeframe") or (breakdown.get("period") or {}).get("timeframe")
+    if isinstance(tf, str) and tf.strip():
+        derived["timeframe"] = tf.strip()
+        derived_fields.append("timeframe")
+
+    period = breakdown.get("period") if isinstance(breakdown.get("period"), dict) else {}
+    if period.get("end_date"):
+        derived["referenceEndIso"] = str(period["end_date"])
+        derived_fields.append("referenceEndIso")
+    if period.get("start_date"):
+        derived["trainingStartIso"] = str(period["start_date"])
+        derived_fields.append("trainingStartIso")
+    elif breakdown.get("earliest_observation"):
+        derived["trainingStartIso"] = str(breakdown["earliest_observation"])
+        derived_fields.append("trainingStartIso")
+
+    if isinstance(stats.get("charts_per_label_requested"), int):
+        derived["chartsPerLabel"] = stats["charts_per_label_requested"]
+        derived_fields.append("chartsPerLabel")
+    if isinstance(stats.get("balance_mode"), str) and stats["balance_mode"].strip():
+        derived["balanceMode"] = stats["balance_mode"].strip()
+        derived_fields.append("balanceMode")
+    chart_type = stats.get("chart_type")
+    if isinstance(chart_type, str) and chart_type.strip():
+        derived["useCandles"] = chart_type.strip().lower() in ("candle", "candlestick", "candles")
+        derived_fields.append("useCandles")
+
+    if isinstance(report.get("dataset_name"), str) and report["dataset_name"].strip():
+        derived["datasetName"] = report["dataset_name"].strip()
+        derived_fields.append("datasetName")
+
+    # Check extracted dataset summary matching this generator_run_id (recorded provenance only)
+    if not derived.get("symbols") or not derived.get("datasetName"):
+        try:
+            for _name, ddir_p, _owner in iter_dataset_dirs():
+                summary = _read_json_dict(os.path.join(str(ddir_p), "summary.json")) or {}
+                if str(summary.get("generator_run_id") or "") != run_id or summary.get("kind") == "test":
+                    continue
+                if not derived.get("datasetName") and summary.get("dataset_name"):
+                    derived["datasetName"] = str(summary["dataset_name"])
+                    derived_fields.append("datasetName")
+                if not derived.get("symbols"):
+                    fb = _parse_meta_from_chart_filenames(summary.get("example_filenames") or [])
+                    if fb.get("symbols"):
+                        derived["symbols"] = fb["symbols"]
+                        derived_fields.append("symbols")
+                    if not derived.get("trainingStartIso") and fb.get("period_start"):
+                        derived["trainingStartIso"] = fb["period_start"]
+                        derived_fields.append("trainingStartIso")
+                    if not derived.get("referenceEndIso") and fb.get("period_end"):
+                        derived["referenceEndIso"] = fb["period_end"]
+                        derived_fields.append("referenceEndIso")
+                break
+        except OSError:
+            pass
+
+    if not derived:
+        return None
+
+    expected_keys = (
+        "symbols",
+        "timeframe",
+        "referenceEndIso",
+        "trainingStartIso",
+        "timespanCount",
+        "timespanUnit",
+        "horizonBars",
+        "takeProfitFraction",
+        "stopLossFraction",
+        "imageDimension",
+        "chartsPerLabel",
+        "balanceMode",
+    )
+    missing_fields = [k for k in expected_keys if derived.get(k) is None]
+    derived["_metadata_source"] = "derived_partial"
+    derived["_derived_fields"] = sorted(set(derived_fields))
+    derived["_missing_fields"] = missing_fields
+    return derived
+
+
+@app.get("/api/training-chart-generator/config/{run_id}")
+async def get_training_chart_generator_config(run_id: str = Depends(require_owned_run)) -> Dict[str, Any]:
+    """Return the saved generator request (or trustworthy recovered metadata) for this run."""
+    resolved = _resolve_generator_run_config(run_id)
+    if resolved is None:
+        raise HTTPException(status_code=404, detail="No saved configuration for this run")
+    return resolved
 
 
 @app.get("/api/training-chart-generator/progress/{run_id}")
@@ -2743,6 +3340,44 @@ async def download_training_chart_generator_dataset(run_id: str = Depends(requir
 
     return stream_file_response(zip_path, f"training-dataset-{run_id}.zip", "application/zip")
 
+
+@app.get("/api/training-chart-generator/runs/{run_id}/images")
+async def list_training_chart_images(
+    run_id: str = Depends(require_owned_run),
+    offset: int = Query(0, ge=0, le=1_000_000),
+    limit: int = Query(24, ge=1, le=48),
+    label: Optional[str] = Query(None, max_length=8),
+    symbol: Optional[str] = Query(None, max_length=64),
+):
+    """Page the chart names stored in this run's dataset ZIP. Does not return image bytes."""
+    from app.services.generator_images import list_images
+
+    return await run_in_threadpool(
+        list_images,
+        run_id,
+        offset,
+        limit,
+        label.strip() if label else None,
+        symbol.strip() if symbol else None,
+    )
+
+
+@app.get("/api/training-chart-generator/runs/{run_id}/images/{filename}")
+async def get_training_chart_image(filename: str, run_id: str = Depends(require_owned_run)):
+    """One original chart from the dataset ZIP. Authenticated; not a public object URL."""
+    from app.services.generator_images import read_image
+
+    payload, media = await run_in_threadpool(read_image, run_id, filename)
+    return Response(
+        content=payload,
+        media_type=media,
+        headers={
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
 # Dataset storage
 datasets_dir = str(datasets_root())
 os.makedirs(datasets_dir, exist_ok=True)
@@ -2782,6 +3417,7 @@ async def upload_dataset(
     from app.billing.gates import require_feature
 
     require_feature(uid, "uploads")
+    beta_limits.check_upload_access(uid)
     if generator_run_id:
         assert_cross_owned(uid, run_id=generator_run_id)
 
@@ -2821,19 +3457,149 @@ def finalize_dataset_upload(upload_id: str, http_request: Request, body: Optiona
     body = body or DatasetFinalizeRequest()
     uid = get_current_user_id(http_request)
     require_feature(uid, "uploads")
+    beta_limits.check_upload_access(uid)
     if body.generator_run_id:
         assert_cross_owned(uid, run_id=body.generator_run_id)
     with direct_uploads.adopt_upload(uid, upload_id, "dataset") as (_, local):
         return _ingest_dataset_zip(local, uid, body.source, body.generator_run_id)
 
 
-def _check_zip_members(zip_ref: zipfile.ZipFile) -> None:
+def _png_dimensions(payload: bytes) -> Optional[tuple]:
+    if len(payload) >= 24 and payload[:8] == b"\x89PNG\r\n\x1a\n":
+        width = int.from_bytes(payload[16:20], "big")
+        height = int.from_bytes(payload[20:24], "big")
+        return width, height
+    return None
+
+
+def _webp_dimensions(payload: bytes) -> Optional[tuple]:
+    if len(payload) < 16 or payload[:4] != b"RIFF" or payload[8:12] != b"WEBP":
+        return None
+    offset = 12
+    while offset + 8 <= len(payload):
+        chunk = payload[offset : offset + 4]
+        size = int.from_bytes(payload[offset + 4 : offset + 8], "little")
+        data = payload[offset + 8 : offset + 8 + size]
+        if chunk == b"VP8X" and len(data) >= 10:
+            width = 1 + int.from_bytes(data[4:7], "little")
+            height = 1 + int.from_bytes(data[7:10], "little")
+            return width, height
+        if chunk == b"VP8L" and len(data) >= 5 and data[0] == 0x2F:
+            bits = int.from_bytes(data[1:5], "little")
+            width = (bits & 0x3FFF) + 1
+            height = ((bits >> 14) & 0x3FFF) + 1
+            return width, height
+        if chunk == b"VP8 " and len(data) >= 10 and data[3:6] == b"\x9d\x01\x2a":
+            width = int.from_bytes(data[6:8], "little") & 0x3FFF
+            height = int.from_bytes(data[8:10], "little") & 0x3FFF
+            return width, height
+        offset += 8 + size + (size & 1)
+    return None
+
+
+def _jpeg_dimensions(payload: bytes) -> Optional[tuple]:
+    if len(payload) < 4 or payload[:2] != b"\xff\xd8":
+        return None
+    i = 2
+    while i + 9 < len(payload):
+        if payload[i] != 0xFF:
+            i += 1
+            continue
+        marker = payload[i + 1]
+        if marker in (0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF):
+            height = int.from_bytes(payload[i + 5 : i + 7], "big")
+            width = int.from_bytes(payload[i + 7 : i + 9], "big")
+            return width, height
+        if marker in (0xD8, 0xD9) or marker == 0x01 or 0xD0 <= marker <= 0xD7:
+            i += 2
+            continue
+        if i + 3 >= len(payload):
+            break
+        seglen = int.from_bytes(payload[i + 2 : i + 4], "big")
+        if seglen < 2:
+            break
+        i += 2 + seglen
+    return None
+
+
+def _check_zip_members(zip_ref: zipfile.ZipFile, uid: Optional[str] = None) -> None:
     extracted = sum(info.file_size for info in zip_ref.infolist())
     if extracted > MAX_DATASET_EXTRACTED_BYTES:
         raise HTTPException(
             status_code=413,
             detail=f"Dataset expands to more than {MAX_DATASET_EXTRACTED_BYTES // (1024 * 1024)}MB",
         )
+    image_exts = (".png", ".jpg", ".jpeg", ".webp")
+    unsupported_image_exts = (".gif", ".bmp", ".tif", ".tiff", ".heic", ".heif", ".avif", ".svg")
+    image_members = [
+        info for info in zip_ref.infolist()
+        if not info.is_dir() and info.filename.lower().endswith(image_exts)
+    ]
+    unsupported_members = [
+        info.filename for info in zip_ref.infolist()
+        if not info.is_dir() and info.filename.lower().endswith(unsupported_image_exts)
+    ]
+    if unsupported_members:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "code": "unsupported_image_format",
+                "message": "Dataset uploads may contain PNG, JPEG or WebP images only.",
+            },
+        )
+    from app.services.beta_policy import get_policy
+    from app.services.unlimited import is_unlimited
+    from app.db import SessionLocal
+
+    db = SessionLocal()
+    try:
+        policy = get_policy(db)
+    finally:
+        db.close()
+    cap = int(policy.max_upload_images or policy.max_generated_images or 0)
+    if uid and is_unlimited(uid):
+        cap = 0
+    if cap > 0 and len(image_members) > cap:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "code": "beta_upload_images_limit",
+                "message": f"Uploaded dataset contains {len(image_members):,} images; the limit is {cap:,}.",
+                "requested": len(image_members),
+                "limit": cap,
+            },
+        )
+    dim_cap = int(policy.max_image_dimension or 0)
+    if dim_cap > 0 and image_members and not (uid and is_unlimited(uid)):
+        for member in image_members:
+            name = member.filename.lower()
+            with zip_ref.open(member.filename) as handle:
+                header = handle.read(65536)
+            if name.endswith(".png"):
+                dims = _png_dimensions(header)
+            elif name.endswith((".jpg", ".jpeg")):
+                dims = _jpeg_dimensions(header)
+            elif name.endswith(".webp"):
+                dims = _webp_dimensions(header)
+            else:
+                dims = None
+            if dims is None:
+                raise HTTPException(
+                    status_code=400,
+                    detail={
+                        "code": "image_dimension_unreadable",
+                        "message": "Uploaded image dimensions could not be validated before processing.",
+                    },
+                )
+            if max(dims) > dim_cap:
+                raise HTTPException(
+                    status_code=400,
+                    detail={
+                        "code": "beta_image_dimension_limit",
+                        "message": f"Uploaded images are {dims[0]}x{dims[1]} px; the limit is {dim_cap} px.",
+                        "limit": dim_cap,
+                    },
+                )
 
 
 def _ingest_dataset_zip(
@@ -2844,7 +3610,7 @@ def _ingest_dataset_zip(
 ) -> DatasetUploadResponse:
     try:
         with zipfile.ZipFile(staged_zip, 'r') as zip_ref:
-            _check_zip_members(zip_ref)
+            _check_zip_members(zip_ref, uid)
     except zipfile.BadZipFile:
         raise HTTPException(status_code=400, detail="File is not a valid ZIP archive")
 
@@ -2866,6 +3632,30 @@ def _ingest_dataset_zip(
 
         # Validate and analyze extracted files
         summary = analyze_dataset(images_dir)
+        from app.services.unlimited import is_unlimited as _upload_unlimited
+        from app.services.beta_policy import get_policy as _upload_policy
+        from app.db import SessionLocal as _upload_db
+
+        _db = _upload_db()
+        try:
+            _policy = _upload_policy(_db)
+        finally:
+            _db.close()
+        _cap = int(_policy.max_upload_images or _policy.max_generated_images or 0)
+        if uid and _upload_unlimited(uid):
+            _cap = 0
+        if _cap > 0 and int(summary.get("total_images") or 0) > _cap:
+            if os.path.exists(dataset_dir):
+                shutil.rmtree(dataset_dir)
+            raise HTTPException(
+                status_code=400,
+                detail={
+                    "code": "beta_upload_images_limit",
+                    "message": f"Uploaded dataset contains {int(summary['total_images']):,} images; the limit is {_cap:,}.",
+                    "requested": int(summary["total_images"]),
+                    "limit": _cap,
+                },
+            )
 
         # Save summary
         summary_data = {
@@ -3196,6 +3986,8 @@ _GENERATOR_MIRROR_KEYS = (
     "takeProfitFraction",
     "stopLossFraction",
     "imageDimension",
+    "useSma",
+    "smaLength",
 )
 
 
@@ -3231,6 +4023,10 @@ def _write_trainer_model_metadata(
     }
     if request.dataset_id:
         metadata["dataset_id"] = request.dataset_id
+    if request.validation_source:
+        metadata["validation_source"] = request.validation_source
+    if request.validation_dataset_id:
+        metadata["validation_dataset_id"] = request.validation_dataset_id
     # Prefer the explicit link from the client; otherwise fall back to the provenance
     # recorded in the dataset's summary.json at upload time.
     generator_run_id = request.generator_run_id
@@ -3281,6 +4077,75 @@ async def get_trainer_model_metadata(run_id: str = Depends(require_owned_run)) -
                 metadata.setdefault("generator_config", generator_config)
                 for key, value in _derive_model_fields_from_generator_config(generator_config).items():
                     metadata.setdefault(key, value)
+    # Phase 7: enrich with recorded methodology / selection / economic execution (no fabrication).
+    if isinstance(metadata, dict):
+        from app.services import model_identity
+
+        summary = _read_json_dict(os.path.join(get_run_dir(run_id), "summary.json")) or {}
+        identity = model_identity.identity_block(summary, metadata)
+        metadata.setdefault("identity", identity)
+        for key in (
+            "training_methodology",
+            "selection_metric",
+            "selection_metric_label",
+            "selected_epoch",
+            "selected_metric_value",
+            "prediction_threshold",
+            "validation_source",
+            "validation_dataset_id",
+            "research_retention",
+            "economic_costs",
+            "execution",
+            "architecture",
+        ):
+            if key in identity:
+                metadata.setdefault(key, identity[key])
+        # Prefer live summary values for threshold / costs when present.
+        opts = summary.get("options") if isinstance(summary.get("options"), dict) else {}
+        if opts.get("prediction_threshold") is not None:
+            metadata["prediction_threshold"] = opts["prediction_threshold"]
+        if isinstance(opts.get("economic_costs"), dict):
+            metadata["economic_costs"] = opts["economic_costs"]
+        if isinstance(opts.get("execution"), dict):
+            metadata["execution"] = opts["execution"]
+        metadata["methodology_card"] = model_identity.card_label(identity)
+        research = summary.get("research") if isinstance(summary.get("research"), dict) else None
+        if research:
+            metadata.setdefault("research", {
+                k: research.get(k)
+                for k in ("enabled", "retention", "primary_metric", "criteria", "selections")
+                if research.get(k) is not None
+            })
+        # Mirror recorded input preprocessing / image dimensions from training_config or summary (never fabricated).
+        tcfg = metadata.get("training_config") if isinstance(metadata.get("training_config"), dict) else {}
+        if metadata.get("imageDimension") is None:
+            ih = tcfg.get("image_height") or (summary.get("image_size") or [None])[0]
+            if isinstance(ih, (int, float)) and ih > 0:
+                metadata["imageDimension"] = int(ih)
+        if tcfg.get("input_pipeline") is not None:
+            metadata.setdefault("input_pipeline", tcfg.get("input_pipeline"))
+        if metadata.get("price_adjustment") is None and metadata.get("dataset_id"):
+            try:
+                from app.services import dataset_provenance as dprov
+
+                loc = _locate_dataset_dir(str(metadata["dataset_id"]), lookup_run_owner(run_id), restore=False)
+                if loc:
+                    prov = dprov.load_provenance(Path(loc))
+                    if prov and prov.get("price_adjustment"):
+                        metadata["price_adjustment"] = prov.get("price_adjustment")
+            except Exception:
+                pass
+        try:
+            uid = lookup_run_owner(run_id)
+            ctx = _v2_backtest_context({"trainer_run_id": run_id}, Path("."), uid)
+            from app.services.backtest_engine.pipeline import assess_validation_threshold_prerequisites
+
+            metadata["validation_threshold_prerequisites"] = assess_validation_threshold_prerequisites(ctx)
+        except Exception:
+            metadata["validation_threshold_prerequisites"] = {
+                "ready": False,
+                "reason": "validation threshold prerequisites could not be verified",
+            }
     return metadata
 
 
@@ -3329,6 +4194,14 @@ def _finalize_testdata_from_output(config: Dict[str, Any], run_dir: Path, progre
             with open(results_file, "r") as f:
                 existing = json.load(f)
             if isinstance(existing, dict) and existing.get("dataset_id"):
+                actual = int(existing.get("actual_images") or (existing.get("summary") or {}).get("total_images") or 0)
+                if actual > 0:
+                    try:
+                        from app.services.credits import reconcile_testdata_charge
+
+                        reconcile_testdata_charge(str(run_dir.name), actual)
+                    except Exception:
+                        logger.exception("Testdata credit reconciliation failed for %s", run_dir.name)
                 return existing
         except (json.JSONDecodeError, OSError):
             pass
@@ -3353,7 +4226,7 @@ def _finalize_testdata_from_output(config: Dict[str, Any], run_dir: Path, progre
                 chart_dates.append(parsed[key])
 
     dataset_id = f"dataset_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:8]}"
-    uid = config.get("user_id")
+    uid = lookup_run_owner(run_dir.name) or config.get("user_id")
     dataset_path = dataset_dir_for(dataset_id, uid if isinstance(uid, str) else None)
     dataset_images_path = dataset_path / "images"
     dataset_images_path.mkdir(parents=True, exist_ok=True)
@@ -3399,7 +4272,14 @@ def _finalize_testdata_from_output(config: Dict[str, Any], run_dir: Path, progre
                     "model_id": config.get("model_id"),
                     "training_run_id": config.get("training_run_id"),
                     "generator_run_id": config.get("generator_run_id"),
+                    "experiment_folder_id": config.get("experiment_folder_id"),
                     "source_run_id": run_dir.name if hasattr(run_dir, "name") else None,
+                    "use_candles": config.get("use_candles"),
+                    "span_unit": config.get("span_unit"),
+                    "span_units_count": config.get("span_units_count"),
+                    "img_dim": config.get("img_dim"),
+                    "use_sma": config.get("use_sma"),
+                    "sma_length": config.get("sma_length"),
                     "label_definition": {
                         "horizon_bars": config.get("future_horizon_bars"),
                         "tp_frac": config.get("tp_frac"),
@@ -3427,6 +4307,58 @@ def _finalize_testdata_from_output(config: Dict[str, Any], run_dir: Path, progre
         extra={"source_run_id": run_dir.name},
     )
 
+    # Associate the newly generated test dataset with the intended (or unambiguously inherited) experiment.
+    dataset_assignment: Optional[Dict[str, Any]] = None
+    intended_exp = (str(config.get("experiment_folder_id") or "").strip()) or None
+    try:
+        from app.services import experiment_workspaces as exp_ws
+
+        inherit_refs: List[tuple] = []
+        if hasattr(run_dir, "name") and run_dir.name:
+            inherit_refs.append(("run", str(run_dir.name)))
+        if config.get("training_run_id"):
+            inherit_refs.append(("run", str(config["training_run_id"])))
+            inherit_refs.append(("model", str(config["training_run_id"])))
+        if config.get("model_id"):
+            inherit_refs.append(("model", str(config["model_id"])))
+        target_exp = intended_exp or exp_ws.unambiguous_experiment_id(
+            uid if isinstance(uid, str) else None, inherit_refs
+        )
+        if target_exp:
+            folder = exp_ws.get_folder(uid if isinstance(uid, str) else None, target_exp)
+            if folder and not folder.get("archived") and exp_ws.add_member(
+                uid if isinstance(uid, str) else None, target_exp, "dataset", dataset_id
+            ) is not None:
+                dataset_assignment = {
+                    "status": "ok",
+                    "experiment_folder_id": target_exp,
+                    "intended_folder_id": intended_exp or target_exp,
+                }
+            elif intended_exp:
+                dataset_assignment = {
+                    "status": "failed",
+                    "experiment_folder_id": None,
+                    "intended_folder_id": intended_exp,
+                    "message": (
+                        "Test dataset was generated, but could not be linked to the experiment folder. "
+                        "You can associate it from the experiment panel without regenerating."
+                    ),
+                }
+        else:
+            dataset_assignment = {"status": "skipped", "experiment_folder_id": None, "intended_folder_id": None}
+    except Exception:
+        logger.exception("Could not associate generated test dataset %s with experiment", dataset_id)
+        if intended_exp:
+            dataset_assignment = {
+                "status": "failed",
+                "experiment_folder_id": None,
+                "intended_folder_id": intended_exp,
+                "message": (
+                    "Test dataset was generated, but could not be linked to the experiment folder. "
+                    "You can associate it from the experiment panel without regenerating."
+                ),
+            }
+
     results = {
         "dataset_id": dataset_id,
         "dataset_path": str(dataset_images_path),
@@ -3440,6 +4372,7 @@ def _finalize_testdata_from_output(config: Dict[str, Any], run_dir: Path, progre
         "training_period_end": config.get("training_period_end"),
         "test_period_start": config.get("test_period_start"),
         "test_period_end": config.get("test_period_end"),
+        "experiment_assignment": dataset_assignment,
     }
     with open(results_file, "w") as f:
         json.dump(results, f, indent=2)
@@ -3457,7 +4390,15 @@ def _finalize_testdata_from_output(config: Dict[str, Any], run_dir: Path, progre
         progress_cb("done", 1.0, {
             "message": f"Generated {total_images} labeled images successfully!",
             "dataset_id": dataset_id,
+            "estimated_images": (config.get("estimated_images") if isinstance(config, dict) else None),
+            "actual_images": total_images,
         })
+    try:
+        from app.services.credits import reconcile_testdata_charge
+
+        reconcile_testdata_charge(str(run_dir.name), total_images)
+    except Exception:
+        logger.exception("Testdata credit reconciliation failed for %s", run_dir.name)
     return results
 
 
@@ -3612,20 +4553,52 @@ async def start_trainer(request: TrainerRequest, background_tasks: BackgroundTas
         dataset_images_dir = os.path.join(located, "images") if located else ""
         if not located or not os.path.exists(dataset_images_dir):
             raise HTTPException(status_code=400, detail=f"Dataset {request.dataset_id} not found")
+        from app.services.dataset_provenance import is_test_dataset
+        if is_test_dataset(located):
+            raise HTTPException(
+                status_code=422,
+                detail="This dataset is designated as an independent test set and cannot be used for model training. Choose a training dataset and reserve test sets for Backtester.",
+            )
         training_folder = dataset_images_dir
     elif request.folder_name:
-        if AUTH_REQUIRED:
+        from app.services.first_model_library import is_shared_first_model_images_path
+
+        # Homepage beginner launch may point at a platform shared dataset under
+        # backend/shared/first_model/datasets/<id>/images. All other folder_name
+        # paths stay blocked when auth is required.
+        if AUTH_REQUIRED and not is_shared_first_model_images_path(request.folder_name):
             raise HTTPException(status_code=404, detail="Dataset not found")
-        # Legacy support when auth is off (cloud pre-cutover)
         training_folder = request.folder_name
     else:
         raise HTTPException(status_code=400, detail="Either dataset_id or folder_name must be provided")
+
+    val_images = _resolve_validation_images(request, uid)
+    eff_epochs = 30 if request.use_standard_config else int(request.epochs or 30)
+    eff_img_dim = max(int(request.image_height or 224), int(request.image_width or 224))
+    beta_limits.check_trainer(
+        uid,
+        training_images=_count_dataset_images(training_folder),
+        validation_images=_count_dataset_images(val_images) if val_images else 0,
+        epochs=eff_epochs,
+        image_dimension=eff_img_dim,
+        tool="improve" if getattr(request, "parent_run_id", None) else "trainer",
+    )
 
     # Register only once the request is valid: registration may charge credits.
     register_run(
         run_id, "trainer", f"/tools/trainer/runs/{run_id}", user_id=uid,
         price=_trainer_price(request, training_folder), http_request=http_request,
         params=_request_params(request),
+    )
+    _inherit: List[tuple] = []
+    if request.dataset_id:
+        _inherit.append(("dataset", request.dataset_id))
+    if request.validation_dataset_id:
+        _inherit.append(("dataset", request.validation_dataset_id))
+    if request.generator_run_id:
+        _inherit.append(("run", request.generator_run_id))
+    trainer_assignment = _assign_run_to_experiment_folder(
+        uid, run_id, experiment_folder_id=request.experiment_folder_id, inherit_from=_inherit
     )
 
     run_dir = Path(get_run_dir(run_id))
@@ -3634,6 +4607,10 @@ async def start_trainer(request: TrainerRequest, background_tasks: BackgroundTas
     # Create config with resolved folder
     trainer_config = {**_trainer_config(request), **_label_window_settings(request, uid)}
     trainer_config["folder_name"] = training_folder
+    if val_images:
+        trainer_config["validation_dataset_path"] = val_images
+        trainer_config["validation_source"] = "external_dataset"
+        trainer_config["validation_dataset_id"] = request.validation_dataset_id
 
     # Persist model/training metadata next to the artifacts (no fabricated values:
     # generator-derived fields are only included when the generator config is found on disk).
@@ -3697,8 +4674,29 @@ async def start_trainer(request: TrainerRequest, background_tasks: BackgroundTas
         update_run_progress(run_id, percent / 100.0, phase, message)
 
     def run_trainer_safe():
+        from app.config import TRAINER_CHECKPOINTS
+
+        trainer_kwargs: Dict[str, Any] = {"cancel_event": cancel_event}
+        # In-process local recovery checkpoints (same format as job workers). API kill still
+        # loses the live process; checkpoints enable an explicit resume after switching to
+        # local_process, or a clearly labelled retry when job mode is unavailable.
+        if TRAINER_CHECKPOINTS:
+            ckpt_dir = run_dir / "checkpoint"
+
+            def _on_saved(_directory, state):
+                try:
+                    trainer_jobs.store_checkpoint(run_id, uid, ckpt_dir, state)
+                except Exception:
+                    logger.exception("Could not record local checkpoint for %s", run_id)
+
+            trainer_kwargs["checkpoint"] = {
+                "dir": ckpt_dir,
+                "run_id": run_id,
+                "user_id": uid,
+                "on_saved": _on_saved,
+            }
         try:
-            run_trainer(trainer_config, run_dir, progress_callback, cancel_event=cancel_event)
+            run_trainer(trainer_config, run_dir, progress_callback, **trainer_kwargs)
             trainer_runs[run_id]["status"] = "done"
             # Finalize the global registry + on-disk manifest (progress callbacks never
             # carry a terminal status, so without this the manifest stays "running").
@@ -3727,7 +4725,7 @@ async def start_trainer(request: TrainerRequest, background_tasks: BackgroundTas
     # Start training in background
     background_tasks.add_task(run_trainer_safe)
 
-    return RunResponse(run_id=run_id)
+    return RunResponse(run_id=run_id, experiment_assignment=trainer_assignment)
 
 
 def _experiment_record(raw: Any, uid: Optional[str]) -> Dict[str, Any]:
@@ -3974,6 +4972,10 @@ def _validate_training_options(request: TrainerRequest) -> None:
         raise HTTPException(status_code=400, detail=f"{arch.label} has no pretrained weights; train it from scratch")
     if request.validation_method not in (None, "random", "chronological"):
         raise HTTPException(status_code=400, detail="validation_method must be 'random' or 'chronological'")
+    if request.validation_source not in (None, "internal", "external_dataset"):
+        raise HTTPException(status_code=400, detail="validation_source must be 'internal' or 'external_dataset'")
+    if request.validation_source == "external_dataset" and not request.validation_dataset_id:
+        raise HTTPException(status_code=400, detail="validation_dataset_id is required for external validation")
     if request.input_pipeline not in (None, "files", "shards"):
         raise HTTPException(status_code=400, detail="input_pipeline must be 'files' or 'shards'")
     if request.embargo_days is not None and not 0 <= request.embargo_days <= 3650:
@@ -3982,6 +4984,25 @@ def _validate_training_options(request: TrainerRequest) -> None:
         raise HTTPException(status_code=400, detail="accelerator must be 'cpu' or 'gpu'")
     if request.accelerator == "gpu" and not (trainer_jobs.job_mode_enabled() and trainer_jobs.gpu_enabled()):
         raise HTTPException(status_code=409, detail="GPU training is not available on this server")
+
+
+def _resolve_validation_images(request: "TrainerRequest", uid: Optional[str]) -> Optional[str]:
+    """Images folder for a separate validation dataset, or None when validation is internal."""
+    if (request.validation_source or "internal") != "external_dataset":
+        return None
+    if not request.validation_dataset_id:
+        raise HTTPException(status_code=400, detail="validation_dataset_id is required for external validation")
+    if request.dataset_id and request.validation_dataset_id == request.dataset_id:
+        raise HTTPException(
+            status_code=400,
+            detail="The validation dataset must be different from the training dataset",
+        )
+    assert_cross_owned(uid, dataset_id=request.validation_dataset_id)
+    located = _locate_dataset_dir(request.validation_dataset_id, uid)
+    images_dir = os.path.join(located, "images") if located else ""
+    if not located or not os.path.isdir(images_dir):
+        raise HTTPException(status_code=400, detail=f"Validation dataset {request.validation_dataset_id} not found")
+    return images_dir
 
 
 @app.get("/trainer/architectures")
@@ -4000,10 +5021,12 @@ async def list_trainer_architectures():
 @app.post("/trainer/split-preview")
 async def trainer_split_preview(body: SplitPreviewRequest, http_request: Request):
     """Partitions a run with these settings would use: counts, label distributions, periods and
-    purged charts. The same code splits the data at training time (runners/data_split.py)."""
+    purged charts. The same code splits the data at training time (runners/data_split.py /
+    runners/validation_dataset.py)."""
     from starlette.concurrency import run_in_threadpool
 
     from runners import data_split
+    from runners import validation_dataset as vds
 
     uid = get_current_user_id(http_request)
     assert_cross_owned(uid, dataset_id=body.dataset_id)
@@ -4023,6 +5046,77 @@ async def trainer_split_preview(body: SplitPreviewRequest, http_request: Request
         ),
         uid,
     )
+    source = body.validation_source or "internal"
+    if source == "external_dataset":
+        if not body.validation_dataset_id:
+            return {"ok": False, "error": "Choose a separate validation dataset.", "label_window": window}
+        if body.validation_dataset_id == body.dataset_id:
+            return {
+                "ok": False,
+                "error": "The validation dataset must be different from the training dataset.",
+                "label_window": window,
+            }
+        assert_cross_owned(uid, dataset_id=body.validation_dataset_id)
+        val_located = _locate_dataset_dir(body.validation_dataset_id, uid)
+        val_images = os.path.join(val_located, "images") if val_located else ""
+        if not val_located or not os.path.isdir(val_images):
+            return {"ok": False, "error": "Validation dataset not found.", "label_window": window}
+        try:
+            plan, ext_meta = await run_in_threadpool(
+                lambda: vds.plan_external_validation(
+                    images_dir,
+                    val_images,
+                    horizon_bars=window.get("label_horizon_bars"),
+                    timeframe=window.get("label_timeframe"),
+                    test_fraction=float(body.test_fraction or 0.0),
+                    seed=7 if body.random_seed is None else int(body.random_seed),
+                    purge_chart_windows=True if body.purge_chart_windows is None else bool(body.purge_chart_windows),
+                    embargo_bars=int(body.embargo_bars or 0),
+                    require_compatible=True,
+                )
+            )
+        except (data_split.SplitError, vds.ValidationDatasetError) as exc:
+            return {"ok": False, "error": str(exc), "label_window": window}
+        return {
+            "ok": True,
+            "plan": plan.summary(),
+            "label_window": window,
+            "validation_source": "external_dataset",
+            "validation_dataset_id": body.validation_dataset_id,
+            "external_validation": {
+                k: v for k, v in ext_meta.items() if k != "compatibility"
+            },
+            "compatibility": {
+                "compatible": (ext_meta.get("compatibility") or {}).get("compatible"),
+                "reason": (ext_meta.get("compatibility") or {}).get("reason"),
+                "mismatches": (ext_meta.get("compatibility") or {}).get("mismatches"),
+                "warnings": (ext_meta.get("compatibility") or {}).get("warnings"),
+                "symbol_universe": (ext_meta.get("compatibility") or {}).get("symbol_universe"),
+                "natural_stream": (ext_meta.get("compatibility") or {}).get("natural_stream"),
+                "economic_readiness": (ext_meta.get("compatibility") or {}).get("economic_readiness"),
+                "train": {
+                    "decision_period": (ext_meta.get("compatibility") or {}).get("train", {}).get("decision_period"),
+                    "symbols": (ext_meta.get("compatibility") or {}).get("train", {}).get("symbols"),
+                    "label_counts": (ext_meta.get("compatibility") or {}).get("train", {}).get("label_counts"),
+                    "n_sample_records": (ext_meta.get("compatibility") or {}).get("train", {}).get("n_sample_records"),
+                    "missing_metadata": (ext_meta.get("compatibility") or {}).get("train", {}).get("missing_metadata"),
+                    "config_sha256": (ext_meta.get("compatibility") or {}).get("train", {}).get("config_sha256"),
+                },
+                "validation": {
+                    "decision_period": (ext_meta.get("compatibility") or {}).get("validation", {}).get("decision_period"),
+                    "symbols": (ext_meta.get("compatibility") or {}).get("validation", {}).get("symbols"),
+                    "label_counts": (ext_meta.get("compatibility") or {}).get("validation", {}).get("label_counts"),
+                    "n_sample_records": (ext_meta.get("compatibility") or {}).get("validation", {}).get("n_sample_records"),
+                    "missing_metadata": (ext_meta.get("compatibility") or {}).get("validation", {}).get("missing_metadata"),
+                    "config_sha256": (ext_meta.get("compatibility") or {}).get("validation", {}).get("config_sha256"),
+                    "natural_stream": (ext_meta.get("compatibility") or {}).get("validation", {}).get("natural_stream"),
+                    "economic_readiness": (ext_meta.get("compatibility") or {}).get("validation", {}).get(
+                        "economic_readiness"
+                    ),
+                },
+            },
+        }
+
     method = body.validation_method or "chronological"
     try:
         plan = await run_in_threadpool(
@@ -4039,25 +5133,34 @@ async def trainer_split_preview(body: SplitPreviewRequest, http_request: Request
             )
         )
     except data_split.SplitError as exc:
-        return {"ok": False, "error": str(exc), "label_window": window}
-    return {"ok": True, "plan": plan.summary(), "label_window": window}
+        return {"ok": False, "error": str(exc), "label_window": window, "validation_source": "internal"}
+    return {"ok": True, "plan": plan.summary(), "label_window": window, "validation_source": "internal"}
 
 
 @app.post("/trainer/runs/{run_id}/resume")
 async def resume_trainer_run(run_id: str = Depends(require_owned_run)):
-    """Continue a failed or cancelled cloud run from its last epoch checkpoint (same run, same
-    configuration). Starting again from scratch is a new run."""
+    """Continue a failed, interrupted or cancelled job-mode run from its last epoch checkpoint
+    (same run id, same configuration, remaining epochs only). Starting again from scratch is a new run."""
     from starlette.concurrency import run_in_threadpool
 
     from app.billing.gates import require_feature
 
-    require_feature(lookup_run_owner(run_id), "research.run")
+    owner = lookup_run_owner(run_id)
+    require_feature(owner, "research.run")
+    beta_limits.check_tool_submission(owner, tool="trainer")
     if not trainer_jobs.job_mode_enabled():
-        raise HTTPException(status_code=409, detail="Resuming needs cloud training jobs")
+        raise HTTPException(
+            status_code=409,
+            detail="Resuming needs TRAINER_EXECUTION=local_process (local) or cloud_run_job",
+        )
     ok, detail = await run_in_threadpool(trainer_jobs.requeue_for_resume, run_id)
     if not ok:
         raise HTTPException(status_code=409, detail=detail)
-    return {"run_id": run_id, "status": "queued" if detail == "queued" else "starting"}
+    return {
+        "run_id": run_id,
+        "status": "queued" if detail == "queued" else "starting",
+        "continuation_mode": "approximate",
+    }
 
 
 def _request_params(request: BaseModel) -> Dict[str, Any]:
@@ -4082,28 +5185,76 @@ def _trainer_price(request: TrainerRequest, images_dir: Optional[str]):
 async def _start_trainer_job(
     request: TrainerRequest, uid: Optional[str], http_request: Optional[Request] = None
 ) -> RunResponse:
-    """Queue the run and start the training Cloud Run Job. TensorFlow is not loaded here."""
+    """Queue the run and start a training worker (local_process or Cloud Run Job). No TF in the API."""
     from starlette.concurrency import run_in_threadpool
 
     from app.services.durable_outputs import publish_dataset_dir
 
     if not uid or not is_user_uuid(uid):
-        raise HTTPException(status_code=400, detail="Cloud training requires a signed-in user")
+        raise HTTPException(status_code=400, detail="Job-mode training requires a signed-in user")
     if not request.dataset_id:
-        raise HTTPException(status_code=400, detail="Cloud training requires a dataset_id")
+        raise HTTPException(status_code=400, detail="Job-mode training requires a dataset_id")
+    if request.accelerator == "gpu" and trainer_jobs.local_process_mode():
+        raise HTTPException(status_code=400, detail="GPU training is not available with local_process on this machine")
     located = _locate_dataset_dir(request.dataset_id, uid)
     images_dir = os.path.join(located, "images") if located else ""
     if not located or not os.path.isdir(images_dir):
         raise HTTPException(status_code=400, detail=f"Dataset {request.dataset_id} not found")
+    from app.services.dataset_provenance import is_test_dataset
+    if is_test_dataset(located):
+        raise HTTPException(
+            status_code=422,
+            detail="This dataset is designated as an independent test set and cannot be used for model training. Choose a training dataset and reserve test sets for Backtester.",
+        )
+    val_images = _resolve_validation_images(request, uid)
+    epochs = 30 if request.use_standard_config else request.epochs
+    eff_img_dim = max(int(request.image_height or 224), int(request.image_width or 224))
+    train_img_count = _count_dataset_images(images_dir)
+    val_img_count = _count_dataset_images(val_images) if val_images else 0
+    # BETA-01: Enforce admission, concurrency, epochs, and combined train+val image cap
+    # BEFORE publishing datasets to durable storage or allocating worker jobs.
+    beta_limits.check_trainer(
+        uid,
+        training_images=train_img_count,
+        validation_images=val_img_count,
+        epochs=int(epochs or 30),
+        image_dimension=eff_img_dim,
+        tool="improve" if getattr(request, "parent_run_id", None) else "trainer",
+    )
+    # Ensure an ownership row exists for local disk datasets (registry may be SQLite-only).
+    if APP_PROFILE == "local":
+        record_user_dataset(request.dataset_id, uid, source="local_disk", kind="training", path=located)
     stored, err = trainer_jobs.dataset_is_stored(request.dataset_id, uid)
     if not stored:
         ok, publish_err = await run_in_threadpool(publish_dataset_dir, request.dataset_id, uid, Path(located))
         stored, err = trainer_jobs.dataset_is_stored(request.dataset_id, uid) if ok else (False, publish_err)
+    # Local: images on disk are enough even if durable metadata could not be written.
+    if not stored and APP_PROFILE == "local" and os.path.isdir(images_dir):
+        stored, err = True, ""
     if not stored:
         raise HTTPException(status_code=409, detail=err)
-    epochs = 30 if request.use_standard_config else request.epochs
+    if val_images and request.validation_dataset_id:
+        val_located = _locate_dataset_dir(request.validation_dataset_id, uid)
+        if APP_PROFILE == "local" and val_located:
+            record_user_dataset(
+                request.validation_dataset_id, uid, source="local_disk", kind="validation", path=val_located
+            )
+        val_stored, val_err = trainer_jobs.dataset_is_stored(request.validation_dataset_id, uid)
+        if not val_stored and val_located:
+            ok, publish_err = await run_in_threadpool(
+                publish_dataset_dir, request.validation_dataset_id, uid, Path(val_located)
+            )
+            val_stored, val_err = (
+                trainer_jobs.dataset_is_stored(request.validation_dataset_id, uid)
+                if ok
+                else (False, publish_err)
+            )
+        if not val_stored and APP_PROFILE == "local" and val_images:
+            val_stored, val_err = True, ""
+        if not val_stored:
+            raise HTTPException(status_code=409, detail=val_err or "Validation dataset is not stored durably")
     refusal = await run_in_threadpool(
-        trainer_jobs.queue_admission_error, uid, _count_dataset_images(images_dir), epochs
+        trainer_jobs.queue_admission_error, uid, train_img_count + val_img_count, epochs
     )
     if refusal:
         raise HTTPException(status_code=429, detail=refusal)
@@ -4114,18 +5265,45 @@ async def _start_trainer_job(
         price=_trainer_price(request, images_dir), http_request=http_request,
         params=_request_params(request),
     )
+    _job_inherit: List[tuple] = []
+    if request.dataset_id:
+        _job_inherit.append(("dataset", request.dataset_id))
+    if request.validation_dataset_id:
+        _job_inherit.append(("dataset", request.validation_dataset_id))
+    if request.generator_run_id:
+        _job_inherit.append(("run", request.generator_run_id))
+    job_assignment = _assign_run_to_experiment_folder(
+        uid, run_id, experiment_folder_id=request.experiment_folder_id, inherit_from=_job_inherit
+    )
     # The job owns progress; a cached registry entry here would hide its updates.
     all_runs.pop(run_id, None)
     trainer_config = {**_trainer_config(request), **_label_window_settings(request, uid)}
     trainer_config["folder_name"] = images_dir
-    metadata = _write_trainer_model_metadata(run_id, request, trainer_config)
-    trainer_jobs.save_job_payload(
-        run_id, trainer_config, request.dataset_id, metadata, accelerator=request.accelerator or "cpu"
-    )
-    ok, detail = await run_in_threadpool(trainer_jobs.submit, run_id, uid)
+    if val_images:
+        trainer_config["validation_dataset_path"] = val_images
+        trainer_config["validation_source"] = "external_dataset"
+        trainer_config["validation_dataset_id"] = request.validation_dataset_id
+    try:
+        metadata = _write_trainer_model_metadata(run_id, request, trainer_config)
+        trainer_jobs.save_job_payload(
+            run_id, trainer_config, request.dataset_id, metadata, accelerator=request.accelerator or "cpu"
+        )
+        ok, detail = await run_in_threadpool(trainer_jobs.submit, run_id, uid)
+    except Exception as exc:
+        update_pipeline_run_state(
+            run_id,
+            status="failed",
+            progress=0.0,
+            stage="error",
+            message=f"Could not enqueue training job: {exc}"[:500],
+        )
+        raise HTTPException(
+            status_code=503,
+            detail={"code": "worker_unavailable", "message": f"Could not enqueue training job: {exc}"[:500], "run_id": run_id},
+        ) from exc
     if not ok:
         raise HTTPException(status_code=503, detail=detail)
-    return RunResponse(run_id=run_id)
+    return RunResponse(run_id=run_id, experiment_assignment=job_assignment)
 
 
 @app.post("/trainer/runs/{run_id}/cancel")
@@ -4189,6 +5367,10 @@ async def get_trainer_progress(run_id: str = Depends(require_owned_run)):
             worker_timings=job_view.get("worker_timings") or None,
         )
         session["resumable_from_epoch"] = job_view.get("resumable_from_epoch")
+        if job_view.get("resumable_from_epoch"):
+            session["continuation_mode"] = "approximate"
+        elif job_view["status"] in ("failed", "cancelled"):
+            session["retry_only"] = True
         session["queue"] = (job_view.get("progress") or {}).get("queue")
         return TrainerProgressResponse(
             status=job_view["status"],
@@ -4210,7 +5392,10 @@ async def get_trainer_progress(run_id: str = Depends(require_owned_run)):
     elif db_status in ("failed", "interrupted"):
         message = (row or {}).get("error_summary") or (row or {}).get("message") or "Training failed"
         if db_status == "interrupted":
-            message = "Training stopped because the server restarted before it finished."
+            message = (
+                "Training stopped because the API process exited before this worker finished. "
+                "If a recovery checkpoint exists, use Resume to continue from the last completed epoch."
+            )
         status, progress = "failed", {"phase": "error", "percent": 0, "message": message}
     elif db_status == "cancelled":
         status, progress = "cancelled", {"phase": "cancelled", "percent": 0, "message": "Training cancelled"}
@@ -4237,6 +5422,13 @@ async def get_trainer_progress(run_id: str = Depends(require_owned_run)):
         dataset_summary=_trainer_dataset_summary(run_dir) if has_dir else None,
         worker_active=False if status != "running" else None,
     )
+    if status in ("failed", "cancelled") and db_status in ("failed", "interrupted", "cancelled"):
+        owner = (row or {}).get("user_id") or lookup_run_owner(run_id)
+        session["resumable_from_epoch"] = trainer_jobs.disk_checkpoint_epochs(run_id, owner)
+        if session.get("resumable_from_epoch"):
+            session["continuation_mode"] = "approximate"
+        else:
+            session["retry_only"] = True
     history = session.get("history") or []
     return TrainerProgressResponse(
         status=status,
@@ -4325,6 +5517,348 @@ async def download_trainer_model(run_id: str = Depends(require_owned_run)):
     return stream_file_response(model_path, os.path.basename(download_name))
 
 
+@app.get("/trainer/runs/{run_id}/research")
+async def trainer_research_summary(run_id: str = Depends(require_owned_run)):
+    """Research checkpoint index + selections for a finished (or in-progress) run."""
+    from runners import research_mode as research_mod
+
+    run_dir = Path(get_run_dir(run_id))
+    if not run_dir.is_dir():
+        raise HTTPException(status_code=404, detail="Trainer run not found")
+    summary = _read_json_dict(str(run_dir / "summary.json")) or {}
+    index = research_mod.load_index(run_dir) or {}
+    research = summary.get("research") if isinstance(summary.get("research"), dict) else {}
+    return {
+        "run_id": run_id,
+        "research": research,
+        "index": {
+            "retention": index.get("retention"),
+            "criteria": index.get("criteria"),
+            "primary_metric": index.get("primary_metric"),
+            "selections": index.get("selections") or research.get("selections"),
+            "checkpoints": index.get("checkpoints") or research.get("checkpoints"),
+            "predictions_epochs": sorted(
+                int(k) for k in (index.get("predictions") or {}) if str(k).isdigit()
+            ),
+        },
+        "available_weight_epochs": sorted(research_mod.available_weight_epochs(run_dir)),
+    }
+
+
+@app.get("/trainer/runs/{run_id}/research/export")
+async def trainer_research_export(
+    run_id: str = Depends(require_owned_run),
+    export_format: str = "json",
+):
+    """CSV or JSON export of research configuration, selections, index and per-epoch metrics (no weights)."""
+    from runners import research_mode as research_mod
+
+    run_dir = Path(get_run_dir(run_id))
+    if not run_dir.is_dir():
+        raise HTTPException(status_code=404, detail="Trainer run not found")
+    summary = _read_json_dict(str(run_dir / "summary.json")) or {}
+    meta = _read_json_dict(str(run_dir / "model_metadata.json")) or {}
+    index = research_mod.load_index(run_dir) or {}
+    history = trainer_session.normalize_history(
+        trainer_session.disk_history(str(run_dir)),
+        val_samples=summary.get("val_samples") if isinstance(summary.get("val_samples"), int) else None,
+    )
+    research = summary.get("research") if isinstance(summary.get("research"), dict) else {}
+    selections = (index.get("selections") or research.get("selections") or {})
+    fmt = (export_format or "json").strip().lower()
+    if fmt == "csv":
+        import csv
+        import io
+
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow(
+            [
+                "epoch",
+                "val_loss",
+                "val_accuracy",
+                "val_precision",
+                "val_f1",
+                "val_auc",
+                "val_pr_auc",
+                "val_balanced_accuracy",
+                "val_asv",
+                "val_vtr",
+                "val_positive_predictions",
+                "val_positive_signals",
+                "val_vtr_executed_trades",
+            ]
+        )
+        for row in history:
+            writer.writerow(
+                [
+                    row.get("epoch"),
+                    row.get("val_loss"),
+                    row.get("val_accuracy"),
+                    row.get("val_precision"),
+                    row.get("val_f1"),
+                    row.get("val_auc"),
+                    row.get("val_pr_auc"),
+                    row.get("val_balanced_accuracy"),
+                    row.get("val_asv"),
+                    row.get("val_vtr"),
+                    row.get("val_positive_predictions"),
+                    row.get("val_positive_signals"),
+                    row.get("val_vtr_executed_trades"),
+                ]
+            )
+        writer.writerow([])
+        writer.writerow(["criterion", "status", "epoch", "value", "primary", "reason"])
+        for metric, sel in selections.items():
+            if not isinstance(sel, dict):
+                continue
+            writer.writerow(
+                [
+                    metric,
+                    sel.get("status"),
+                    sel.get("epoch"),
+                    sel.get("value"),
+                    sel.get("primary"),
+                    sel.get("reason"),
+                ]
+            )
+        out = run_dir / "research" / "research_export.csv"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(buf.getvalue(), encoding="utf-8")
+        return stream_file_response(str(out), f"training_{run_id}_research.csv")
+
+    payload = {
+        "export_version": 1,
+        "run_id": run_id,
+        "training_methodology": summary.get("training_methodology") or (summary.get("options") or {}).get("training_methodology"),
+        "options": summary.get("options"),
+        "training_config": meta.get("training_config"),
+        "research": research,
+        "checkpoint_index": {
+            k: index.get(k)
+            for k in (
+                "version",
+                "retention",
+                "primary_metric",
+                "criteria",
+                "selections",
+                "checkpoints",
+                "predictions",
+                "architecture",
+                "manifest_sha256",
+            )
+            if k in index
+        },
+        "history": history,
+        "reproducibility": summary.get("reproducibility"),
+        "asv": summary.get("asv"),
+        "vtr": summary.get("vtr"),
+        "note": "Weights artifacts are not bundled; download predictions separately if needed.",
+    }
+    out = run_dir / "research" / "research_export.json"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(payload, indent=2, default=str), encoding="utf-8")
+    return stream_file_response(str(out), f"training_{run_id}_research.json")
+
+
+@app.get("/trainer/runs/{run_id}/research/predictions/{epoch}")
+async def trainer_research_predictions(epoch: int, run_id: str = Depends(require_owned_run)):
+    from runners import research_mode as research_mod
+
+    run_dir = Path(get_run_dir(run_id))
+    path = research_mod.predictions_path(run_dir, int(epoch))
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail=f"No research predictions for epoch {epoch}")
+    return stream_file_response(str(path), f"training_{run_id}_epoch_{epoch:04d}_predictions.json.gz")
+
+
+class ResearchMaterializeRequest(BaseModel):
+    epoch: int
+    criterion: Optional[str] = None
+    model_name: Optional[str] = None
+
+
+@app.post("/trainer/runs/{run_id}/research/materialize")
+async def trainer_research_materialize(body: ResearchMaterializeRequest, run_id: str = Depends(require_owned_run)):
+    """Materialise a retained research checkpoint as an ordinary .keras model with lineage."""
+    from runners import research_mode as research_mod
+    from runners.cnn_architectures import build_model as build_arch
+
+    run_dir = Path(get_run_dir(run_id))
+    if not run_dir.is_dir():
+        raise HTTPException(status_code=404, detail="Trainer run not found")
+    if int(body.epoch) not in research_mod.available_weight_epochs(run_dir):
+        raise HTTPException(
+            status_code=404,
+            detail=(
+                f"Weights for epoch {body.epoch} are unavailable under the current research retention policy. "
+                "Efficient mode only keeps best epochs for selected criteria; Full mode keeps every completed epoch."
+            ),
+        )
+    summary = _read_json_dict(str(run_dir / "summary.json")) or {}
+    meta = _read_json_dict(str(run_dir / "model_metadata.json")) or {}
+    cfg = meta.get("training_config") if isinstance(meta.get("training_config"), dict) else {}
+    opts = summary.get("options") if isinstance(summary.get("options"), dict) else {}
+    arch_id = (summary.get("model") or {}).get("architecture") or cfg.get("architecture") or "original_v1"
+    img = cfg.get("image_height") or 224
+    img_w = cfg.get("image_width") or img
+    derived_name = body.model_name or f"{Path(str(meta.get('model_name') or 'model')).stem}_e{int(body.epoch):04d}.keras"
+    if not str(derived_name).lower().endswith(".keras"):
+        derived_name = f"{derived_name}.keras"
+    out_dir = run_dir / "research" / "materialized"
+    out_path = out_dir / Path(derived_name).name
+
+    def _build():
+        return build_arch(str(arch_id), (int(img), int(img_w)))
+
+    criterion = body.criterion or (opts.get("selection_metric"))
+    selection_value = None
+    research = summary.get("research") if isinstance(summary.get("research"), dict) else {}
+    selections = research.get("selections") if isinstance(research.get("selections"), dict) else {}
+    if criterion and isinstance(selections.get(criterion), dict):
+        selection_value = selections[criterion].get("value")
+    if selection_value is None:
+        # Fall back to per-epoch history for this epoch (recorded values only).
+        for row in trainer_session.disk_history(str(run_dir)) or []:
+            if isinstance(row, dict) and row.get("epoch") == int(body.epoch) and criterion:
+                selection_value = row.get(criterion)
+                break
+
+    try:
+        lineage = research_mod.materialize_checkpoint(
+            run_dir,
+            int(body.epoch),
+            build_model_fn=_build,
+            output_path=out_path,
+            lineage={
+                "parent_research_run_id": run_id,
+                "source_checkpoint_epoch": int(body.epoch),
+                "selection_criterion": criterion,
+                "selection_metric_value": selection_value,
+                "original_training_methodology": summary.get("training_methodology") or opts.get("training_methodology"),
+                "prediction_threshold": opts.get("prediction_threshold"),
+                "economic_costs": opts.get("economic_costs"),
+                "execution": opts.get("execution"),
+                "dataset_id": meta.get("dataset_id") or cfg.get("dataset_id"),
+                "validation_dataset_id": opts.get("validation_dataset_id") or cfg.get("validation_dataset_id"),
+                "architecture": arch_id,
+                "image_size": [int(img), int(img_w)],
+                "training_objective": opts.get("training_objective") or "binary_crossentropy",
+            },
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=500, detail=f"Materialisation failed: {exc}") from exc
+
+    from app.services import model_identity
+
+    identity = model_identity.identity_block(summary, meta, research_lineage=lineage)
+    companion = {
+        "schema_version": 1,
+        "source": "research_materialized",
+        "training_run_id": run_id,
+        "model_name": out_path.name,
+        "created_at": time.time(),
+        "identity": identity,
+        "research_lineage": identity.get("research_lineage"),
+        "training_methodology": identity.get("training_methodology"),
+        "selection_metric": identity.get("selection_metric"),
+        "prediction_threshold": identity.get("prediction_threshold"),
+        "economic_costs": identity.get("economic_costs") or opts.get("economic_costs"),
+        "execution": identity.get("execution") or opts.get("execution"),
+        "dataset_id": meta.get("dataset_id"),
+        "validation_dataset_id": opts.get("validation_dataset_id"),
+        "training_config": meta.get("training_config"),
+        "generator_run_id": meta.get("generator_run_id"),
+        "generator_config": meta.get("generator_config"),
+    }
+    for key in ("symbols", "timeframe", "takeProfitFraction", "stopLossFraction", "horizonBars", "imageDimension"):
+        if meta.get(key) is not None:
+            companion[key] = meta[key]
+    try:
+        (out_path.with_suffix(out_path.suffix + ".metadata.json")).write_text(
+            json.dumps(companion, indent=2, default=str), encoding="utf-8"
+        )
+    except OSError:
+        pass
+
+    library_id = f"{run_id}.e{int(body.epoch):04d}"
+    return {
+        "status": "ok",
+        "run_id": run_id,
+        "epoch": int(body.epoch),
+        "model_path": str(out_path),
+        "model_name": out_path.name,
+        "library_model_id": library_id,
+        "download_url": f"/trainer/runs/{run_id}/research/materialized/{out_path.name}",
+        "backtester_hint": {
+            "trainer_run_id": run_id,
+            "research_epoch": int(body.epoch),
+            "research_model": out_path.name,
+            "research_criterion": criterion,
+        },
+        "lineage": lineage,
+        "identity": identity,
+    }
+
+
+@app.get("/trainer/runs/{run_id}/research/materialized/{filename}")
+async def download_research_materialized(filename: str, run_id: str = Depends(require_owned_run)):
+    run_dir = Path(get_run_dir(run_id))
+    path = run_dir / "research" / "materialized" / Path(filename).name
+    if not path.is_file() or not str(path.name).lower().endswith((".keras", ".h5")):
+        raise HTTPException(status_code=404, detail="Materialised model not found")
+    return stream_file_response(str(path), path.name)
+
+
+class ResearchRetrospectiveRequest(BaseModel):
+    metric: str
+    prediction_threshold: Optional[float] = None
+
+
+@app.post("/trainer/runs/{run_id}/research/retrospective")
+async def trainer_research_retrospective(body: ResearchRetrospectiveRequest, run_id: str = Depends(require_owned_run)):
+    """Identify the best epoch for a criterion from retained history; report weight availability."""
+    from runners import research_mode as research_mod
+    from runners.checkpoint_selection import SELECTION_METRICS
+
+    if body.metric not in SELECTION_METRICS:
+        raise HTTPException(status_code=400, detail=f"Unknown metric '{body.metric}'")
+    run_dir = Path(get_run_dir(run_id))
+    summary = _read_json_dict(str(run_dir / "summary.json")) or {}
+    history = trainer_session.normalize_history(
+        trainer_session.disk_history(str(run_dir)),
+        val_samples=summary.get("val_samples") if isinstance(summary.get("val_samples"), int) else None,
+    )
+    # Threshold-dependent retrospective recalculation from predictions is limited to metrics already
+    # logged at the run threshold, unless prediction files + outcome panel are used (ASV/VTR below).
+    result = research_mod.retrospective_best(history, body.metric)
+    available = research_mod.available_weight_epochs(run_dir)
+    epoch = result.get("epoch")
+    weight_available = epoch in available if epoch is not None else False
+    note = None
+    if epoch is not None and not weight_available:
+        note = (
+            "This epoch is identifiable from the logged trajectory, but its weights were not retained "
+            "(Research — Efficient only keeps best checkpoints for preselected criteria). "
+            "Use Research — Full to materialise arbitrary epochs."
+        )
+    return {
+        **result,
+        "weight_available": weight_available,
+        "available_weight_epochs": sorted(available),
+        "prediction_threshold_requested": body.prediction_threshold,
+        "prediction_threshold_note": (
+            "Retrospective threshold changes require re-scoring from retained probabilities; "
+            "logged history uses the run's configured threshold."
+            if body.prediction_threshold is not None
+            else None
+        ),
+        "limitation": note,
+    }
+
+
 DOWNLOAD_CHUNK_BYTES = 1024 * 1024
 
 
@@ -4356,7 +5890,7 @@ def stream_file_response(
     return StreamingResponse(
         _iter_file_chunks(path),
         media_type=media_type,
-        headers={"Content-Disposition": disposition, "Cache-Control": "no-store"},
+        headers={"Content-Disposition": disposition, "Cache-Control": "private, no-store"},
     )
 
 _ANALYSIS_ID_RE = re.compile(r"^analysis_[A-Za-z0-9_-]{1,100}$")
@@ -4418,6 +5952,7 @@ async def start_trainer_analysis(
     run_id: str = Depends(require_owned_run),
 ):
     """Start CNN analysis on a trained model"""
+    beta_limits.check_tool_submission(get_current_user_id(http_request), tool="analysis")
     try:
         from runners.cnn_analysis_runner import run_cnn_analysis
     except Exception as import_error:
@@ -4457,6 +5992,11 @@ async def start_trainer_analysis(
         user_id=get_current_user_id(http_request),
         price=pricing.quote("analysis"),
         http_request=http_request,
+        params={
+            "parent_run_id": run_id,
+            "analysis_id": analysis_id,
+            "img_path": request.img_path,
+        },
     )
 
     # Initialize analysis status
@@ -4553,6 +6093,7 @@ async def start_standalone_cnn_analysis(
         model_id=request.model_id,
         trainer_run_id=request.trainer_run_id,
     )
+    beta_limits.check_tool_submission(uid, tool="analysis")
     try:
         from runners.cnn_analysis_runner import run_cnn_analysis
     except Exception as import_error:
@@ -4591,7 +6132,22 @@ async def start_standalone_cnn_analysis(
         "analysis",
         f"/products/trainer/analysis/{run_id}",
         user_id=uid,
-        charge=False,
+        price=pricing.quote("analysis"),
+        http_request=http_request,
+        params={
+            "dataset_id": request.dataset_id,
+            "model_id": request.model_id,
+            "trainer_run_id": request.trainer_run_id,
+        },
+    )
+    _an_inherit: List[tuple] = [("dataset", request.dataset_id)]
+    if request.model_id:
+        _an_inherit.append(("model", request.model_id))
+    if request.trainer_run_id:
+        _an_inherit.append(("run", request.trainer_run_id))
+        _an_inherit.append(("model", request.trainer_run_id))
+    _assign_run_to_experiment_folder(
+        uid, run_id, experiment_folder_id=request.experiment_folder_id, inherit_from=_an_inherit
     )
     run_dir = get_run_dir(run_id)
     os.makedirs(run_dir, exist_ok=True)
@@ -4607,6 +6163,27 @@ async def start_standalone_cnn_analysis(
             context["model_id"] = request.model_id
         if request.trainer_run_id:
             context["source_trainer_run_id"] = request.trainer_run_id
+            from app.services import model_identity
+
+            tdir = get_run_dir(str(request.trainer_run_id))
+            tsum = _read_json_dict(os.path.join(tdir, "summary.json")) or {}
+            tmeta = _read_json_dict(os.path.join(tdir, "model_metadata.json")) or {}
+            identity = model_identity.identity_block(tsum, tmeta)
+            context["model_identity"] = {
+                k: identity.get(k)
+                for k in (
+                    "training_methodology",
+                    "selection_metric",
+                    "selection_metric_label",
+                    "selected_epoch",
+                    "prediction_threshold",
+                    "research_retention",
+                    "architecture",
+                    "methodology_card",
+                )
+                if identity.get(k) is not None
+            }
+            context["model_identity"]["methodology_card"] = model_identity.card_label(identity)
         with open(os.path.join(run_dir, "analysis_context.json"), "w", encoding="utf-8") as f:
             json.dump(context, f, indent=2)
     except OSError as exc:
@@ -4625,6 +6202,13 @@ async def start_standalone_cnn_analysis(
         user_id=uid,
         price=pricing.quote("analysis"),
         http_request=http_request,
+        params={
+            "dataset_id": request.dataset_id,
+            "model_id": request.model_id,
+            "trainer_run_id": request.trainer_run_id,
+            "analysis_id": analysis_id,
+            "parent_run_id": run_id,
+        },
     )
 
     trainer_runs[analysis_key] = {
@@ -4659,6 +6243,8 @@ async def start_standalone_cnn_analysis(
 
         message = data.get("message", phase)
         update_run_progress(analysis_run_id, percent / 100.0, phase, message)
+        if phase in ("done", "error"):
+            update_run_progress(run_id, percent / 100.0, phase, message)
 
     analysis_config = {
         "model_path": str(model_file.resolve()),
@@ -4781,7 +6367,7 @@ async def get_analysis_image(analysis_id: str, filename: str, run_id: str = Depe
     if image_path is None or not image_path.is_file():
         raise HTTPException(status_code=404, detail="Image not found")
 
-    return FileResponse(str(image_path))
+    return FileResponse(str(image_path), headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
 
 
 @app.get("/trainer/runs/{run_id}/analysis/{analysis_id}/artifacts/{filename}")
@@ -4803,7 +6389,11 @@ async def get_analysis_artifact(analysis_id: str, filename: str, run_id: str = D
     elif lower.endswith(".png"):
         media = "image/png"
 
-    return FileResponse(file_path, media_type=media)
+    return FileResponse(
+        file_path,
+        media_type=media,
+        headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"},
+    )
 
 # Backtester endpoints
 backtester_runs = {}  # In-memory storage
@@ -4817,6 +6407,7 @@ async def start_backtester_run(
     """Start a backtester run"""
     uid = get_current_user_id(http_request)
     assert_cross_owned(uid, dataset_id=request.dataset_id, model_id=request.model_id)
+    beta_limits.check_tool_submission(uid, tool="backtester")
     run_id = generate_run_id()
 
     # Resolve model path (canonical resolver + existence check)
@@ -4847,6 +6438,8 @@ async def start_backtester_run(
     else:
         raise HTTPException(status_code=400, detail="Either dataset_id or chart_folder must be provided")
 
+    beta_limits.check_backtester(uid, dataset_images=_count_dataset_images(dataset_path))
+
     # Register only once the request is valid: registration may charge credits.
     register_run(
         run_id,
@@ -4858,6 +6451,21 @@ async def start_backtester_run(
             {"dataset_images": _count_dataset_images(dataset_path), "sample_size": request.sample_size},
         ),
         http_request=http_request,
+        params={
+            "model_id": request.model_id,
+            "model_path": request.model_path,
+            "dataset_id": request.dataset_id,
+            "sample_size": request.sample_size,
+        },
+    )
+    _bt_inherit: List[tuple] = []
+    if request.model_id:
+        _bt_inherit.append(("model", request.model_id))
+        _bt_inherit.append(("run", request.model_id))  # trained models use training run id
+    if request.dataset_id:
+        _bt_inherit.append(("dataset", request.dataset_id))
+    _assign_run_to_experiment_folder(
+        uid, run_id, experiment_folder_id=request.experiment_folder_id, inherit_from=_bt_inherit
     )
 
     # Create run directory
@@ -4987,7 +6595,10 @@ async def get_backtester_chart(filename: str, run_id: str = Depends(require_owne
     if chart_path is None or not chart_path.is_file():
         raise HTTPException(status_code=404, detail="Chart not found")
 
-    return FileResponse(chart_path)
+    return FileResponse(
+        chart_path,
+        headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"},
+    )
 
 @app.get("/runs/backtester/{run_id}/download.zip")
 async def download_backtester_zip(run_id: str = Depends(require_owned_run)):
@@ -5042,9 +6653,63 @@ async def start_backtest_run(
     )
     if AUTH_REQUIRED and payload.get("model_path") and not payload.get("model_id") and not payload.get("trainer_run_id"):
         raise HTTPException(status_code=404, detail="Model not found")
+    beta_limits.check_tool_submission(uid, tool="backtester")
 
     try:
-        if payload.get("trainer_run_id"):
+        research_epoch = payload.get("research_epoch")
+        if payload.get("trainer_run_id") and research_epoch is not None:
+            from runners import research_mode as research_mod
+            from runners.cnn_architectures import build_model as build_arch
+
+            tr_id = str(payload["trainer_run_id"])
+            # Ownership check via primary model path; research weights live under the same run dir.
+            library_models.owned_model_file(uid, training_run_id=tr_id)
+            run_dir = Path(get_run_dir(tr_id))
+            ep = int(research_epoch)
+            if ep not in research_mod.available_weight_epochs(run_dir):
+                raise HTTPException(
+                    status_code=404,
+                    detail=(
+                        f"Research weights for epoch {ep} are unavailable. "
+                        "Efficient retention only keeps best epochs for preselected criteria."
+                    ),
+                )
+            mat_dir = run_dir / "research" / "materialized"
+            mat_dir.mkdir(parents=True, exist_ok=True)
+            out_path = mat_dir / f"research_e{ep:04d}.keras"
+            if not out_path.is_file():
+                summary = _read_json_dict(str(run_dir / "summary.json")) or {}
+                meta = _read_json_dict(str(run_dir / "model_metadata.json")) or {}
+                cfg = meta.get("training_config") if isinstance(meta.get("training_config"), dict) else {}
+                opts = summary.get("options") if isinstance(summary.get("options"), dict) else {}
+                arch_id = (summary.get("model") or {}).get("architecture") or cfg.get("architecture") or "original_v1"
+                img = int(cfg.get("image_height") or 224)
+                img_w = int(cfg.get("image_width") or img)
+
+                def _build():
+                    return build_arch(str(arch_id), (img, img_w))
+
+                research_mod.materialize_checkpoint(
+                    run_dir,
+                    ep,
+                    build_model_fn=_build,
+                    output_path=out_path,
+                    lineage={
+                        "parent_research_run_id": tr_id,
+                        "source_checkpoint_epoch": ep,
+                        "selection_criterion": payload.get("research_criterion"),
+                        "original_training_methodology": summary.get("training_methodology")
+                        or opts.get("training_methodology"),
+                        "materialized_for": "backtester",
+                    },
+                )
+            payload["model_path"] = str(out_path)
+            payload["research_lineage"] = {
+                "trainer_run_id": tr_id,
+                "research_epoch": ep,
+                "research_criterion": payload.get("research_criterion"),
+            }
+        elif payload.get("trainer_run_id"):
             payload["model_path"] = str(
                 library_models.owned_model_file(uid, training_run_id=str(payload["trainer_run_id"]))
             )
@@ -5091,6 +6756,7 @@ async def start_backtest_run(
     dataset_dir = ds_path.parent if ds_path.name == "images" else ds_path
     dataset_id = dataset_id_from_path or dataset_dir.name
     payload["dataset_id"] = dataset_id
+    beta_limits.check_backtester(uid, dataset_images=_count_dataset_images(ds_path))
     caps = _backtest_dataset_capabilities(dataset_dir)
 
     engine = request.engine
@@ -5117,6 +6783,20 @@ async def start_backtest_run(
                 ),
             )
         payload.update(_v2_backtest_context(payload, dataset_dir, uid))
+        if payload.get("validation_dataset_id") and str(payload.get("validation_dataset_id")) == str(dataset_id):
+            raise HTTPException(
+                status_code=422,
+                detail="The independent test dataset cannot be used for validation threshold selection.",
+            )
+        if request.threshold_mode == "validation":
+            from app.services.backtest_engine.pipeline import assess_validation_threshold_prerequisites
+
+            ready = assess_validation_threshold_prerequisites(payload)
+            if not ready.get("ready"):
+                raise HTTPException(
+                    status_code=422,
+                    detail="Validation threshold unavailable: " + str(ready.get("reason") or "prerequisites missing"),
+                )
     else:
         mismatch = label_definition_mismatch(payload, caps.get("summary"))
         if mismatch:
@@ -5129,6 +6809,32 @@ async def start_backtest_run(
             )
     payload["engine"] = engine
 
+    # BT-01: Enforce confirmed hard model-vs-dataset incompatibilities on the backend
+    # (never rely solely on frontend disabling; cross-asset generalization and
+    # external models with unavailable metadata remain allowed with explicit status).
+    compat_meta = _load_model_metadata_for_backtest(
+        uid,
+        trainer_run_id=payload.get("trainer_run_id"),
+        model_id=payload.get("model_id"),
+    )
+    if compat_meta:
+        compat_eval = _evaluate_model_dataset_compatibility(compat_meta, dataset_dir, caps)
+        if compat_eval["status"] == "incompatible":
+            reasons = "; ".join(m["detail"] for m in compat_eval["hard_mismatches"])
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "code": "model_dataset_incompatible",
+                    "message": f"Selected dataset is incompatible with this model: {reasons}",
+                    "compatibility": compat_eval,
+                },
+            )
+        payload["compatibility_check"] = {
+            "status": compat_eval["status"],
+            "methodological_notes": compat_eval["methodological_notes"],
+            "missing_fields": compat_eval["missing_fields"],
+        }
+
     register_run(
         run_id,
         "backtester",
@@ -5139,13 +6845,55 @@ async def start_backtest_run(
             {"dataset_images": _count_dataset_images(ds_path), "sample_size": request.sample_size, "engine": engine},
         ),
         http_request=http_request,
+        params={
+            "dataset_id": dataset_id,
+            "model_id": request.model_id,
+            "trainer_run_id": request.trainer_run_id,
+            "research_epoch": request.research_epoch,
+            "research_criterion": request.research_criterion,
+            "sample_size": request.sample_size,
+            "engine": engine,
+            "threshold_mode": request.threshold_mode,
+            "confidence_threshold": request.confidence_threshold,
+            "starting_capital": request.starting_capital,
+            "position_size_pct": request.position_size_pct,
+            "commission_pct": request.commission_pct,
+            "slippage_pct": request.slippage_pct,
+            "max_drawdown_pct": request.max_drawdown_pct,
+            "max_exposure_pct": request.max_exposure_pct,
+            "max_concurrent_positions": request.max_concurrent_positions,
+            "position_policy": request.position_policy,
+            "max_positions_per_symbol": request.max_positions_per_symbol,
+            "tp_pct": request.tp_pct,
+            "sl_pct": request.sl_pct,
+            "experiment_folder_id": request.experiment_folder_id,
+        },
     )
+    _v2_inherit: List[tuple] = [("dataset", dataset_id)]
+    if request.model_id:
+        _v2_inherit.append(("model", request.model_id))
+    if request.trainer_run_id:
+        _v2_inherit.append(("run", request.trainer_run_id))
+        _v2_inherit.append(("model", request.trainer_run_id))
+    exp_assignment = _assign_run_to_experiment_folder(
+        uid, run_id, experiment_folder_id=request.experiment_folder_id, inherit_from=_v2_inherit
+    )
+    if exp_assignment.get("experiment_folder_id"):
+        payload["experiment_folder_id"] = exp_assignment["experiment_folder_id"]
+    # run_backtester_realtime owns progress in run_info.json + pipeline_runs;
+    # leaving a cached "running" entry in all_runs would shadow its completion.
+    all_runs.pop(run_id, None)
     payload["user_id"] = uid
+
+    # Persist truthful initial queued run_info before worker dispatch so immediate
+    # navigation to /tools/backtester/runs/{run_id} observes queued -> running cleanly.
+    from runners.new_backtester_runner import init_queued_run_info
+    init_queued_run_info(run_id, payload, uid)
 
     # Start the backtester in background
     background_tasks.add_task(run_backtester_realtime, run_id, payload)
 
-    return {"run_id": run_id}
+    return {"run_id": run_id, "experiment_assignment": exp_assignment}
 
 _BACKTEST_TERMINAL = {"succeeded", "failed", "cancelled", "interrupted"}
 
@@ -5167,7 +6915,7 @@ def _backtest_effective_status(run_id: str, info: Dict[str, Any]) -> str:
 def _backtest_output_dir(run_id: str, info: Dict[str, Any]) -> Path:
     from app.paths import find_backtest_dir
 
-    d = find_backtest_dir(run_id)
+    d = find_backtest_dir(run_id, info.get("user_id") if isinstance(info.get("user_id"), str) else None)
     return (d / "output") if d else Path(info["output_dir"])
 
 
@@ -5235,12 +6983,14 @@ def _v2_backtest_context(payload: Dict[str, Any], dataset_dir: Path, uid: Option
         from app.services import experiments
 
         ctx["selection_history"] = experiments.history_of(meta)
+    tstate: Dict[str, Any] = {}
     if trainer_run_id:
         try:
             assert_cross_owned(uid, trainer_run_id=str(trainer_run_id))
             state = os.path.join(get_run_dir(str(trainer_run_id)), "training_state.json")
             if os.path.isfile(state):
                 ctx["training_state_path"] = state
+                tstate = _read_json_dict(state) or {}
             model_ref.setdefault("training_run_id", str(trainer_run_id))
         except HTTPException:
             pass
@@ -5253,8 +7003,107 @@ def _v2_backtest_context(payload: Dict[str, Any], dataset_dir: Path, uid: Option
         if located and os.path.isdir(os.path.join(located, "images")):
             ctx["training_images_dir"] = os.path.join(located, "images")
         model_ref["training_dataset_id"] = str(tr_ds)
+    tcfg = (meta or {}).get("training_config") if isinstance((meta or {}).get("training_config"), dict) else {}
+    val_source = (
+        (meta or {}).get("validation_source")
+        or tcfg.get("validation_source")
+        or tstate.get("validation_source")
+    )
+    val_ds = (
+        (meta or {}).get("validation_dataset_id")
+        or tcfg.get("validation_dataset_id")
+        or tstate.get("validation_dataset_id")
+    )
+    if val_source:
+        ctx["validation_source"] = str(val_source)
+    if val_ds:
+        ctx["validation_dataset_id"] = str(val_ds)
+        try:
+            located_val = _locate_dataset_dir(str(val_ds), uid)
+        except HTTPException:
+            located_val = None
+        if located_val and os.path.isdir(os.path.join(located_val, "images")):
+            ctx["validation_images_dir"] = os.path.join(located_val, "images")
+    recorded = _prior_validation_locked_threshold(
+        uid,
+        trainer_run_id=str(trainer_run_id) if trainer_run_id else None,
+        model_id=str(payload["model_id"]) if payload.get("model_id") else None,
+        validation_dataset_id=str(val_ds) if val_ds else None,
+        current_config=payload,
+    )
+    if recorded:
+        ctx["recorded_validation_threshold"] = recorded
     ctx["prior_runs_same_pair"] = _count_prior_backtests(uid, payload.get("dataset_id"), model_ref)
     return ctx
+
+
+def _prior_validation_locked_threshold(
+    uid: Optional[str],
+    *,
+    trainer_run_id: Optional[str],
+    model_id: Optional[str],
+    validation_dataset_id: Optional[str],
+    current_config: Optional[Dict[str, Any]] = None,
+) -> Optional[Dict[str, Any]]:
+    """A succeeded validation-locked threshold for this exact checkpoint and methodology."""
+    from app.paths import backtests_dir_for, runs_root
+    from app.services.backtest_engine.pipeline import checkpoint_identity, threshold_reuse_compatible
+
+    if not trainer_run_id and not model_id:
+        return None
+    root = backtests_dir_for(uid) if is_user_uuid(uid) else runs_root() / "backtests"
+    best: Optional[Dict[str, Any]] = None
+    best_ts = -1.0
+    current = dict(current_config or {})
+    if trainer_run_id:
+        current.setdefault("trainer_run_id", trainer_run_id)
+    if model_id:
+        current.setdefault("model_id", model_id)
+    if validation_dataset_id:
+        current.setdefault("validation_dataset_id", validation_dataset_id)
+    for d in root.iterdir() if root.is_dir() else []:
+        info = _read_json_dict(str(d / "run_info.json")) or {}
+        if info.get("status") != "succeeded":
+            continue
+        cfg = info.get("config") or {}
+        same_model = (trainer_run_id and cfg.get("trainer_run_id") == trainer_run_id) or (
+            model_id and cfg.get("model_id") == model_id
+        )
+        if not same_model:
+            continue
+        results = _read_json_dict(str(d / "output" / "backtest_results.json")) or {}
+        threshold = results.get("threshold") if isinstance(results.get("threshold"), dict) else {}
+        if threshold.get("source") != "validation_locked":
+            continue
+        try:
+            value = float(threshold.get("value"))
+        except (TypeError, ValueError):
+            continue
+        selection = threshold.get("selection") if isinstance(threshold.get("selection"), dict) else {}
+        prior_val = cfg.get("validation_dataset_id") or selection.get("validation_dataset_id")
+        prior_cfg = dict(cfg)
+        model_block = results.get("model") if isinstance(results.get("model"), dict) else {}
+        if model_block.get("checksum") and not prior_cfg.get("model_checksum"):
+            prior_cfg["model_checksum"] = model_block.get("checksum")
+        recorded = {
+            "threshold": value,
+            "source": "validation_locked",
+            "run_id": d.name,
+            "validation_dataset_id": prior_val,
+            "checkpoint": checkpoint_identity(prior_cfg),
+            "methodology": {
+                "rule": selection.get("rule"),
+                "grid": selection.get("grid"),
+                "min_predicted_positives": selection.get("min_predicted_positives"),
+            },
+        }
+        if not threshold_reuse_compatible(recorded, current):
+            continue
+        ts = float(info.get("finished_at") or info.get("updated_at") or 0)
+        if ts >= best_ts:
+            best_ts = ts
+            best = recorded
+    return best
 
 
 def _count_prior_backtests(uid: Optional[str], dataset_id: Optional[str], model_ref: Dict[str, Any]) -> int:
@@ -5274,23 +7123,352 @@ def _count_prior_backtests(uid: Optional[str], dataset_id: Optional[str], model_
     return n
 
 
+def _dataset_contract_metadata(dataset_dir: Path, summary: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Extract recorded chart/labeling contract metadata for a dataset without inventing defaults."""
+    s = summary if isinstance(summary, dict) else (_read_json_dict(str(dataset_dir / "summary.json")) or {})
+    ld = s.get("label_definition") if isinstance(s.get("label_definition"), dict) else {}
+    # For older test datasets whose summary.json predates chart fields, read the originating
+    # testdata_config.json or generator config if recorded on disk.
+    source_cfg: Dict[str, Any] = {}
+    src_run = s.get("source_run_id")
+    if isinstance(src_run, str) and src_run:
+        source_cfg = _read_json_dict(os.path.join(get_run_dir(src_run), "testdata_config.json")) or {}
+    gen_cfg: Dict[str, Any] = {}
+    gen_run = s.get("generator_run_id")
+    if isinstance(gen_run, str) and gen_run:
+        g_dir = get_run_dir(gen_run)
+        gen_cfg = (
+            _read_json_dict(os.path.join(g_dir, "request.json"))
+            or _read_json_dict(os.path.join(g_dir, "config.json"))
+            or {}
+        )
+
+    def _pick(*vals: Any) -> Any:
+        for v in vals:
+            if v is not None and v != "":
+                return v
+        return None
+
+    prov_adj = None
+    try:
+        from app.services import dataset_provenance as dprov
+
+        prov = dprov.load_provenance(dataset_dir)
+        if isinstance(prov, dict):
+            prov_adj = prov.get("price_adjustment")
+    except Exception:
+        prov_adj = None
+
+    return {
+        "dataset_id": dataset_dir.name,
+        "kind": s.get("kind") or ("test" if str(s.get("source") or "").lower() == "testdata" else None),
+        "symbols": _pick(s.get("symbols"), source_cfg.get("symbols"), gen_cfg.get("symbols")),
+        "timeframe": _pick(s.get("timeframe"), ld.get("timeframe"), source_cfg.get("timeframe"), gen_cfg.get("timeframe")),
+        "use_candles": _pick(s.get("use_candles"), source_cfg.get("use_candles"), gen_cfg.get("useCandles")),
+        "timespan_unit": _pick(s.get("span_unit"), s.get("timespan_unit"), source_cfg.get("span_unit"), gen_cfg.get("timespanUnit")),
+        "timespan_count": _pick(s.get("span_units_count"), s.get("timespan_count"), source_cfg.get("span_units_count"), gen_cfg.get("timespanCount")),
+        "image_dimension": _pick(s.get("img_dim"), s.get("image_dimension"), source_cfg.get("img_dim"), gen_cfg.get("imageDimension")),
+        "use_sma": _pick(s.get("use_sma"), source_cfg.get("use_sma"), gen_cfg.get("useSma")),
+        "sma_length": _pick(s.get("sma_length"), source_cfg.get("sma_length"), gen_cfg.get("smaLength")),
+        "take_profit_fraction": _pick(ld.get("tp_frac"), source_cfg.get("tp_frac"), gen_cfg.get("takeProfitFraction")),
+        "stop_loss_fraction": _pick(ld.get("sl_frac"), source_cfg.get("sl_frac"), gen_cfg.get("stopLossFraction")),
+        "horizon_bars": _pick(ld.get("horizon_bars"), source_cfg.get("future_horizon_bars"), gen_cfg.get("horizonBars")),
+        "period_start": _pick(s.get("period_start"), source_cfg.get("test_period_start")),
+        "period_end": _pick(s.get("period_end"), source_cfg.get("test_period_end")),
+        "price_adjustment": _pick(prov_adj, s.get("price_adjustment")),
+    }
+
+
+def _load_model_metadata_for_backtest(
+    uid: Optional[str],
+    *,
+    trainer_run_id: Optional[str] = None,
+    model_id: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    """Load persisted model metadata for compatibility validation (returns None if unavailable)."""
+    meta: Optional[Dict[str, Any]] = None
+    if trainer_run_id:
+        mpath = os.path.join(get_run_dir(str(trainer_run_id)), "model_metadata.json")
+        meta = _read_json_dict(mpath)
+        if not meta:
+            tstate = _read_json_dict(os.path.join(get_run_dir(str(trainer_run_id)), "training_state.json")) or {}
+            tcfg = tstate.get("config") if isinstance(tstate.get("config"), dict) else None
+            if tcfg:
+                meta = {"training_run_id": str(trainer_run_id), "training_config": tcfg}
+    elif model_id:
+        try:
+            side = library_models.uploaded_model_sidecar(str(model_id), uid)
+            if side and side.is_file():
+                meta = _read_json_dict(str(side))
+        except Exception:
+            meta = None
+        if meta and meta.get("training_run_id"):
+            tr_meta = _read_json_dict(os.path.join(get_run_dir(str(meta["training_run_id"])), "model_metadata.json"))
+            if tr_meta:
+                merged = dict(tr_meta)
+                merged.update({k: v for k, v in meta.items() if v is not None})
+                meta = merged
+    if not isinstance(meta, dict):
+        return None
+    # Enrich with generator_config mirrors if top-level keys were absent
+    gen = meta.get("generator_config") if isinstance(meta.get("generator_config"), dict) else {}
+    out = dict(meta)
+    for k in _GENERATOR_MIRROR_KEYS:
+        if out.get(k) is None and k in gen and gen[k] is not None:
+            out[k] = gen[k]
+    return out
+
+
+def _norm_symbols_set(raw: Any) -> set:
+    if isinstance(raw, (list, tuple, set)):
+        return {str(s).strip().upper() for s in raw if str(s).strip()}
+    if isinstance(raw, str):
+        return {s.strip().upper() for s in raw.replace(";", ",").split(",") if s.strip()}
+    return set()
+
+
+def _evaluate_model_dataset_compatibility(
+    model_meta: Optional[Dict[str, Any]],
+    dataset_dir: Path,
+    caps: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Classify compatibility between a model's recorded contract and a dataset.
+
+    Returns:
+      - status: 'compatible' | 'incompatible' | 'insufficient_metadata'
+      - hard_mismatches: list of confirmed contract violations that invalidate inference/labeling
+      - methodological_notes: list of scientific disclosures (in-sample, period overlap, cross-asset, etc.)
+      - missing_fields: list of specific fields absent from model or dataset metadata
+    """
+    summary = (caps or {}).get("summary") if isinstance(caps, dict) else None
+    ds = _dataset_contract_metadata(dataset_dir, summary=summary)
+    ld = (caps or {}).get("label_definition") if isinstance(caps, dict) else None
+    if isinstance(ld, dict):
+        ds["timeframe"] = ds.get("timeframe") or ld.get("timeframe")
+        ds["take_profit_fraction"] = ds.get("take_profit_fraction") if ds.get("take_profit_fraction") is not None else ld.get("tp_frac")
+        ds["stop_loss_fraction"] = ds.get("stop_loss_fraction") if ds.get("stop_loss_fraction") is not None else ld.get("sl_frac")
+        ds["horizon_bars"] = ds.get("horizon_bars") if ds.get("horizon_bars") is not None else ld.get("horizon_bars")
+    if isinstance(caps, dict) and caps.get("price_adjustment") and not ds.get("price_adjustment"):
+        ds["price_adjustment"] = caps.get("price_adjustment")
+
+    hard: List[Dict[str, Any]] = []
+    notes: List[Dict[str, Any]] = []
+    missing: List[str] = []
+
+    if not model_meta:
+        return {
+            "status": "insufficient_metadata",
+            "hard_mismatches": [],
+            "methodological_notes": [],
+            "missing_fields": ["model_metadata"],
+            "summary": "Model training metadata is unavailable; chart and label compatibility cannot be verified automatically.",
+        }
+
+    m_tf = model_meta.get("timeframe")
+    d_tf = ds.get("timeframe")
+    if m_tf and d_tf:
+        if str(m_tf).strip().lower() != str(d_tf).strip().lower():
+            hard.append({
+                "field": "timeframe",
+                "expected": str(m_tf),
+                "actual": str(d_tf),
+                "detail": f"Timeframe mismatch (model trained on {m_tf}, dataset uses {d_tf})",
+            })
+    else:
+        missing.append("timeframe")
+
+    m_candles = model_meta.get("useCandles")
+    d_candles = ds.get("use_candles")
+    if isinstance(m_candles, bool) and isinstance(d_candles, bool):
+        if m_candles != d_candles:
+            exp_lbl = "candlestick" if m_candles else "line"
+            act_lbl = "candlestick" if d_candles else "line"
+            hard.append({
+                "field": "chart_representation",
+                "expected": exp_lbl,
+                "actual": act_lbl,
+                "detail": f"Chart representation mismatch (model expects {exp_lbl}, dataset has {act_lbl})",
+            })
+    else:
+        missing.append("chart_representation")
+
+    m_unit = model_meta.get("timespanUnit")
+    m_cnt = model_meta.get("timespanCount")
+    d_unit = ds.get("timespan_unit")
+    d_cnt = ds.get("timespan_count")
+    if m_unit and m_cnt is not None and d_unit and d_cnt is not None:
+        if str(m_unit).strip().lower() != str(d_unit).strip().lower() or int(m_cnt) != int(d_cnt):
+            hard.append({
+                "field": "lookback",
+                "expected": f"{m_cnt} {m_unit}",
+                "actual": f"{d_cnt} {d_unit}",
+                "detail": f"Lookback window mismatch (model expects {m_cnt} {m_unit}, dataset uses {d_cnt} {d_unit})",
+            })
+    else:
+        missing.append("lookback")
+
+    m_dim = model_meta.get("imageDimension")
+    d_dim = ds.get("image_dimension")
+    if m_dim is not None and d_dim is not None:
+        if int(m_dim) != int(d_dim):
+            hard.append({
+                "field": "image_dimension",
+                "expected": f"{int(m_dim)}px",
+                "actual": f"{int(d_dim)}px",
+                "detail": f"Image resolution mismatch (model trained at {int(m_dim)}px, dataset rendered at {int(d_dim)}px)",
+            })
+
+    m_sma = model_meta.get("useSma")
+    d_sma = ds.get("use_sma")
+    if isinstance(m_sma, bool) and isinstance(d_sma, bool):
+        if m_sma != d_sma:
+            hard.append({
+                "field": "indicator_overlay",
+                "expected": f"SMA({model_meta.get('smaLength')})" if m_sma else "no SMA overlay",
+                "actual": f"SMA({ds.get('sma_length')})" if d_sma else "no SMA overlay",
+                "detail": "Moving-average overlay mismatch between model training charts and test charts",
+            })
+        elif m_sma and d_sma and model_meta.get("smaLength") is not None and ds.get("sma_length") is not None:
+            if int(model_meta["smaLength"]) != int(ds["sma_length"]):
+                hard.append({
+                    "field": "sma_length",
+                    "expected": f"SMA({int(model_meta['smaLength'])})",
+                    "actual": f"SMA({int(ds['sma_length'])})",
+                    "detail": f"SMA period mismatch (model expects SMA({int(model_meta['smaLength'])}), dataset has SMA({int(ds['sma_length'])}))",
+                })
+
+    # Labeling definition: TP, SL, horizon must match the model's label convention for valid exit simulation.
+    for field_key, m_key, d_key, label, is_pct in (
+        ("take_profit", "takeProfitFraction", "take_profit_fraction", "Take-profit", True),
+        ("stop_loss", "stopLossFraction", "stop_loss_fraction", "Stop-loss", True),
+        ("horizon_bars", "horizonBars", "horizon_bars", "Prediction horizon", False),
+    ):
+        mv = model_meta.get(m_key)
+        dv = ds.get(d_key)
+        if mv is not None and dv is not None:
+            if abs(float(mv) - float(dv)) > 1e-6:
+                exp_s = f"{float(mv) * 100:g}%" if is_pct else f"{int(mv)} bars"
+                act_s = f"{float(dv) * 100:g}%" if is_pct else f"{int(dv)} bars"
+                hard.append({
+                    "field": field_key,
+                    "expected": exp_s,
+                    "actual": act_s,
+                    "detail": f"{label} mismatch (model trained on {exp_s}, dataset labeled at {act_s})",
+                })
+        else:
+            missing.append(field_key)
+
+    # Methodological disclosures (never treated as hard incompatibility unless user shouldn't mistake them).
+    m_ds_id = model_meta.get("dataset_id")
+    if m_ds_id and str(m_ds_id) == str(ds.get("dataset_id")):
+        notes.append({
+            "code": "in_sample_dataset",
+            "severity": "warning",
+            "detail": "This is the same dataset used to train the model (in-sample evaluation, not independent).",
+        })
+    elif ds.get("kind") == "training":
+        notes.append({
+            "code": "training_dataset_kind",
+            "severity": "warning",
+            "detail": "This is a training dataset rather than a dedicated test dataset; verify chronological separation.",
+        })
+
+    # Period overlap disclosure
+    tr_start = model_meta.get("training_period_start")
+    tr_end = model_meta.get("training_period_end")
+    ds_start = ds.get("period_start")
+    ds_end = ds.get("period_end")
+    if tr_start and tr_end and ds_start and ds_end:
+        if str(ds_start) <= str(tr_end) and str(ds_end) >= str(tr_start):
+            notes.append({
+                "code": "period_overlap",
+                "severity": "warning",
+                "detail": f"Dataset dates ({ds_start} → {ds_end}) overlap training dates ({tr_start} → {tr_end}).",
+            })
+
+    # Cross-asset disclosure (explicitly supported for generalisation testing)
+    m_syms = _norm_symbols_set(model_meta.get("symbols"))
+    d_syms = _norm_symbols_set(ds.get("symbols"))
+    if m_syms and d_syms and not d_syms.issubset(m_syms):
+        notes.append({
+            "code": "cross_asset_universe",
+            "severity": "info",
+            "detail": f"Cross-asset generalisation test: model trained on {', '.join(sorted(m_syms))}, evaluating on {', '.join(sorted(d_syms))}.",
+        })
+
+    # Price adjustment disclosure if recorded on both and differing
+    m_adj = model_meta.get("price_adjustment")
+    d_adj = ds.get("price_adjustment")
+    if m_adj and d_adj and str(m_adj) != str(d_adj):
+        notes.append({
+            "code": "price_adjustment_difference",
+            "severity": "warning",
+            "detail": f"Price adjustment differs (model: {m_adj}, dataset: {d_adj}).",
+        })
+
+    if hard:
+        status = "incompatible"
+        summary_text = f"{len(hard)} requirement mismatch{'es' if len(hard) != 1 else ''}: " + "; ".join(m["detail"] for m in hard)
+    elif missing:
+        status = "insufficient_metadata"
+        summary_text = f"No confirmed conflicts, but {', '.join(missing)} could not be verified from stored metadata."
+    else:
+        status = "compatible"
+        summary_text = "Verified compatible with the model's chart and labeling requirements."
+
+    return {
+        "status": status,
+        "hard_mismatches": hard,
+        "methodological_notes": notes,
+        "missing_fields": missing,
+        "summary": summary_text,
+    }
+
+
 @app.get("/api/backtests/dataset-capabilities/{dataset_id}")
-async def get_backtest_dataset_capabilities(dataset_id: str, http_request: Request) -> Dict[str, Any]:
-    """Which engine a dataset supports, and the label definition exits must follow."""
+async def get_backtest_dataset_capabilities(
+    dataset_id: str,
+    http_request: Request,
+    trainer_run_id: Optional[str] = None,
+    model_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Which engine a dataset supports, its recorded chart/label contract, and optional model compatibility."""
     uid = get_current_user_id(http_request)
-    assert_cross_owned(uid, dataset_id=dataset_id)
+    assert_cross_owned(
+        uid,
+        dataset_id=dataset_id,
+        trainer_run_id=trainer_run_id,
+        model_id=model_id,
+    )
     located = _locate_dataset_dir(dataset_id, uid)
     if not located:
         raise HTTPException(status_code=404, detail="Dataset not found")
-    caps = _backtest_dataset_capabilities(Path(located))
+    dataset_dir = Path(located)
+    caps = _backtest_dataset_capabilities(dataset_dir)
+    chart_contract = _dataset_contract_metadata(dataset_dir, summary=caps.get("summary"))
+    compatibility: Optional[Dict[str, Any]] = None
+    if trainer_run_id or model_id:
+        model_meta = _load_model_metadata_for_backtest(
+            uid, trainer_run_id=trainer_run_id, model_id=model_id
+        )
+        compatibility = _evaluate_model_dataset_compatibility(model_meta, dataset_dir, caps)
     caps.pop("summary", None)
-    return {"dataset_id": dataset_id, **caps}
+    out: Dict[str, Any] = {
+        "dataset_id": dataset_id,
+        **caps,
+        "chart_contract": chart_contract,
+    }
+    if compatibility is not None:
+        out["compatibility"] = compatibility
+    return out
 
 
 @app.get("/api/backtests/{run_id}", response_model=BacktestStatusResponse)
 async def get_backtest_status(run_id: str = Depends(require_owned_run)):
-    """Get backtest run status with logs and progress"""
-    from runners.new_backtester_runner import get_run_info, methodology_of
+    """Get backtest run status with structured stage, accepted config, and experiment continuity."""
+    from runners.new_backtester_runner import get_run_info, infer_stage_from_progress, methodology_of
+    from app.services import experiment_workspaces as exp_ws
+    from app.services.review_meta import sanitize_config
 
     info = get_run_info(run_id)
     if not info:
@@ -5302,9 +7480,70 @@ async def get_backtest_status(run_id: str = Depends(require_owned_run)):
     if status == "interrupted":
         message = "The server restarted while this backtest was running. It was not resumed or retried; start a new run."
 
+    progress = float(info.get("progress") or 0.0)
+    inferred_stage, inferred_done, inferred_total = infer_stage_from_progress(progress, message, status)
+    stage = info.get("stage") or inferred_stage
+    units_done = info.get("units_done") if info.get("units_done") is not None else inferred_done
+    units_total = info.get("units_total") if info.get("units_total") is not None else inferred_total
+
+    raw_cfg = info.get("config") if isinstance(info.get("config"), dict) else {}
+    safe_cfg = sanitize_config(raw_cfg)
+    safe_cfg.pop("compatibility_evaluation", None)
+
+    # Resolve authoritative experiment membership from DB first, falling back to accepted config.
+    owner_uid = info.get("user_id")
+    cfg_exp_id: Optional[str] = (
+        safe_cfg["experiment_folder_id"].strip()
+        if isinstance(safe_cfg.get("experiment_folder_id"), str) and safe_cfg["experiment_folder_id"].strip()
+        else None
+    )
+    exp_id: Optional[str] = None
+    try:
+        hits = exp_ws.experiments_for_assets(owner_uid, [("run", run_id)])
+        hit_ids = [
+            h["id"].strip()
+            for h in (hits or [])
+            if isinstance(h, dict) and isinstance(h.get("id"), str) and h["id"].strip()
+        ]
+        if cfg_exp_id and cfg_exp_id in hit_ids:
+            exp_id = cfg_exp_id
+        elif hit_ids:
+            exp_id = hit_ids[0]
+    except Exception:
+        exp_id = None
+    if not exp_id and cfg_exp_id:
+        exp_id = cfg_exp_id
+
+    # Safe dataset summary metadata (symbols, timeframe, period, label_definition) from stored summary.json.
+    ds_meta: Optional[Dict[str, Any]] = None
+    ds_summary = _v1_dataset_summary(info)
+    if isinstance(ds_summary, dict):
+        ld = ds_summary.get("label_definition") if isinstance(ds_summary.get("label_definition"), dict) else None
+        syms = ds_summary.get("symbols") or ds_summary.get("tickers")
+        if isinstance(syms, str):
+            syms = [s.strip() for s in syms.split(",") if s.strip()]
+        ds_meta = {
+            "dataset_id": safe_cfg.get("dataset_id") or ds_summary.get("dataset_id"),
+            "name": ds_summary.get("name") or ds_summary.get("dataset_name"),
+            "symbols": syms if isinstance(syms, list) else None,
+            "timeframe": ds_summary.get("timeframe") or ds_summary.get("interval"),
+            "start_date": ds_summary.get("start_date") or ds_summary.get("first_decision"),
+            "end_date": ds_summary.get("end_date") or ds_summary.get("last_decision"),
+            "total_images": ds_summary.get("total_images") or ds_summary.get("n_images"),
+            "label_definition": (
+                {
+                    "tp_frac": ld.get("tp_frac"),
+                    "sl_frac": ld.get("sl_frac"),
+                    "horizon_bars": ld.get("horizon_bars"),
+                }
+                if ld
+                else None
+            ),
+        }
+
     return {
         "status": status,
-        "progress": info.get("progress", 0.0),
+        "progress": progress,
         "message": strip_paths(message),
         "log_tail": strip_paths(info.get("logs", "")),
         "result_ready": result_ready,
@@ -5313,6 +7552,12 @@ async def get_backtest_status(run_id: str = Depends(require_owned_run)):
         "terminal": status in _BACKTEST_TERMINAL,
         "started_at": info.get("started_at"),
         "updated_at": info.get("updated_at"),
+        "stage": stage,
+        "units_done": units_done,
+        "units_total": units_total,
+        "experiment_folder_id": exp_id,
+        "config": safe_cfg or None,
+        "dataset_meta": ds_meta,
     }
 
 
@@ -5411,6 +7656,18 @@ async def get_backtest_skipped_v2(run_id: str = Depends(require_owned_run), offs
     return query_rows(read_artifact(out, "skipped"), offset=offset, limit=limit)
 
 
+@app.get("/api/v2/backtests/{run_id}/signals")
+async def get_backtest_signals_v2(
+    run_id: str = Depends(require_owned_run),
+    symbol: Optional[str] = None,
+):
+    """Historical prediction timeline reconciled with stored OHLCV, trades, and skipped signals (BT-03)."""
+    from app.services.backtest_signals import build_signals_payload
+
+    info, results, out = _require_v2(run_id)
+    return build_signals_payload(out, info, results, symbol=symbol)
+
+
 @app.get("/api/v2/backtests/{run_id}/equity")
 async def get_backtest_equity_v2(run_id: str = Depends(require_owned_run)):
     _, results, out = _require_v2(run_id)
@@ -5438,7 +7695,12 @@ async def download_backtest_artifact_v2(name: str, run_id: str = Depends(require
     fname = ARTIFACT_FILES.get(name)
     if not fname or not (out / fname).is_file():
         raise HTTPException(status_code=404, detail="Artifact not found")
-    return FileResponse(out / fname, media_type="text/csv", filename=f"{run_id[:8]}_{fname}")
+    return FileResponse(
+        out / fname,
+        media_type="text/csv",
+        filename=f"{run_id[:8]}_{fname}",
+        headers={"Cache-Control": "private, no-store"},
+    )
 
 
 @app.get("/api/v2/backtests/{run_id}/sample-image/{image_id}")
@@ -5454,7 +7716,11 @@ async def get_backtest_sample_image(image_id: str, run_id: str = Depends(require
     path = image_path(ds, image_id)
     if not path:
         raise HTTPException(status_code=404, detail="Image not found")
-    return FileResponse(path, media_type="image/png")
+    return FileResponse(
+        path,
+        media_type="image/png",
+        headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"},
+    )
 
 @app.get("/api/backtests/{run_id}/files/{path:path}")
 async def get_backtest_file(path: str, run_id: str = Depends(require_owned_run)):
@@ -5470,7 +7736,7 @@ async def get_backtest_file(path: str, run_id: str = Depends(require_owned_run))
     if file_path is None or not file_path.is_file():
         raise HTTPException(status_code=404, detail="File not found")
 
-    return FileResponse(file_path)
+    return FileResponse(file_path, headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
 
 # Test Data Generator endpoints
 testdata_runs = {}  # In-memory storage
@@ -5490,31 +7756,53 @@ async def start_testdata_run(
         run_id=request.generator_run_id,
     )
     run_id = generate_run_id()
-    beta_limits.check_testdata(request.symbols, request.img_dim, uid)
+    beta_limits.check_testdata(
+        request.symbols,
+        request.img_dim,
+        uid,
+        period_length_units=getattr(request, "period_length_units", None),
+        timeframe=getattr(request, "timeframe", "1d") or "1d",
+        request=request.dict() if hasattr(request, "dict") else request.model_dump(),
+    )
+
+    assignment_holder: Dict[str, Any] = {}
 
     def register(status: str = "running") -> None:
+        qs_parts = [f"runId={run_id}"]
+        if request.training_run_id:
+            qs_parts.append(f"modelRunId={request.training_run_id}")
+        elif request.model_id:
+            qs_parts.append(f"modelId={request.model_id}")
+        if request.experiment_folder_id:
+            qs_parts.append(f"experiment={request.experiment_folder_id}")
         register_run(
             run_id,
             "testdata",
-            f"/tools/backtester?runId={run_id}",
+            f"/tools/backtester?{'&'.join(qs_parts)}",
             user_id=uid,
             status=status,
-            price=pricing.quote(
-                "testdata",
-                {
-                    "symbols": request.symbols,
-                    "period_length_units": request.period_length_units,
-                    "img_dim": request.img_dim,
-                },
-            ),
+            price=pricing.quote("testdata", request.dict() if hasattr(request, "dict") else request.model_dump()),
             http_request=http_request,
+        )
+        _td_inherit: List[tuple] = []
+        if request.model_id:
+            _td_inherit.append(("model", request.model_id))
+        if request.training_run_id:
+            _td_inherit.append(("run", request.training_run_id))
+            _td_inherit.append(("model", request.training_run_id))
+        if request.generator_run_id:
+            _td_inherit.append(("run", request.generator_run_id))
+        assignment_holder["assignment"] = _assign_run_to_experiment_folder(
+            uid, run_id, experiment_folder_id=request.experiment_folder_id, inherit_from=_td_inherit
         )
 
     cfg = request.dict()
     cfg["user_id"] = uid
+    td_quote = pricing.quote("testdata", cfg)
+    cfg["estimated_images"] = int((td_quote.inputs or {}).get("estimated_images") or td_quote.inputs.get("charts") or 0)
     if research_jobs.enabled() and uid:
         _queue_research_run(run_id, "testdata", cfg, uid, lambda: register("queued"))
-        return RunResponse(run_id=run_id)
+        return RunResponse(run_id=run_id, experiment_assignment=assignment_holder.get("assignment"))
 
     register()
 
@@ -5547,7 +7835,7 @@ async def start_testdata_run(
         run_id,
     )
 
-    return RunResponse(run_id=run_id)
+    return RunResponse(run_id=run_id, experiment_assignment=assignment_holder.get("assignment"))
 
 def update_testdata_progress(run_id: str, phase: str, percent: float, data: Dict[str, Any]):
     """Update testdata progress (in-memory + progress.json on disk for recovery)"""
@@ -5723,6 +8011,7 @@ async def get_testdata_result(run_id: str = Depends(require_owned_run)):
         download_zip_url=f"/runs/testdata/{run_id}/download.zip",
         dataset_name=results.get("dataset_name"),
         summary=results.get("summary", {}),
+        experiment_assignment=results.get("experiment_assignment"),
     )
 
 @app.get("/runs/testdata/{run_id}/config")
@@ -5758,6 +8047,17 @@ async def download_testdata_zip(run_id: str = Depends(require_owned_run)):
 
     return stream_file_response(zip_path, f"testdata_{run_id}.zip", "application/zip")
 
+def _run_public_dict(run: GlobalRun, user_id: Optional[str] = None, labels: Optional[Dict[str, Dict[str, Any]]] = None) -> Dict[str, Any]:
+    """Serialize a run with the label overlay so every tool sees the same display name."""
+    payload = run.model_dump()
+    overlay = _labels_for("run", run.id, labels, user_id=user_id)
+    dn = overlay.get("display_name") or run.display_name
+    payload["display_name"] = dn
+    if dn:
+        payload["auto_name"] = payload.get("auto_name") or run.id
+    return payload
+
+
 # Global run management endpoints
 @app.get("/runs/active")
 async def get_active_runs_endpoint(http_request: Request):
@@ -5767,16 +8067,17 @@ async def get_active_runs_endpoint(http_request: Request):
     if AUTH_REQUIRED and user_id:
         owned = owned_run_ids(user_id)
         rows = [r for r in rows if r.id in owned]
+    labels = _load_library_labels(user_id)
     active_runs = [r for r in rows if r.status in ("running", "queued")]
-    return {"runs": [r.model_dump() for r in active_runs]}
+    return {"runs": [_run_public_dict(r, user_id, labels) for r in active_runs]}
 
 @app.get("/runs/{run_id}")
-async def get_run_endpoint(run_id: str = Depends(require_owned_run)):
-    """Get details for a specific run"""
-    run = get_run(run_id) or try_resolve_run_from_disk(run_id)
+async def get_run_endpoint(http_request: Request, run_id: str = Depends(require_owned_run)):
+    """Get details for a specific run (reconciled against terminal DB/disk state)."""
+    run = try_resolve_run_from_disk(run_id) or get_run(run_id)
     if not run:
         raise HTTPException(status_code=404, detail="Run not found")
-    return run.model_dump()
+    return _run_public_dict(run, get_current_user_id(http_request))
 
 @app.get("/runs")
 async def get_all_runs_endpoint(http_request: Request, limit: int = 200):
@@ -5786,7 +8087,8 @@ async def get_all_runs_endpoint(http_request: Request, limit: int = 200):
     if AUTH_REQUIRED and user_id:
         owned = owned_run_ids(user_id)
         rows = [r for r in rows if r.id in owned]
-    return {"runs": [r.model_dump() for r in rows]}
+    labels = _load_library_labels(user_id)
+    return {"runs": [_run_public_dict(r, user_id, labels) for r in rows]}
 
 
 # ===== Review overview (best-effort metadata aggregation, no DB) =====
@@ -5815,7 +8117,22 @@ def _load_library_labels(user_id: Optional[str] = None) -> Dict[str, Dict[str, A
     data = _read_json_dict(_LIBRARY_LABELS_PATH) or {}
     store = data if isinstance(data, dict) else {}
     if user_id and asset_labels.supports_db_labels(user_id):
-        store = {**store, **asset_labels.load_user_labels(user_id)}
+        db_labels = asset_labels.load_user_labels(user_id)
+        if APP_PROFILE == "local":
+            # Local dual-write: a fresher on-disk rename must not be overwritten by a stale
+            # remote row after reconnect. File entries win on display_name conflicts.
+            merged = dict(store)
+            for key, entry in db_labels.items():
+                file_entry = merged.get(key)
+                if not isinstance(file_entry, dict):
+                    merged[key] = entry
+                elif file_entry.get("display_name"):
+                    merged[key] = {**entry, **file_entry}
+                else:
+                    merged[key] = {**file_entry, **entry}
+            store = merged
+        else:
+            store = {**store, **db_labels}
     return store
 
 
@@ -5872,6 +8189,117 @@ def _apply_label_overlay(
     return item
 
 
+def _dataset_organization_entity_id(item: Dict[str, Any]) -> str:
+    """Durable organisation key for a review dataset row (extracted id or generator run id)."""
+    did = item.get("dataset_id")
+    if did:
+        return str(did)
+    gid = item.get("generator_run_id")
+    if gid:
+        return str(gid)
+    raw = str(item.get("id") or "")
+    if raw.startswith("generated:"):
+        return raw.split(":", 1)[1]
+    return raw
+
+
+def _merge_label_overlays(primary: Dict[str, Any], fallback: Dict[str, Any]) -> Dict[str, Any]:
+    """Prefer primary fields; inherit unset favourite/archive/name/tags/notes from fallback."""
+    out = dict(primary)
+    if not out.get("display_name") and fallback.get("display_name"):
+        out["display_name"] = fallback["display_name"]
+    if not out.get("notes") and fallback.get("notes"):
+        out["notes"] = fallback["notes"]
+    if not out.get("favorite") and fallback.get("favorite"):
+        out["favorite"] = True
+    if not out.get("archived") and fallback.get("archived"):
+        out["archived"] = True
+    primary_tags = out.get("tags") if isinstance(out.get("tags"), list) else []
+    fallback_tags = fallback.get("tags") if isinstance(fallback.get("tags"), list) else []
+    if not primary_tags and fallback_tags:
+        out["tags"] = list(fallback_tags)
+    return out
+
+
+def _apply_dataset_label_overlay(
+    item: Dict[str, Any],
+    labels: Dict[str, Dict[str, Any]],
+    user_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Apply labels for extracted and archive-only datasets without losing archive org state.
+
+    When both an extracted ``dataset_id`` and a ``generator_run_id`` exist, overlays from
+    either key are merged (unset fields inherit). Archive rows also inherit labels stored
+    under linked extracted ids in ``extracted_as`` so favourites do not diverge after ingest.
+    """
+    org = _dataset_organization_entity_id(item)
+    overlay = _labels_for("dataset", org, labels, user_id=user_id) if org else {
+        "display_name": None,
+        "tags": [],
+        "favorite": False,
+        "archived": False,
+        "notes": None,
+    }
+    did = item.get("dataset_id")
+    gid = item.get("generator_run_id")
+    if did and gid and str(did) != str(gid):
+        archive = _labels_for("dataset", str(gid), labels, user_id=user_id)
+        extracted = _labels_for("dataset", str(did), labels, user_id=user_id)
+        # Bidirectional: either representation may hold the user's favourite/name.
+        overlay = _merge_label_overlays(_merge_label_overlays(overlay, archive), extracted)
+    extracted_as = item.get("extracted_as") or []
+    if isinstance(extracted_as, list):
+        for eid in extracted_as:
+            if not eid or str(eid) == str(org):
+                continue
+            overlay = _merge_label_overlays(
+                overlay, _labels_for("dataset", str(eid), labels, user_id=user_id)
+            )
+    item["display_name"] = overlay["display_name"]
+    item["tags"] = overlay["tags"]
+    item["favorite"] = overlay["favorite"]
+    item["archived"] = overlay["archived"]
+    item["notes"] = overlay["notes"]
+    item["organization_id"] = org or None
+    if overlay["display_name"]:
+        item["auto_name"] = item.get("name")
+        item["name"] = overlay["display_name"]
+    return item
+
+
+def _dataset_label_sibling_ids(org_id: str, uid: Optional[str]) -> List[str]:
+    """Other durable dataset organisation keys that share generator provenance with org_id."""
+    siblings: List[str] = []
+    # Extracted folder whose extra_json points at this generator run.
+    try:
+        from app.db import SessionLocal
+        from app.models import UserDataset
+
+        if uid and SessionLocal is not None:
+            with SessionLocal() as db:
+                owner = uuid.UUID(str(uid))
+                rows = (
+                    db.query(UserDataset)
+                    .filter(UserDataset.user_id == owner)
+                    .all()
+                )
+                for row in rows:
+                    extra = {}
+                    try:
+                        extra = json.loads(row.extra_json) if row.extra_json else {}
+                    except Exception:
+                        extra = {}
+                    gid = str(extra.get("generator_run_id") or "").strip()
+                    rid = str(row.id)
+                    if org_id == gid and rid not in siblings and rid != org_id:
+                        siblings.append(rid)
+                    if org_id == rid and gid and gid not in siblings:
+                        siblings.append(gid)
+    except Exception:
+        logger.exception("dataset label sibling lookup failed for %s", org_id)
+    return siblings
+
+
 def _update_library_label(
     kind: str, entity_id: str, patch: Dict[str, Any], user_id: Optional[str] = None
 ) -> Dict[str, Any]:
@@ -5905,13 +8333,59 @@ def _update_library_label(
     entry = {k: v for k, v in entry.items() if v not in (None, [], "")}
     if use_db:
         asset_labels.save_user_label(str(user_id), kind, entity_id, entry)
-        return _labels_for(kind, entity_id, {key: entry}, user_id=user_id)
+        # Local research must keep names without Supabase: mirror into library_labels.json
+        # so a SQLite fallback or offline restart still sees renames.
+        if APP_PROFILE == "local":
+            file_store = _read_json_dict(_LIBRARY_LABELS_PATH) or {}
+            if not isinstance(file_store, dict):
+                file_store = {}
+            if entry:
+                file_store[key] = entry
+            else:
+                file_store.pop(key, None)
+            _save_library_labels(file_store)
+        overlay = _labels_for(kind, entity_id, {key: entry}, user_id=user_id)
+        if kind == "run":
+            _mirror_run_display_name_to_manifest(entity_id, overlay.get("display_name"), user_id)
+        return overlay
     if entry:
         store[key] = entry
     else:
         store.pop(key, None)
     _save_library_labels(store)
-    return _labels_for(kind, entity_id, store, user_id=user_id)
+    overlay = _labels_for(kind, entity_id, store, user_id=user_id)
+    if kind == "run":
+        _mirror_run_display_name_to_manifest(entity_id, overlay.get("display_name"), user_id)
+    return overlay
+
+
+def _mirror_run_display_name_to_manifest(
+    run_id: str, display_name: Optional[str], user_id: Optional[str] = None
+) -> None:
+    """Keep display_name on run_manifest.json so local reopen does not depend on the DB."""
+    try:
+        path = Path(get_run_dir(run_id)) / "run_manifest.json"
+        if not path.is_file():
+            # Backtests live under runs/.../backtests/<id>/; still stamp run_info for reopen UIs.
+            from app.paths import find_backtest_dir
+
+            bdir = find_backtest_dir(run_id, user_id)
+            if bdir is None:
+                return
+            info_path = bdir / "run_info.json"
+            if not info_path.is_file():
+                return
+            info = _read_json_dict(str(info_path)) or {}
+            info["display_name"] = display_name
+            info_path.write_text(json.dumps(info, indent=2), encoding="utf-8")
+            return
+        data = _read_json_dict(str(path)) or {}
+        data["display_name"] = display_name
+        path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        if run_id in all_runs:
+            all_runs[run_id].display_name = display_name
+    except OSError:
+        logger.exception("Could not mirror display_name onto run %s", run_id)
 
 
 _DATASET_PATH_RE = re.compile(r"datasets[/\\]([A-Za-z0-9_.-]+)[/\\]")
@@ -5992,6 +8466,47 @@ def _append_models_from_catalog(models: List[Dict[str, Any]], user_id: Optional[
         seen.add(row["id"])
 
 
+_LISTED_METRIC_KEYS = (
+    "accuracy", "val_accuracy", "loss", "val_loss",
+    "auc", "val_auc", "pr_auc", "val_pr_auc",
+    "balanced_accuracy", "val_balanced_accuracy",
+    "precision", "val_precision", "val_recall", "val_f1",
+    "label_1_recall", "val_label_1_recall", "val_label_1_accuracy",
+)
+
+
+def _listed_model_metrics(summary: Dict[str, Any]) -> Dict[str, Any]:
+    """Saved-epoch measurements already on the summary. Nothing is derived."""
+    final = review_meta.saved_model_metrics(summary) if isinstance(summary, dict) else {}
+    metrics: Dict[str, Any] = {}
+    if isinstance(final, dict):
+        for key in _LISTED_METRIC_KEYS:
+            value = final.get(key)
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                metrics[key] = value
+    if isinstance(summary, dict) and isinstance(summary.get("epochs_trained"), (int, float)) and not isinstance(summary.get("epochs_trained"), bool):
+        metrics["epochs_trained"] = summary.get("epochs_trained")
+    return metrics
+
+
+def _listed_setup(summary: Dict[str, Any]) -> Dict[str, Any]:
+    """Recorded training configuration for the library card. Missing fields stay absent."""
+    if not isinstance(summary, dict):
+        return {}
+    config = summary.get("config") if isinstance(summary.get("config"), dict) else {}
+    setup: Dict[str, Any] = {}
+    architecture = config.get("architecture")
+    if isinstance(architecture, str) and architecture:
+        setup["architecture"] = architecture
+    for key in ("val_split", "validation_method"):
+        if config.get(key) is not None:
+            setup[key] = config.get(key)
+    monitor = summary.get("best_epoch_monitor")
+    if isinstance(monitor, str) and monitor:
+        setup["selection_monitor"] = monitor
+    return setup
+
+
 def _model_row_from_trainer(row: Dict[str, Any]) -> Dict[str, Any]:
     extra = row.get("extra") if isinstance(row.get("extra"), dict) else {}
     durable = extra.get("durable") if isinstance(extra.get("durable"), dict) else {}
@@ -6008,14 +8523,7 @@ def _model_row_from_trainer(row: Dict[str, Any]) -> Dict[str, Any]:
             model_file = rel
             break
     config = summary.get("config") if isinstance(summary.get("config"), dict) else {}
-    final = review_meta.saved_model_metrics(summary)
-    metrics = {
-        k: final.get(k)
-        for k in ("accuracy", "val_accuracy", "loss", "val_loss")
-        if final.get(k) is not None
-    }
-    if summary.get("epochs_trained") is not None:
-        metrics["epochs_trained"] = summary.get("epochs_trained")
+    metrics = _listed_model_metrics(summary)
     dataset_id = config.get("dataset_id")
     return {
         "model_id": row["id"],
@@ -6034,6 +8542,7 @@ def _model_row_from_trainer(row: Dict[str, Any]) -> Dict[str, Any]:
         "stop_loss_fraction": None,
         "image_dimension": None,
         "metrics": metrics or None,
+        "setup": _listed_setup(summary) or None,
         "created_at": row.get("created_at"),
         "metadata_available": bool(metrics or dataset_id),
         "download_url": f"/trainer/runs/{row['id']}/download/model",
@@ -6232,14 +8741,7 @@ def _collect_internal_models(user_id: Optional[str] = None) -> List[Dict[str, An
             gen_cfg = _load_generator_config_from_disk(str(generator_run_id))
             if gen_cfg:
                 derived = _derive_model_fields_from_generator_config(gen_cfg)
-        final = review_meta.saved_model_metrics(summary)
-        metrics = {
-            k: (final or {}).get(k)
-            for k in ("accuracy", "val_accuracy", "loss", "val_loss")
-            if (final or {}).get(k) is not None
-        }
-        if summary.get("epochs_trained") is not None:
-            metrics["epochs_trained"] = summary.get("epochs_trained")
+        metrics = _listed_model_metrics(summary)
         try:
             created_at: Optional[float] = os.path.getmtime(os.path.join(run_dir, model_file))
         except OSError:
@@ -6262,6 +8764,7 @@ def _collect_internal_models(user_id: Optional[str] = None) -> List[Dict[str, An
                 "stop_loss_fraction": meta.get("stopLossFraction") or derived.get("stopLossFraction"),
                 "image_dimension": meta.get("imageDimension") or derived.get("imageDimension"),
                 "metrics": metrics or None,
+                "setup": _listed_setup(summary) or None,
                 "created_at": created_at,
                 "metadata_available": bool(
                     (meta.get("symbols") or derived.get("symbols")) is not None
@@ -6368,13 +8871,153 @@ async def update_model_label(model_id: str, patch: LibraryLabelPatch, http_reque
     return {"model_id": model_id, **overlay}
 
 
+# --- Model classification labels (T0-C2B) — distinct from asset_labels tags ---
+
+
+class ModelClassLabelCreate(BaseModel):
+    name: str
+    color: str
+
+
+class ModelClassLabelPatch(BaseModel):
+    name: Optional[str] = None
+    color: Optional[str] = None
+
+
+@app.get("/api/research/model-labels")
+async def get_model_class_labels(http_request: Request) -> Dict[str, Any]:
+    """Reusable account label catalog + assignments. Not scientific results."""
+    from app.services import model_class_labels as mcl
+
+    uid = get_current_user_id(http_request)
+    return mcl.catalog_payload(uid)
+
+
+@app.post("/api/research/model-labels")
+async def create_model_class_label(body: ModelClassLabelCreate, http_request: Request) -> Dict[str, Any]:
+    from app.services import model_class_labels as mcl
+
+    uid = get_current_user_id(http_request)
+    if not uid:
+        raise HTTPException(status_code=401, detail="Sign in to create model labels.")
+    try:
+        return mcl.create_label(uid, body.name, body.color)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.patch("/api/research/model-labels/{label_id}")
+async def patch_model_class_label(label_id: str, body: ModelClassLabelPatch, http_request: Request) -> Dict[str, Any]:
+    from app.services import model_class_labels as mcl
+
+    uid = get_current_user_id(http_request)
+    if not uid:
+        raise HTTPException(status_code=401, detail="Sign in to edit model labels.")
+    try:
+        return mcl.update_label(uid, label_id, name=body.name, color=body.color)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.delete("/api/research/model-labels/{label_id}")
+async def delete_model_class_label(label_id: str, http_request: Request) -> Dict[str, Any]:
+    from app.services import model_class_labels as mcl
+
+    uid = get_current_user_id(http_request)
+    if not uid:
+        raise HTTPException(status_code=401, detail="Sign in to delete model labels.")
+    ok = mcl.delete_label(uid, label_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Label not found.")
+    return {"ok": True, "id": label_id}
+
+
+@app.post("/api/research/models/{model_id}/labels/{label_id}")
+async def assign_model_class_label(model_id: str, label_id: str, http_request: Request) -> Dict[str, Any]:
+    from app.services import model_class_labels as mcl
+
+    uid = get_current_user_id(http_request)
+    if not uid:
+        raise HTTPException(status_code=401, detail="Sign in to assign model labels.")
+    assert_cross_owned(uid, model_id=model_id)
+    try:
+        labels = mcl.assign(uid, model_id, label_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"model_id": model_id, "class_labels": labels, "max_per_model": mcl.MAX_LABELS_PER_MODEL}
+
+
+@app.delete("/api/research/models/{model_id}/labels/{label_id}")
+async def unassign_model_class_label(model_id: str, label_id: str, http_request: Request) -> Dict[str, Any]:
+    from app.services import model_class_labels as mcl
+
+    uid = get_current_user_id(http_request)
+    if not uid:
+        raise HTTPException(status_code=401, detail="Sign in to remove model labels.")
+    assert_cross_owned(uid, model_id=model_id)
+    labels = mcl.unassign(uid, model_id, label_id)
+    return {"model_id": model_id, "class_labels": labels, "max_per_model": mcl.MAX_LABELS_PER_MODEL}
+
+
+def _resolve_dataset_organization_id(raw: str, uid: Optional[str]) -> str:
+    """Map overview / archive dataset keys to a durable label and membership id.
+
+    Extracted folders keep their registered dataset id. Archive-only generator
+    outputs organise under the generator run id (validated as a run the caller owns).
+    The synthetic overview key ``generated:<runId>`` is accepted as an alias.
+    """
+    s = str(raw or "").strip()
+    if not s:
+        raise HTTPException(status_code=404, detail="dataset not found")
+    if s.startswith("generated:"):
+        gid = s.split(":", 1)[1].strip()
+        validate_id(gid, kind="run")
+        assert_cross_owned(uid, run_id=gid)
+        run_dir = get_run_dir(gid)
+        zip_path = os.path.join(run_dir, f"training-dataset-{gid}.zip")
+        if not os.path.isfile(zip_path) and not os.path.isfile(os.path.join(run_dir, "artifacts", "dataset_stats.json")):
+            raise HTTPException(status_code=404, detail="Generator dataset archive not found")
+        return gid
+    # Prefer extracted dataset ownership when the id is a registered folder.
+    try:
+        validate_id(s, kind="dataset")
+        assert_cross_owned(uid, dataset_id=s)
+        return s
+    except HTTPException:
+        # Fall through: a generator run id used as organisation key.
+        pass
+    validate_id(s, kind="run")
+    assert_cross_owned(uid, run_id=s)
+    run_dir = get_run_dir(s)
+    zip_path = os.path.join(run_dir, f"training-dataset-{s}.zip")
+    if not os.path.isfile(zip_path) and not os.path.isfile(os.path.join(run_dir, "artifacts", "dataset_stats.json")):
+        raise HTTPException(status_code=404, detail="dataset not found")
+    return s
+
+
 @app.patch("/api/datasets/{dataset_id}/label")
 async def update_dataset_label(dataset_id: str, patch: LibraryLabelPatch, http_request: Request) -> Dict[str, Any]:
-    """Rename / tag / favorite / archive a dataset (overlay only — never touches artifacts)."""
+    """Rename / tag / favorite / archive a dataset (overlay only — never touches artifacts).
+
+    Accepts extracted dataset ids and archive aliases (``generated:<runId>`` or the
+    generator run id). Persistence always uses the durable organisation id.
+    When an archive and extracted folder share ``generator_run_id``, the same patch is
+    mirrored to the sibling organisation key so favourites stay aligned after ingest.
+    """
     uid = get_current_user_id(http_request)
-    assert_cross_owned(uid, dataset_id=dataset_id)
-    overlay = _update_library_label("dataset", dataset_id, patch.dict(exclude_unset=True), user_id=uid)
-    return {"dataset_id": dataset_id, **overlay}
+    org_id = _resolve_dataset_organization_id(dataset_id, uid)
+    body = patch.dict(exclude_unset=True)
+    overlay = _update_library_label("dataset", org_id, body, user_id=uid)
+    for sibling in _dataset_label_sibling_ids(org_id, uid):
+        try:
+            _update_library_label("dataset", sibling, body, user_id=uid)
+        except Exception:
+            logger.exception("Could not mirror dataset label to sibling %s", sibling)
+    return {"dataset_id": org_id, "organization_id": org_id, **overlay}
 
 
 def _testdata_dataset_index() -> Dict[str, Dict[str, Any]]:
@@ -6407,6 +9050,13 @@ async def list_datasets(http_request: Request) -> Dict[str, Any]:
     test_index = _testdata_dataset_index()
     uid = get_current_user_id(http_request)
     labels = _load_library_labels(uid)
+    exp_membership: Dict[str, List[str]] = {}
+    try:
+        from app.services import experiment_workspaces as exp_ws
+
+        exp_membership = exp_ws.membership_index(uid)
+    except Exception:
+        exp_membership = {}
     out: List[Dict[str, Any]] = []
     owned_ds = owned_dataset_ids(uid) if AUTH_REQUIRED and uid else None
     for did, ddir_p, owner in iter_dataset_dirs():
@@ -6462,18 +9112,35 @@ async def list_datasets(http_request: Request) -> Dict[str, Any]:
             kind = "unknown"
             name = summary.get("dataset_name") or (f"{symbols} · {total} imgs" if symbols else did)
 
+        contract = _dataset_contract_metadata(ddir_p, summary=summary)
+        ds_exp_ids: List[str] = list(exp_membership.get(f"dataset:{did}", []))
+        if gen_run:
+            for eid in exp_membership.get(f"dataset:generated:{gen_run}", []):
+                if eid not in ds_exp_ids:
+                    ds_exp_ids.append(eid)
         item = {
             "dataset_id": did,
             "name": name,
             "kind": kind,
             "total_images": total,
             "symbols": symbols,
-            "timeframe": summary.get("timeframe"),
+            "timeframe": contract.get("timeframe") or summary.get("timeframe"),
             "period_start": period_start,
             "period_end": period_end,
             "generator_run_id": gen_run,
             "created_at": created,
             "example_filenames": summary.get("example_filenames") or [],
+            "use_candles": contract.get("use_candles"),
+            "timespan_unit": contract.get("timespan_unit"),
+            "timespan_count": contract.get("timespan_count"),
+            "image_dimension": contract.get("image_dimension"),
+            "use_sma": contract.get("use_sma"),
+            "sma_length": contract.get("sma_length"),
+            "take_profit_fraction": contract.get("take_profit_fraction"),
+            "stop_loss_fraction": contract.get("stop_loss_fraction"),
+            "horizon_bars": contract.get("horizon_bars"),
+            "price_adjustment": contract.get("price_adjustment"),
+            "experiment_ids": ds_exp_ids,
         }
         out.append(_apply_label_overlay(item, "dataset", did, labels, user_id=uid))
     _append_datasets_from_catalog(out, uid, labels, test_index)
@@ -6535,6 +9202,29 @@ def _review_model_from_internal(m: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _build_review_overview(user_id: Optional[str]) -> Dict[str, Any]:
+    # Local historical recovery: re-insert missing pipeline_runs rows from disk so pre-SQLite
+    # artifacts remain listable without inventing metadata or requiring Supabase.
+    if APP_PROFILE == "local" and user_id and is_user_uuid(user_id):
+        try:
+            from app.db import SessionLocal as _SessionLocal
+            from app.models import PipelineRun as _PipelineRun
+            from app.ownership import _as_uuid, _disk_owned_run_ids, heal_pipeline_run_from_disk
+
+            _db = _SessionLocal()
+            try:
+                db_ids = {
+                    r[0]
+                    for r in _db.query(_PipelineRun.id)
+                    .filter(_PipelineRun.user_id == _as_uuid(user_id))
+                    .all()
+                }
+            finally:
+                _db.close()
+            for rid in _disk_owned_run_ids(user_id) - db_ids:
+                heal_pipeline_run_from_disk(rid, user_id)
+        except Exception:
+            logger.exception("Overview: local historical run heal failed")
+
     runs = discover_runs_merged_from_disk_and_memory(500, user_id)
     owned: Optional[set] = owned_run_ids(user_id) if AUTH_REQUIRED and user_id else None
     if owned is not None:
@@ -6797,7 +9487,7 @@ def _build_review_overview(user_id: Optional[str]) -> Dict[str, Any]:
                         "preset", "origin", "origin_kind", "changed", "selection",
                     )
                 }
-            training = review_meta.trainer_summary(summary)
+            training = review_meta.trainer_summary(summary, meta)
             metrics = dict(training.get("metrics") or {})
             row["training"] = training
             persisted = persisted_states.get(run.id) or {}
@@ -6824,6 +9514,11 @@ def _build_review_overview(user_id: Optional[str]) -> Dict[str, Any]:
                         "training_period_end": gen_fields.get("training_period_end"),
                         "metrics": metrics or None,
                         "training": {k: v for k, v in training.items() if k != "metrics"} or None,
+                        "training_methodology": training.get("training_methodology"),
+                        "selection_metric": training.get("selection_metric"),
+                        "methodology_card": training.get("methodology_card"),
+                        "research_retention": training.get("research_retention"),
+                        "research_derived": False,
                         "download_url": f"/trainer/runs/{run.id}/download/model" if model_file else None,
                         "metadata_available": bool(meta) or gen_fields.get("symbols") is not None,
                         "status": run.status,
@@ -6833,6 +9528,80 @@ def _build_review_overview(user_id: Optional[str]) -> Dict[str, Any]:
                     }
                 )
                 add_edge(node, f"model:{run.id}", "produced", "recorded", "Trainer run artifact")
+                # Materialised research checkpoints (ordinary .keras under research/materialized/).
+                mat_dir = Path(run_dir) / "research" / "materialized"
+                if mat_dir.is_dir():
+                    from app.services import model_identity
+
+                    for keras_path in sorted(mat_dir.glob("*.keras")):
+                        lineage_path = keras_path.with_suffix(keras_path.suffix + ".research.json")
+                        lineage = _read_json_dict(str(lineage_path)) or {}
+                        epoch = lineage.get("source_checkpoint_epoch") or lineage.get("source_epoch")
+                        if epoch is None:
+                            # Fallback: research_e0007.keras
+                            stem = keras_path.stem
+                            if "_e" in stem:
+                                try:
+                                    epoch = int(stem.rsplit("_e", 1)[-1])
+                                except ValueError:
+                                    epoch = None
+                        if epoch is None:
+                            continue
+                        mid = f"{run.id}.e{int(epoch):04d}"
+                        identity = model_identity.identity_block(summary, meta, research_lineage=lineage)
+                        models.append(
+                            {
+                                "id": mid,
+                                "name": keras_path.name,
+                                "source": "trained",
+                                "created_at": lineage.get("materialized_at") or run.created_at,
+                                "training_run_id": run.id,
+                                "dataset_id": str(dataset_id) if dataset_id else None,
+                                "generator_run_id": generator_run_id,
+                                "generator_link": generator_link,
+                                "symbols": gen_fields.get("symbols"),
+                                "timeframe": gen_fields.get("timeframe"),
+                                "take_profit_fraction": gen_fields.get("takeProfitFraction"),
+                                "stop_loss_fraction": gen_fields.get("stopLossFraction"),
+                                "horizon_bars": gen_fields.get("horizonBars"),
+                                "image_dimension": gen_fields.get("imageDimension"),
+                                "training_period_start": gen_fields.get("training_period_start"),
+                                "training_period_end": gen_fields.get("training_period_end"),
+                                "metrics": None,
+                                "training": {
+                                    k: identity.get(k)
+                                    for k in (
+                                        "training_methodology",
+                                        "selection_metric",
+                                        "selection_metric_label",
+                                        "selected_epoch",
+                                        "selected_metric_value",
+                                        "prediction_threshold",
+                                        "research_retention",
+                                        "research_lineage",
+                                        "parent_training_methodology",
+                                        "architecture",
+                                    )
+                                    if identity.get(k) is not None
+                                },
+                                "training_methodology": identity.get("training_methodology"),
+                                "selection_metric": identity.get("selection_metric"),
+                                "methodology_card": model_identity.card_label(identity),
+                                "research_retention": identity.get("research_retention"),
+                                "research_derived": True,
+                                "research_lineage": identity.get("research_lineage"),
+                                "download_url": f"/trainer/runs/{run.id}/research/materialized/{keras_path.name}",
+                                "metadata_available": True,
+                                "status": run.status,
+                            }
+                        )
+                        add_edge(
+                            f"model:{run.id}",
+                            f"model:{mid}",
+                            "exported_as",
+                            "recorded",
+                            "Research checkpoint materialisation",
+                        )
             details = {
                 k: v
                 for k, v in {
@@ -6840,9 +9609,25 @@ def _build_review_overview(user_id: Optional[str]) -> Dict[str, Any]:
                     "dataset_id": str(dataset_id) if dataset_id else None,
                     "epochs_trained": summary.get("epochs_trained"),
                     "val_accuracy": metrics.get("val_accuracy"),
+                    "training_methodology": training.get("training_methodology"),
+                    "selection_metric": training.get("selection_metric"),
+                    "methodology_card": training.get("methodology_card"),
+                    "research_retention": training.get("research_retention"),
+                    "architecture": training.get("architecture"),
                 }.items()
                 if v is not None
             }
+            research_idx = _read_json_dict(os.path.join(run_dir, "research", "index.json")) or {}
+            if training.get("research_enabled") or research_idx.get("run_id") == run.id:
+                ckpts = research_idx.get("checkpoints") if isinstance(research_idx.get("checkpoints"), dict) else {}
+                row["research"] = {
+                    "enabled": True,
+                    "retention": training.get("research_retention") or research_idx.get("retention"),
+                    "primary_metric": research_idx.get("primary_metric") or training.get("selection_metric"),
+                    "criteria": research_idx.get("criteria") or training.get("research_criteria"),
+                    "checkpoint_count": len(ckpts),
+                    "continuation_mode": research_idx.get("continuation_mode"),
+                }
 
         elif run.tool == "testdata":
             cfg = _read_json_dict(os.path.join(run_dir, "testdata_config.json")) or {}
@@ -7005,6 +9790,50 @@ def _build_review_overview(user_id: Optional[str]) -> Dict[str, Any]:
 
         row["links"] = links
         row["details"] = details
+
+        # Artifact / recovery availability (no invented metadata — only what is on disk or in DB).
+        has_dir = os.path.isdir(run_dir)
+        availability = "metadata"
+        if run.tool == "trainer":
+            if _find_trained_model_file(run_dir):
+                availability = "complete"
+            elif os.path.isfile(os.path.join(run_dir, "history.json")) or os.path.isfile(
+                os.path.join(run_dir, "checkpoint", "state.json")
+            ):
+                availability = "partial"
+            elif has_dir:
+                availability = "metadata"
+            else:
+                availability = "missing"
+            if run.status in ("failed", "interrupted", "cancelled"):
+                epochs = trainer_jobs.disk_checkpoint_epochs(run.id, user_id)
+                row["recovery"] = {
+                    "resumable_from_epoch": epochs,
+                    "continuation_mode": "approximate" if epochs else None,
+                    "retry_only": epochs is None,
+                }
+                if epochs:
+                    availability = "checkpoint"
+        elif run.tool == "backtester":
+            bdir = backtest_dirs.get(run.id)
+            if bdir and (bdir / "output" / "backtest_results.json").is_file():
+                availability = "complete"
+            elif bdir and (bdir / "run_info.json").is_file():
+                availability = "partial"
+            else:
+                availability = "missing" if not has_dir else "metadata"
+        elif has_dir:
+            availability = "complete" if run.status == "succeeded" else "partial"
+        else:
+            availability = "missing" if run.status == "succeeded" else "metadata"
+        row["availability"] = availability
+
+        # Prefer manifest/display overlay already applied elsewhere; stamp from disk when unset.
+        if not row.get("display_name"):
+            mf = _read_json_dict(os.path.join(run_dir, "run_manifest.json")) or {}
+            if mf.get("display_name"):
+                row["display_name"] = mf["display_name"]
+
         run_rows.append(row)
 
     # Uploaded models (.keras under the upload storage root + optional metadata sidecars)
@@ -7105,16 +9934,26 @@ def _build_review_overview(user_id: Optional[str]) -> Dict[str, Any]:
             fb = _parse_meta_from_chart_filenames(summary.get("example_filenames") or [])
             gen_cfg = _load_generator_config_from_disk(str(gen_run)) if gen_run else None
             gen_derived = _derive_model_fields_from_generator_config(gen_cfg) if gen_cfg else {}
+            ds_kind = (
+                str(summary.get("kind") or "")
+                if summary.get("kind") in ("training", "test")
+                else ("training" if is_generated else "unknown")
+            )
+            inherited_gen_name = (
+                str(gen_cfg.get("datasetName") or "").strip()
+                if isinstance(gen_cfg, dict) and ds_kind != "test" and not summary.get("source_run_id")
+                else ""
+            )
             datasets_by_key[ds_id] = {
                 "id": ds_id,
                 "dataset_id": ds_id,
-                "name": summary.get("dataset_name") or ds_id,
-                "kind": str(summary.get("kind") or "") if summary.get("kind") in ("training", "test") else (
-                    "training" if is_generated else "unknown"
-                ),
+                "name": str(summary.get("dataset_name") or "").strip() or inherited_gen_name or ds_id,
+                "dataset_name": str(summary.get("dataset_name") or "").strip() or inherited_gen_name or None,
+                "kind": ds_kind,
                 "source": "generated" if is_generated else "uploaded",
                 "representation": "extracted",
                 "created_at": summary.get("created_at"),
+                "testdata_run_id": summary.get("source_run_id") if ds_kind == "test" else None,
                 "generator_run_id": gen_run,
                 "generator_link": gen_link,
                 "symbols": summary.get("symbols") or gen_derived.get("symbols") or fb.get("symbols"),
@@ -7218,10 +10057,18 @@ def _build_review_overview(user_id: Optional[str]) -> Dict[str, Any]:
             if ds_row.get("kind") == "unknown":
                 ds_row["kind"] = "training"
 
-    # Archive ↔ extracted copy of the same generator output: grouped, never merged.
+    # Archive ↔ extracted copy of the same training generator output: grouped, never merged.
+    # Independent test datasets (kind == "test" or with testdata_run_id) carry generator_run_id
+    # only as inherited config lineage, never as an extracted copy of the training archive.
     for ds in datasets_by_key.values():
         gid = ds.get("generator_run_id")
-        if ds.get("representation") == "extracted" and gid and f"generated:{gid}" in datasets_by_key:
+        is_test_ds = ds.get("kind") == "test" or bool(ds.get("testdata_run_id"))
+        if (
+            not is_test_ds
+            and ds.get("representation") == "extracted"
+            and gid
+            and f"generated:{gid}" in datasets_by_key
+        ):
             ds["archive_key"] = f"generated:{gid}"
             datasets_by_key[f"generated:{gid}"].setdefault("extracted_as", []).append(ds["id"])
 
@@ -7426,18 +10273,25 @@ def _build_review_overview(user_id: Optional[str]) -> Dict[str, Any]:
     for _m in models:
         _apply_label_overlay(_m, "model", str(_m.get("id")), _labels, user_id=user_id)
     for _d in dataset_rows:
-        _apply_label_overlay(
-            _d, "dataset", str(_d.get("dataset_id") or _d.get("id")), _labels, user_id=user_id
-        )
+        _apply_dataset_label_overlay(_d, _labels, user_id=user_id)
     for _r in run_rows:
         _apply_label_overlay(_r, "run", str(_r.get("id")), _labels, user_id=user_id)
+
+    from app.services import experiment_workspaces as exp_ws
+    from app.services import model_class_labels as mcl
+
+    class_label_stats = mcl.attach_to_models(models, user_id)
+
+    exp_block = exp_ws.overview_payload(user_id, runs=run_rows, models=models, datasets=dataset_rows)
 
     return {
         "summary": {
             "totalRuns": len(run_rows),
             "runningRuns": sum(1 for s in statuses if s in ("running", "queued")),
             "completedRuns": sum(1 for s in statuses if s == "succeeded"),
-            "failedRuns": sum(1 for s in statuses if s in _FAILED_STATUSES),
+            "interruptedRuns": sum(1 for s in statuses if s == "interrupted"),
+            "failedRuns": sum(1 for s in statuses if s == "failed"),
+            "cancelledRuns": sum(1 for s in statuses if s == "cancelled"),
             "totalModels": len(models),
             "totalDatasets": len(dataset_rows),
             "totalTrainingRuns": sum(1 for r in run_rows if r["tool"] == "trainer"),
@@ -7445,6 +10299,13 @@ def _build_review_overview(user_id: Optional[str]) -> Dict[str, Any]:
             "totalAnalyses": sum(1 for r in run_rows if r["tool"] == "analysis"),
             "totalOptimizerRuns": sum(1 for r in run_rows if r["tool"] == "labeling-optimizer"),
             "totalBots": len(bots_summary),
+            "researchRuns": sum(1 for r in run_rows if isinstance(r.get("research"), dict) and r["research"].get("enabled")),
+            "totalExperiments": len(exp_block.get("experiments") or []),
+            "unassignedAssets": (exp_block.get("unassigned") or {}).get("total") or 0,
+            "favouriteModels": sum(1 for m in models if m.get("favorite") and not m.get("archived")),
+            "labelledModels": class_label_stats.get("labelledModels") or 0,
+            "unlabelledModels": class_label_stats.get("unlabelledModels") or 0,
+            "labelCatalogSize": class_label_stats.get("labelCatalogSize") or 0,
         },
         "runs": run_rows,
         "models": models,
@@ -7452,6 +10313,10 @@ def _build_review_overview(user_id: Optional[str]) -> Dict[str, Any]:
         "lineages": lineages,
         "bots": bots_summary,
         "edges": edges,
+        "experiments": exp_block.get("experiments") or [],
+        "unassigned": exp_block.get("unassigned") or {},
+        "unassigned_ids": exp_block.get("unassigned_ids") or {},
+        "model_label_distribution": class_label_stats.get("labelDistribution") or [],
         "sources": {"filesystem": True, "catalog": catalog_used},
         "generated_at": time.time(),
     }
@@ -7532,12 +10397,16 @@ def _review_run_detail(run_id: str, user_id: Optional[str]) -> Dict[str, Any]:
         asum["image_urls"] = {f: base + f for f in asum.get("images", [])}
         ctx = _read_json_dict(os.path.join(tdir, "analysis_context.json"))
         if ctx:
-            asum["context"] = {k: ctx.get(k) for k in ("source", "model_id", "dataset_id", "created_at") if ctx.get(k)}
+            asum["context"] = {
+                k: ctx.get(k)
+                for k in ("source", "model_id", "dataset_id", "created_at", "source_trainer_run_id", "model_identity")
+                if ctx.get(k)
+            }
         out["analysis"] = asum
     return out
 
 
-def _review_trained_model_detail(run_id: str) -> Dict[str, Any]:
+def _review_trained_model_detail(run_id: str, *, research_epoch: Optional[int] = None) -> Dict[str, Any]:
     run_dir = get_run_dir(run_id)
     summary = _read_json_dict(os.path.join(run_dir, "summary.json")) or {}
     meta = _read_json_dict(os.path.join(run_dir, "model_metadata.json")) or {}
@@ -7546,17 +10415,46 @@ def _review_trained_model_detail(run_id: str) -> Dict[str, Any]:
     gid = meta.get("generator_run_id")
     if gen_cfg is None and gid:
         gen_cfg = _load_generator_config_from_disk(str(gid))
+    lineage = None
+    model_file = _find_trained_model_file(run_dir)
+    if research_epoch is not None:
+        mat_dir = Path(run_dir) / "research" / "materialized"
+        # Prefer exact epoch sidecar; fall back to any matching epoch in name.
+        for keras_path in sorted(mat_dir.glob("*.keras")) if mat_dir.is_dir() else []:
+            side = _read_json_dict(str(keras_path.with_suffix(keras_path.suffix + ".research.json"))) or {}
+            ep = side.get("source_checkpoint_epoch") or side.get("source_epoch")
+            if ep is None and "_e" in keras_path.stem:
+                try:
+                    ep = int(keras_path.stem.rsplit("_e", 1)[-1])
+                except ValueError:
+                    ep = None
+            if ep == int(research_epoch):
+                lineage = side
+                model_file = keras_path.name
+                companion = _read_json_dict(str(keras_path.with_suffix(keras_path.suffix + ".metadata.json")))
+                if companion:
+                    meta = {**meta, **companion}
+                break
+    training = review_meta.trainer_summary(summary, meta)
+    if lineage:
+        from app.services import model_identity
+
+        identity = model_identity.identity_block(summary, meta, research_lineage=lineage)
+        training.update({k: identity[k] for k in identity})
+        training["methodology_card"] = model_identity.card_label(identity)
+        training["research_derived"] = True
     return {
-        "training": review_meta.trainer_summary(summary),
+        "training": training,
         "training_config": review_meta.sanitize_config(
             meta.get("training_config") if isinstance(meta.get("training_config"), dict) else summary.get("config")
         ),
         "generator_config": {k: gen_cfg.get(k) for k in review_meta.GENERATOR_CONFIG_KEYS if gen_cfg.get(k) is not None}
         if gen_cfg
         else None,
-        "history": review_meta.history_series(history),
-        "model_file": _find_trained_model_file(run_dir),
+        "history": review_meta.history_series(history) if research_epoch is None else [],
+        "model_file": model_file,
         "metadata_schema_version": meta.get("schema_version"),
+        "research_lineage": lineage,
     }
 
 
@@ -7576,6 +10474,20 @@ async def get_review_asset(kind: str, asset_id: str, http_request: Request) -> D
             return _review_run_detail(asset_id, uid)
         if kind == "model":
             validate_id(asset_id, kind="model")
+            from app.services import model_identity
+
+            research_ref = model_identity.parse_research_model_id(asset_id)
+            if research_ref:
+                parent = research_ref["parent_run_id"]
+                validate_id(parent, kind="run")
+                assert_cross_owned(uid, trainer_run_id=parent)
+                return {
+                    "kind": "model",
+                    "id": asset_id,
+                    "source": "trained",
+                    "research_derived": True,
+                    **_review_trained_model_detail(parent, research_epoch=research_ref["epoch"]),
+                }
             run_dir = get_run_dir(asset_id)
             if os.path.isdir(run_dir) and (AUTH_REQUIRED and uid) and asset_id in owned_run_ids(uid):
                 return {"kind": "model", "id": asset_id, "source": "trained", **_review_trained_model_detail(asset_id)}
@@ -7660,6 +10572,343 @@ async def update_run_label(run_id: str, patch: ReviewLabelPatch, http_request: R
     assert_cross_owned(uid, run_id=run_id)
     overlay = _update_library_label("run", run_id, patch.dict(exclude_unset=True), user_id=uid)
     return {"run_id": run_id, **overlay}
+
+
+# ---------------------------------------------------------------------------
+# Experiment workspaces (Phase 4) — soft membership folders in local SQLite.
+# ---------------------------------------------------------------------------
+
+
+class ExperimentInitialMember(BaseModel):
+    kind: str  # model | dataset | run
+    asset_id: str
+
+
+class ExperimentFolderCreate(BaseModel):
+    name: str
+    description: Optional[str] = None
+    notes: Optional[str] = None
+    parent_id: Optional[str] = None
+    guided_plan: Optional[Dict[str, Any]] = None
+    initial_members: Optional[List[ExperimentInitialMember]] = None
+
+
+class ExperimentGuidedPlanBody(BaseModel):
+    template_id: str
+    objective: Optional[str] = None
+    active_dataset_id: Optional[str] = None
+    active_model_id: Optional[str] = None
+    active_test_dataset_id: Optional[str] = None
+    skipped_stages: Optional[List[str]] = None
+    adopted_evidence: Optional[Dict[str, Any]] = None
+    accepted_runs: Optional[List[Dict[str, Any]]] = None
+
+
+class ExperimentFolderPatch(BaseModel):
+    name: Optional[str] = None
+    description: Optional[str] = None
+    notes: Optional[str] = None
+    archived: Optional[bool] = None
+    parent_id: Optional[str] = None
+    """Set null by sending empty string or the dedicated clear_parent flag."""
+    clear_parent: Optional[bool] = None
+
+
+class ExperimentMemberBody(BaseModel):
+    kind: str  # model | dataset | run
+    asset_id: str
+    from_experiment_id: Optional[str] = None  # when moving
+
+
+@app.get("/api/review/experiments")
+async def list_experiment_folders(http_request: Request) -> Dict[str, Any]:
+    from app.services import experiment_workspaces as exp_ws
+
+    uid = get_current_user_id(http_request)
+    return {"experiments": exp_ws.list_folders(uid)}
+
+
+@app.post("/api/review/experiments")
+async def create_experiment_folder(body: ExperimentFolderCreate, http_request: Request) -> Dict[str, Any]:
+    from app.services import experiment_workspaces as exp_ws
+
+    uid = get_current_user_id(http_request)
+    resolved_members: List[Tuple[str, str]] = []
+    for item in body.initial_members or []:
+        resolved_members.append(_resolve_experiment_member_ref(item.kind, item.asset_id, uid))
+    try:
+        return exp_ws.create_folder(
+            uid,
+            name=body.name,
+            description=body.description,
+            notes=body.notes,
+            parent_id=body.parent_id,
+            guided_plan=body.guided_plan,
+            initial_members=resolved_members,
+        )
+    except (exp_ws.HierarchyError, exp_ws.GuidedPlanError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.put("/api/review/experiments/{experiment_id}/plan")
+async def put_experiment_guided_plan(
+    experiment_id: str, body: ExperimentGuidedPlanBody, http_request: Request
+) -> Dict[str, Any]:
+    """Attach or update a persistent T0-C3B guided research plan for an experiment."""
+    from app.services import experiment_workspaces as exp_ws
+
+    uid = get_current_user_id(http_request)
+    validate_id(experiment_id, kind="experiment")
+    try:
+        row = exp_ws.set_guided_plan(uid, experiment_id, body.model_dump(exclude_unset=True))
+    except exp_ws.GuidedPlanError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if row is None:
+        raise HTTPException(status_code=404, detail="Experiment not found")
+    return row
+
+
+@app.delete("/api/review/experiments/{experiment_id}/plan")
+async def delete_experiment_guided_plan(
+    experiment_id: str, http_request: Request
+) -> Dict[str, Any]:
+    """Leave guided mode without deleting underlying experiment research or memberships."""
+    from app.services import experiment_workspaces as exp_ws
+
+    uid = get_current_user_id(http_request)
+    validate_id(experiment_id, kind="experiment")
+    row = exp_ws.set_guided_plan(uid, experiment_id, None)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Experiment not found")
+    return row
+
+
+@app.get("/api/review/experiments/suggest")
+async def suggest_experiment_folders(
+    http_request: Request,
+    kind: Optional[str] = None,
+    asset_id: Optional[str] = None,
+    kinds: Optional[str] = None,
+    asset_ids: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Folders containing the given asset(s). Used for auto-assign / override UI."""
+    from app.services import experiment_workspaces as exp_ws
+
+    uid = get_current_user_id(http_request)
+    refs: List[tuple] = []
+    if kind and asset_id:
+        refs.append((kind, asset_id))
+    if kinds and asset_ids:
+        ks = [k.strip() for k in kinds.split(",") if k.strip()]
+        aids = [a.strip() for a in asset_ids.split(",") if a.strip()]
+        refs.extend(zip(ks, aids))
+    folders = exp_ws.experiments_for_assets(uid, refs)
+    unambiguous = folders[0]["id"] if len(folders) == 1 else None
+    return {"experiments": folders, "unambiguous_id": unambiguous, "ambiguous": len(folders) > 1}
+
+
+@app.get("/api/review/experiments/{experiment_id}")
+async def get_experiment_folder(experiment_id: str, http_request: Request) -> Dict[str, Any]:
+    from app.services import experiment_workspaces as exp_ws
+
+    uid = get_current_user_id(http_request)
+    validate_id(experiment_id, kind="experiment")
+    row = exp_ws.get_folder(uid, experiment_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Experiment not found")
+    return row
+
+
+@app.patch("/api/review/experiments/{experiment_id}")
+async def patch_experiment_folder(
+    experiment_id: str, body: ExperimentFolderPatch, http_request: Request
+) -> Dict[str, Any]:
+    from app.services import experiment_workspaces as exp_ws
+
+    uid = get_current_user_id(http_request)
+    validate_id(experiment_id, kind="experiment")
+    clear_parent = bool(body.clear_parent) or (body.parent_id is not None and str(body.parent_id).strip() == "")
+    parent_id = None if clear_parent else body.parent_id
+    try:
+        row = exp_ws.update_folder(
+            uid,
+            experiment_id,
+            name=body.name,
+            description=body.description,
+            notes=body.notes,
+            archived=body.archived,
+            parent_id=parent_id,
+            clear_parent=clear_parent,
+        )
+    except exp_ws.HierarchyError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if row is None:
+        raise HTTPException(status_code=404, detail="Experiment not found")
+    return row
+
+
+@app.delete("/api/review/experiments/{experiment_id}")
+async def delete_experiment_folder(
+    experiment_id: str,
+    http_request: Request,
+    children_mode: Optional[str] = None,
+) -> Dict[str, Any]:
+    from app.services import experiment_workspaces as exp_ws
+
+    uid = get_current_user_id(http_request)
+    validate_id(experiment_id, kind="experiment")
+    try:
+        ok = exp_ws.delete_folder(uid, experiment_id, children_mode=children_mode)
+    except exp_ws.HierarchyError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not ok:
+        raise HTTPException(status_code=404, detail="Experiment not found")
+    return {"ok": True}
+
+
+def _resolve_experiment_member_ref(kind: str, asset_id: str, uid: Optional[str]) -> Tuple[str, str]:
+    """Normalise membership refs. Archive datasets become ``dataset`` + generator run id."""
+    if kind == "run":
+        validate_id(asset_id, kind="run")
+        assert_cross_owned(uid, run_id=asset_id)
+        return "run", asset_id
+    if kind == "model":
+        validate_id(asset_id, kind="model")
+        assert_cross_owned(uid, model_id=asset_id)
+        return "model", asset_id
+    if kind == "dataset":
+        org = _resolve_dataset_organization_id(asset_id, uid)
+        return "dataset", org
+    raise HTTPException(status_code=400, detail="kind must be model, dataset, or run")
+
+
+@app.post("/api/review/experiments/{experiment_id}/members")
+async def add_experiment_member(
+    experiment_id: str, body: ExperimentMemberBody, http_request: Request
+) -> Dict[str, Any]:
+    from app.services import experiment_workspaces as exp_ws
+
+    uid = get_current_user_id(http_request)
+    validate_id(experiment_id, kind="experiment")
+    kind, asset_id = _resolve_experiment_member_ref(body.kind, body.asset_id, uid)
+    if body.from_experiment_id:
+        row = exp_ws.move_member(
+            uid,
+            kind=kind,
+            asset_id=asset_id,
+            from_experiment_id=body.from_experiment_id,
+            to_experiment_id=experiment_id,
+        )
+    else:
+        row = exp_ws.add_member(uid, experiment_id, kind, asset_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Experiment not found")
+    return row
+
+
+@app.delete("/api/review/experiments/{experiment_id}/members/{kind}/{asset_id}")
+async def remove_experiment_member(
+    experiment_id: str, kind: str, asset_id: str, http_request: Request
+) -> Dict[str, Any]:
+    from app.services import experiment_workspaces as exp_ws
+
+    uid = get_current_user_id(http_request)
+    validate_id(experiment_id, kind="experiment")
+    resolved_kind, resolved_id = _resolve_experiment_member_ref(kind, asset_id, uid)
+    row = exp_ws.remove_member(uid, experiment_id, resolved_kind, resolved_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Experiment not found")
+    return row
+
+
+class ExperimentSavedComparisonBody(BaseModel):
+    name: str
+    description: Optional[str] = None
+    payload: Optional[Dict[str, Any]] = None
+
+
+class ExperimentSavedComparisonPatch(BaseModel):
+    name: Optional[str] = None
+    description: Optional[str] = None
+    payload: Optional[Dict[str, Any]] = None
+
+
+@app.get("/api/review/experiments/{experiment_id}/comparisons")
+async def list_experiment_comparisons(experiment_id: str, http_request: Request) -> Dict[str, Any]:
+    """List saved comparisons for a folder. References only — never copies research."""
+    from app.services import experiment_workspaces as exp_ws
+
+    uid = get_current_user_id(http_request)
+    validate_id(experiment_id, kind="experiment")
+    if exp_ws.get_folder(uid, experiment_id) is None:
+        raise HTTPException(status_code=404, detail="Experiment not found")
+    return {"comparisons": exp_ws.list_saved_comparisons(uid, experiment_id)}
+
+
+@app.post("/api/review/experiments/{experiment_id}/comparisons")
+async def create_experiment_comparison(
+    experiment_id: str, body: ExperimentSavedComparisonBody, http_request: Request
+) -> Dict[str, Any]:
+    from app.services import experiment_workspaces as exp_ws
+
+    uid = get_current_user_id(http_request)
+    validate_id(experiment_id, kind="experiment")
+    try:
+        row = exp_ws.create_saved_comparison(
+            uid,
+            experiment_id,
+            name=body.name,
+            description=body.description,
+            payload=body.payload,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if row is None:
+        raise HTTPException(status_code=404, detail="Experiment not found")
+    return row
+
+
+@app.patch("/api/review/experiments/{experiment_id}/comparisons/{comparison_id}")
+async def update_experiment_comparison(
+    experiment_id: str,
+    comparison_id: str,
+    body: ExperimentSavedComparisonPatch,
+    http_request: Request,
+) -> Dict[str, Any]:
+    from app.services import experiment_workspaces as exp_ws
+
+    uid = get_current_user_id(http_request)
+    validate_id(experiment_id, kind="experiment")
+    validate_id(comparison_id, kind="comparison")
+    try:
+        row = exp_ws.update_saved_comparison(
+            uid,
+            experiment_id,
+            comparison_id,
+            name=body.name,
+            description=body.description,
+            payload=body.payload,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if row is None:
+        raise HTTPException(status_code=404, detail="Comparison not found")
+    return row
+
+
+@app.delete("/api/review/experiments/{experiment_id}/comparisons/{comparison_id}")
+async def delete_experiment_comparison(
+    experiment_id: str, comparison_id: str, http_request: Request
+) -> Dict[str, Any]:
+    from app.services import experiment_workspaces as exp_ws
+
+    uid = get_current_user_id(http_request)
+    validate_id(experiment_id, kind="experiment")
+    validate_id(comparison_id, kind="comparison")
+    ok = exp_ws.delete_saved_comparison(uid, experiment_id, comparison_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Comparison not found")
+    return {"ok": True}
 
 
 @app.head("/datasets/test")

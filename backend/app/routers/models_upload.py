@@ -60,6 +60,9 @@ async def upload_keras_model(
 ) -> ModelUploadResponse:
     uid = get_current_user_id(request)
     require_feature(uid, "uploads")
+    from app.services import beta_limits
+
+    beta_limits.check_upload_access(uid)
     storage = get_keras_model_storage()
     artifact = await storage.save_keras_upload(file, user_id=uid)
     return _finish_model_upload(artifact, uid)
@@ -70,6 +73,9 @@ def finalize_model_upload(upload_id: str, request: Request) -> ModelUploadRespon
     """Adopt a finished direct upload as the caller's model (same result as /models/upload)."""
     uid = get_current_user_id(request)
     require_feature(uid, "uploads")
+    from app.services import beta_limits
+
+    beta_limits.check_upload_access(uid)
     with direct_uploads.adopt_upload(uid, upload_id, "model") as (staged, local):
         artifact = get_keras_model_storage().save_keras_file(local, staged.filename, user_id=uid)
         by_manifest = _manifest_match(str(local), artifact.model_id, uid)

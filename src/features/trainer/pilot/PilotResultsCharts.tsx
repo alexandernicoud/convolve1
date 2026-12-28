@@ -110,9 +110,14 @@ function CheckpointMark({ epoch, label }: { epoch: number | null; label: string 
 }
 
 function pointDot(epoch: number | null, color: string, showAll: boolean) {
-  return (props: { cx?: number; cy?: number; payload?: { epoch?: number }; dataKey?: string | number }) => {
+  return (props: {
+    cx?: number;
+    cy?: number;
+    payload?: { epoch?: number };
+    dataKey?: string | number | ((obj: unknown) => unknown);
+  }) => {
     const { cx, cy, payload, dataKey } = props;
-    if (String(dataKey ?? "").endsWith("_s")) return <g />;
+    if (String(typeof dataKey === "function" ? "" : dataKey ?? "").endsWith("_s")) return <g />;
     if (cx == null || cy == null) return <g />;
     const selected = epoch != null && payload?.epoch === epoch;
     if (!selected && !showAll) return <g />;

@@ -121,10 +121,12 @@ def recorded_best_epoch(summary: Dict[str, Any]) -> Optional[int]:
     return int(value) if isinstance(value, (int, float)) else None
 
 
-def trainer_summary(summary: Dict[str, Any]) -> Dict[str, Any]:
+def trainer_summary(summary: Dict[str, Any], meta: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Training setup + saved-model metrics, keeping train vs validation keys distinct."""
     if not summary:
         return {}
+    from app.services import model_identity
+
     cfg = summary.get("config") if isinstance(summary.get("config"), dict) else {}
     final = saved_model_metrics(summary)
     out: Dict[str, Any] = _pick(
@@ -140,7 +142,49 @@ def trainer_summary(summary: Dict[str, Any]) -> Dict[str, Any]:
     out.update(_pick(cfg, ("epochs", "val_split", "random_seed", "use_standard_config", "learning_rate", "optimizer")))
     if "use_standard_config" in cfg:
         out["architecture"] = "Convolve standard CNN" if cfg.get("use_standard_config") else "Custom configuration"
+    model = summary.get("model") if isinstance(summary.get("model"), dict) else {}
+    if model.get("architecture") and "architecture" not in out:
+        out["architecture"] = model["architecture"]
+    identity = model_identity.identity_block(summary, meta)
+    out.update(
+        {
+            k: identity[k]
+            for k in (
+                "training_methodology",
+                "training_objective",
+                "selection_metric",
+                "selection_metric_label",
+                "selection_direction",
+                "selected_epoch",
+                "selected_metric_value",
+                "prediction_threshold",
+                "validation_source",
+                "validation_dataset_id",
+                "validation_period",
+                "research_retention",
+                "research_enabled",
+                "research_derived",
+                "research_lineage",
+                "parent_training_methodology",
+                "economic_costs",
+                "execution",
+            )
+            if k in identity
+        }
+    )
+    if identity.get("architecture") and not out.get("architecture"):
+        out["architecture"] = identity["architecture"]
+    out["methodology_card"] = model_identity.card_label(identity)
     metrics = _pick(final, TRAINER_METRIC_KEYS)
+    # Surface primary selection metric value when present on the saved epoch (no fabrication).
+    sel = identity.get("selection_metric")
+    if sel and sel in final and final.get(sel) is not None:
+        metrics[sel] = final[sel]
+    elif identity.get("selected_metric_value") is not None and sel:
+        metrics[sel] = identity["selected_metric_value"]
+    for k in ("val_asv", "val_vtr", "val_precision", "val_auc", "val_f1", "val_balanced_accuracy", "val_pr_auc"):
+        if k in final and final.get(k) is not None:
+            metrics[k] = final[k]
     if summary.get("epochs_trained") is not None:
         metrics["epochs_trained"] = summary["epochs_trained"]
     if best is not None:
@@ -190,6 +234,10 @@ BACKTEST_PERFORMANCE_KEYS = (
 BACKTEST_ASSUMPTION_KEYS = (
     "starting_capital",
     "position_size_pct",
+    "position_policy",
+    "max_concurrent_positions",
+    "max_positions_per_symbol",
+    "max_exposure_pct",
     "commission_pct",
     "slippage_pct",
     "confidence_threshold",
@@ -225,13 +273,19 @@ def is_price_sim(results: Optional[Dict[str, Any]]) -> bool:
 def backtest_methodology(results: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     if is_price_sim(results):
         thr = results.get("threshold") if isinstance(results.get("threshold"), dict) else {}
+        meth = results.get("methodology") if isinstance(results.get("methodology"), dict) else {}
+        rc = results.get("config") if isinstance(results.get("config"), dict) else {}
+        policy = rc.get("position_policy") or meth.get("position_policy")
         return {
             "id": PRICE_SIM_V2,
             "label": "Price-based portfolio simulation",
+            "engine_version": meth.get("engine_version"),
             "evaluation_class": results.get("evaluation_class"),
             "threshold_source": thr.get("source"),
+            "position_policy": policy or "single_position_per_symbol",
+            "position_policy_inferred": policy is None,
         }
-    return {"id": LABEL_PAYOFF_V1, "label": V1_LABEL, "evaluation_class": None, "threshold_source": None}
+    return {"id": LABEL_PAYOFF_V1, "label": V1_LABEL, "evaluation_class": None, "threshold_source": None, "position_policy": None}
 
 
 def _v2_backtest_summary(out: Dict[str, Any], results: Dict[str, Any]) -> Dict[str, Any]:
@@ -270,6 +324,9 @@ def _v2_backtest_summary(out: Dict[str, Any], results: Dict[str, Any]) -> Dict[s
     rc = results.get("config") if isinstance(results.get("config"), dict) else {}
     for k, v in _pick(rc, BACKTEST_ASSUMPTION_KEYS).items():
         out["assumptions"][k] = v
+    if "position_policy" not in out["assumptions"]:
+        # Pre-BT-05 price_sim_v2 runs (engine_version < 2.1.0) strictly enforced one position per symbol.
+        out["assumptions"]["position_policy"] = "single_position_per_symbol"
     thr = results.get("threshold") if isinstance(results.get("threshold"), dict) else {}
     if isinstance(thr.get("value"), (int, float)):
         out["assumptions"]["confidence_threshold"] = thr["value"]

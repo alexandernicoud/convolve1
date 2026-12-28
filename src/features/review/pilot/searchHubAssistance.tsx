@@ -49,6 +49,11 @@ export function SearchHubAssist({ tab }: { tab: TabId }) {
       topics: TOPICS,
       findings: [],
       recommendations: [],
+      researchRef: {
+        tool: "search_hub",
+        page: "other",
+        label: `Search Hub · ${tab}`,
+      },
     }),
     [tab],
   );

@@ -12,15 +12,15 @@ import {
 import { Chip, cx, surface } from "./primitives";
 import { int, pctFrac } from "../lib/format";
 
-/** Monochrome stacked fills — brighter = more common tool in the legend order. */
+/** Differentiated scientific series — mint reserved for the primary tool stack. */
 const STACK_FILLS = [
-  "rgba(255,255,255,0.88)",
-  "rgba(255,255,255,0.62)",
-  "rgba(255,255,255,0.42)",
-  "rgba(255,255,255,0.28)",
-  "rgba(200,200,200,0.45)",
-  "rgba(160,160,160,0.4)",
-  "rgba(120,120,120,0.35)",
+  "#A6ECC8",
+  "rgba(250,250,250,0.82)",
+  "rgba(196,181,253,0.85)",
+  "rgba(250,250,250,0.55)",
+  "rgba(103,232,249,0.55)",
+  "rgba(250,250,250,0.35)",
+  "rgba(250,250,250,0.22)",
 ];
 
 export function ActivityChart({ runs }: { runs: ReviewRun[] }) {
@@ -33,11 +33,11 @@ export function ActivityChart({ runs }: { runs: ReviewRun[] }) {
   ];
 
   return (
-    <section className={cx(surface, "px-4 py-4 sm:px-5")}>
-      <div className="mb-3 flex flex-wrap items-end justify-between gap-3">
+    <section className={cx(surface, "px-3.5 py-3.5 sm:px-4")}>
+      <div className="mb-2.5 flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h2 className="text-[15px] font-medium text-white">Research activity</h2>
-          <p className="mt-0.5 text-[12.5px] text-white/40">Daily runs by tool from persisted timestamps</p>
+          <h2 className="text-[14px] font-medium text-[#FAFAFA]">Research activity</h2>
+          <p className="mt-0.5 text-[12px] text-[#FAFAFA]/55">Daily runs by tool · persisted timestamps</p>
         </div>
         <div className="flex gap-1.5">
           {([7, 30, 90] as const).map((d) => (
@@ -59,7 +59,7 @@ export function ActivityChart({ runs }: { runs: ReviewRun[] }) {
       </div>
 
       <SeriesLegend items={legend} className="mb-2" />
-      <div className="h-[200px] w-full">
+      <div className="h-[11rem] w-full min-h-[11rem]">
         <ResponsiveContainer width="100%" height="100%">
           <BarChart data={stats.days} margin={{ top: 4, right: 4, bottom: 0, left: 0 }} barCategoryGap="18%">
             <CartesianGrid {...gridProps} />

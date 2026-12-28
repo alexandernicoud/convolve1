@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import time
-from typing import Any, Dict
+from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -66,6 +66,9 @@ class OnboardingUpdate(BaseModel):
     status: str = Field(max_length=20)
     step: int = Field(ge=0, le=20)
     welcome_seen: bool = True
+    spot: Optional[int] = Field(default=None, ge=0, le=50)
+    completed_spots: Optional[List[str]] = None
+    skipped_spots: Optional[List[str]] = None
 
 
 @router.get("/onboarding")
@@ -76,7 +79,15 @@ def get_onboarding(request: Request) -> Dict[str, Any]:
 @router.put("/onboarding")
 def put_onboarding(body: OnboardingUpdate, request: Request) -> Dict[str, Any]:
     try:
-        return svc.save_onboarding(require_user_id(request), body.status, body.step, body.welcome_seen)
+        return svc.save_onboarding(
+            require_user_id(request),
+            body.status,
+            body.step,
+            body.welcome_seen,
+            spot=body.spot,
+            completed_spots=body.completed_spots,
+            skipped_spots=body.skipped_spots,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 

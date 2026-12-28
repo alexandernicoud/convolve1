@@ -215,7 +215,12 @@ def query_rows(
     out = rows
     if q:
         ql = q.lower()
-        out = [r for r in out if ql in str(r.get("sample_id", "")).lower() or ql in str(r.get("symbol", "")).lower()]
+        out = [
+            r for r in out
+            if ql in str(r.get("sample_id", "")).lower()
+            or ql in str(r.get("symbol", "")).lower()
+            or ql in str(r.get("position_id", "")).lower()
+        ]
     if symbol:
         out = [r for r in out if r.get("symbol") == symbol]
     if status:

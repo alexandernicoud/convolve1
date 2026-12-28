@@ -14,7 +14,23 @@ import LabelRuleSimulator from "@/features/generator/LabelRuleSimulator";
 import { FindingsList } from "@/features/research/FindingsList";
 import { worstSeverity } from "@/features/research/findings";
 import { useRunsStore } from "@/state/runsStore";
-import { confirmRun, chargeRunCredits, useCreditsStore } from "@/state/creditsStore";
+import {
+  confirmRun,
+  chargeRunCredits,
+  resolveRunStartAccepted,
+  resolveRunStartConflict,
+  resolveRunStartRejected,
+  useCreditsStore,
+} from "@/state/creditsStore";
+import {
+  duplicateSubmissionRunId,
+  isDuplicateSubmission,
+  isOperationPayloadMismatch,
+  operationConflictFromError,
+  OperationConflictNotice,
+  SubmissionUncertainty,
+  type OperationConflictState,
+} from "@/features/reliability";
 import { RunCost, RunCostHint } from "@/components/RunCostHint";
 import {
   computeEndOffsetFromReferenceEnd,
@@ -118,6 +134,7 @@ export default function Generator() {
   const [config, setConfig] = useState<GeneratorConfig>(defaultConfig);
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [operationConflict, setOperationConflict] = useState<OperationConflictState | null>(null);
   const [errorDetails, setErrorDetails] = useState<any>(null);
 
   const [selectedSymbols, setSelectedSymbols] = useState<string[]>([]);
@@ -480,26 +497,36 @@ export default function Generator() {
     [config.symbols, config.chartsPerLabel, config.imageDimension],
   );
 
-  const startGeneration = async () => {
-    if (!(await confirmRun("training-chart-generator", pricingParams))) return;
+  const startGeneration = async (forceFreshOperation = false) => {
+    const payload = {
+      ...config,
+      symbols: selectedSymbols.join(","),
+      volumeMode,
+      referenceEndIso: effectiveEndIso,
+      trainingStartIso,
+      datasetName: datasetName.trim(),
+      extendHistory: volumeMode === "by_period" && extendHistory,
+      ...(sourceOptimizer ? { sourceOptimizer } : {}),
+    };
+    setOperationConflict(null);
+    if (
+      !(await confirmRun("training-chart-generator", pricingParams, {
+        payload: payload as unknown as Record<string, unknown>,
+        forceFreshOperation,
+      }))
+    ) {
+      return;
+    }
 
     setError(null);
     setErrorDetails(null);
     setStarting(true);
 
     try {
-      const payload = {
-        ...config,
-        symbols: selectedSymbols.join(","),
-        volumeMode,
-        referenceEndIso: effectiveEndIso,
-        trainingStartIso,
-        datasetName: datasetName.trim(),
-        extendHistory: volumeMode === "by_period" && extendHistory,
-        ...(sourceOptimizer ? { sourceOptimizer } : {}),
-      };
       const response = await trainingChartGeneratorApi.run(payload);
       const newRunId = response.run_id;
+      const dest = `/archive/tools/generator/runs/${encodeURIComponent(newRunId)}`;
+      resolveRunStartAccepted("training-chart-generator", newRunId, dest);
       chargeRunCredits("training-chart-generator");
 
       useRunsStore.getState().registerRun({
@@ -512,9 +539,37 @@ export default function Generator() {
         route: `/tools/generator/runs/${newRunId}`,
       });
 
-      navigate(`/archive/tools/generator/runs/${encodeURIComponent(newRunId)}`);
+      navigate(dest);
     } catch (err) {
+      const dupId = duplicateSubmissionRunId(err);
+      if (isDuplicateSubmission(err) && dupId) {
+        const dest = `/archive/tools/generator/runs/${encodeURIComponent(dupId)}`;
+        resolveRunStartAccepted("training-chart-generator", dupId, dest);
+        chargeRunCredits("training-chart-generator");
+        useRunsStore.getState().registerRun({
+          id: dupId,
+          tool: "training-chart-generator",
+          status: "running",
+          progress: 0.01,
+          stage: "starting",
+          message: "Reconnecting to existing generation...",
+          route: `/tools/generator/runs/${dupId}`,
+        });
+        navigate(dest);
+        return;
+      }
+      if (isOperationPayloadMismatch(err)) {
+        const conflict = operationConflictFromError(err);
+        resolveRunStartConflict("training-chart-generator", conflict?.existingRunId);
+        setOperationConflict(conflict);
+        setError(null);
+        setErrorDetails(null);
+        return;
+      }
       if (err instanceof ApiError) {
+        if (err.status >= 400 && err.status < 500) {
+          resolveRunStartRejected("training-chart-generator");
+        }
         if (err.refusal) {
           setError(err.message);
           setErrorDetails({ type: "refused", message: err.message, status: err.status });
@@ -547,10 +602,10 @@ export default function Generator() {
     }
   };
 
-  const handleGenerate = async () => {
+  const handleGenerate = async (forceFreshOperation = false) => {
     setError(null);
     setErrorDetails(null);
-    const started = await submitIfValid(errors, startGeneration);
+    const started = await submitIfValid(errors, () => startGeneration(forceFreshOperation === true));
     if (!started) revealErrors(errors);
   };
 
@@ -1439,6 +1494,21 @@ export default function Generator() {
             </ul>
           </div>
         ) : null}
+        <SubmissionUncertainty
+          tool="training-chart-generator"
+          resultsPath={(id) => `/archive/tools/generator/runs/${encodeURIComponent(id)}`}
+        />
+        <OperationConflictNotice
+          conflict={operationConflict}
+          existingRunHref={
+            operationConflict?.existingRunId
+              ? `/archive/tools/generator/runs/${encodeURIComponent(operationConflict.existingRunId)}`
+              : null
+          }
+          onRetryFresh={() => void handleGenerate(true)}
+          onDismiss={() => setOperationConflict(null)}
+          busy={starting}
+        />
         <button
           type="button"
           data-help="gen-run"

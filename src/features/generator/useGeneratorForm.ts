@@ -19,8 +19,26 @@ import {
   subtractTimeframeSteps,
 } from "@/lib/generatorDates";
 import { countTradingDays } from "@/lib/tradingCalendar";
-import { confirmRun, chargeRunCredits, useCreditsStore } from "@/state/creditsStore";
+import {
+  confirmRun,
+  chargeRunCredits,
+  resolveRunStartAccepted,
+  resolveRunStartConflict,
+  resolveRunStartRejected,
+  useCreditsStore,
+} from "@/state/creditsStore";
 import { useRunsStore } from "@/state/runsStore";
+import {
+  duplicateSubmissionRunId,
+  isDuplicateSubmission,
+  isOperationPayloadMismatch,
+  operationConflictFromError,
+  type OperationConflictState,
+} from "@/features/reliability/operationIdentity";
+import {
+  rememberRunExperimentOrigin,
+  withExperimentDestination,
+} from "@/features/research/laboratory";
 import {
   estimateRows,
   fallbackStartIso,
@@ -28,6 +46,15 @@ import {
   timelineEstimate,
   type ChartEstimate,
 } from "./plan";
+import {
+  AUTO_PREVIEW_SYMBOL_LIMIT,
+  EstimateCache,
+  buildPreflightSnapshot,
+  derivePreviewState,
+  fullEstimateKey,
+  naturalConfigKey,
+  type PreviewConfigSnapshot,
+} from "./datasetPreview";
 import {
   FIELD_IDS,
   errorList,
@@ -76,7 +103,12 @@ export function useGeneratorForm(resultsPath: (runId: string) => string) {
   const [config, setConfig] = useState<GeneratorConfig>(defaultGeneratorConfig);
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [operationConflict, setOperationConflict] = useState<OperationConflictState | null>(null);
   const [errorDetails, setErrorDetails] = useState<Record<string, unknown> | null>(null);
+  const [experimentFolderId, setExperimentFolderId] = useState("");
+  const [assignmentNotice, setAssignmentNotice] = useState<
+    import("@/lib/api").ExperimentAssignmentOutcome | null
+  >(null);
   const [selectedSymbols, setSelectedSymbols] = useState<string[]>([]);
   const [preview, setPreview] = useState<ChartPreviewResult | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
@@ -92,6 +124,13 @@ export function useGeneratorForm(resultsPath: (runId: string) => string) {
   const [nameEdited, setNameEdited] = useState(false);
   const [estimate, setEstimate] = useState<ChartEstimate | null>(null);
   const [estimateLoading, setEstimateLoading] = useState(false);
+  const [estimateError, setEstimateError] = useState<string | null>(null);
+  const [estimateMeta, setEstimateMeta] = useState<{ naturalKey: string; fullKey: string } | null>(null);
+  const [estimateNonce, setEstimateNonce] = useState(0);
+  const estimateCacheRef = useRef(new EstimateCache(32));
+  const estimateSeqRef = useRef(0);
+  const estimateAbortRef = useRef<AbortController | null>(null);
+  const manualRequestedKeyRef = useRef<string | null>(null);
   const [testSets, setTestSets] = useState<TestSetRef[] | undefined>(undefined);
   const [attempted, setAttempted] = useState(false);
   const [touched, setTouched] = useState<Partial<Record<FieldKey, boolean>>>({});
@@ -158,9 +197,54 @@ export function useGeneratorForm(resultsPath: (runId: string) => string) {
   }, [useRawEndOffset, referenceEndIso, config.endOffset, config.timeframe]);
 
   const sourceOptimizer = useMemo(() => (transfer ? transferProvenance(transfer.values) : null), [transfer]);
+  const researchFloorIso =
+    sourceOptimizer && typeof sourceOptimizer.research_start === "string"
+      ? sourceOptimizer.research_start
+      : null;
 
-  useEffect(() => {
-    const valid =
+  const previewConfigSnapshot: PreviewConfigSnapshot = useMemo(
+    () => ({
+      symbols: selectedSymbols,
+      timeframe: config.timeframe,
+      timespanUnit: config.timespanUnit,
+      timespanCount: config.timespanCount,
+      horizonBars: config.horizonBars,
+      takeProfitFraction: config.takeProfitFraction,
+      stopLossFraction: config.stopLossFraction,
+      useCandles: config.useCandles,
+      volumeMode,
+      effectiveEndIso,
+      trainingStartIso,
+      extendHistory: volumeMode === "by_period" && extendHistory,
+      researchFloorIso,
+      chartsPerLabel: config.chartsPerLabel,
+      balanceMode: config.balanceMode,
+    }),
+    [
+      selectedSymbols,
+      config.timeframe,
+      config.timespanUnit,
+      config.timespanCount,
+      config.horizonBars,
+      config.takeProfitFraction,
+      config.stopLossFraction,
+      config.useCandles,
+      volumeMode,
+      effectiveEndIso,
+      trainingStartIso,
+      extendHistory,
+      researchFloorIso,
+      config.chartsPerLabel,
+      config.balanceMode,
+    ],
+  );
+
+  const currentNaturalKey = useMemo(() => naturalConfigKey(previewConfigSnapshot), [previewConfigSnapshot]);
+  const currentFullKey = useMemo(() => fullEstimateKey(previewConfigSnapshot), [previewConfigSnapshot]);
+  const manualPreviewRequired = selectedSymbols.length > AUTO_PREVIEW_SYMBOL_LIMIT;
+
+  const estimateConfigValid = useMemo(
+    () =>
       selectedSymbols.length > 0 &&
       Number.isInteger(config.chartsPerLabel) &&
       config.chartsPerLabel >= 1 &&
@@ -170,14 +254,72 @@ export function useGeneratorForm(resultsPath: (runId: string) => string) {
       config.stopLossFraction > 0 &&
       config.stopLossFraction < 1 &&
       !!parseIsoDate(effectiveEndIso) &&
-      (volumeMode !== "by_period" || (!!parseIsoDate(trainingStartIso) && trainingStartIso < effectiveEndIso));
-    if (!valid) {
+      (volumeMode !== "by_period" || (!!parseIsoDate(trainingStartIso) && trainingStartIso < effectiveEndIso)),
+    [
+      selectedSymbols.length,
+      config.chartsPerLabel,
+      config.horizonBars,
+      config.takeProfitFraction,
+      config.stopLossFraction,
+      effectiveEndIso,
+      volumeMode,
+      trainingStartIso,
+    ],
+  );
+
+  // If the user edits any scientifically relevant setting while reviewing, leave review mode
+  // cleanly so final review always matches the current configuration (experiment destination stays intact).
+  const prevReviewKeyRef = useRef(currentFullKey);
+  useEffect(() => {
+    if (prevReviewKeyRef.current !== currentFullKey) {
+      prevReviewKeyRef.current = currentFullKey;
+      setReviewing(false);
+    }
+  }, [currentFullKey]);
+
+  const refreshEstimate = useCallback(() => {
+    manualRequestedKeyRef.current = currentFullKey;
+    setEstimateError(null);
+    setEstimateNonce((n) => n + 1);
+  }, [currentFullKey]);
+
+  useEffect(() => {
+    estimateAbortRef.current?.abort();
+    if (!estimateConfigValid) {
+      estimateSeqRef.current += 1;
       setEstimate(null);
+      setEstimateMeta(null);
+      setEstimateError(null);
       setEstimateLoading(false);
       return;
     }
+
+    const forceBypassCache = manualRequestedKeyRef.current === currentFullKey && estimateNonce > 0;
+    const cached = !forceBypassCache ? estimateCacheRef.current.get(currentFullKey) : undefined;
+    if (cached) {
+      estimateSeqRef.current += 1;
+      setEstimate(cached);
+      setEstimateMeta({ naturalKey: currentNaturalKey, fullKey: currentFullKey });
+      setEstimateError(null);
+      setEstimateLoading(false);
+      return;
+    }
+
+    if (manualPreviewRequired && manualRequestedKeyRef.current !== currentFullKey) {
+      setEstimateLoading(false);
+      setEstimateError(null);
+      return;
+    }
+
+    const seq = ++estimateSeqRef.current;
     const controller = new AbortController();
+    estimateAbortRef.current = controller;
     setEstimateLoading(true);
+    setEstimateError(null);
+
+    const samplingOnlyChange = estimateMeta?.naturalKey === currentNaturalKey;
+    const delayMs = forceBypassCache ? 0 : samplingOnlyChange ? 220 : 550;
+
     const handle = window.setTimeout(() => {
       trainingChartGeneratorApi
         .estimate(
@@ -200,20 +342,45 @@ export function useGeneratorForm(resultsPath: (runId: string) => string) {
           },
           controller.signal,
         )
-        .then((res) => setEstimate(res.ok ? res : null))
+        .then((res) => {
+          if (seq !== estimateSeqRef.current || controller.signal.aborted) return;
+          if (res.ok) {
+            estimateCacheRef.current.set(currentFullKey, res);
+            setEstimate(res);
+            setEstimateMeta({ naturalKey: currentNaturalKey, fullKey: currentFullKey });
+            setEstimateError(null);
+          } else {
+            setEstimate(null);
+            setEstimateMeta(null);
+            setEstimateError(res.message || "Could not evaluate dataset distribution for these settings.");
+          }
+        })
         .catch((err: unknown) => {
           if (err instanceof DOMException && err.name === "AbortError") return;
+          if (seq !== estimateSeqRef.current) return;
           setEstimate(null);
+          setEstimateMeta(null);
+          setEstimateError(
+            err instanceof Error ? err.message : "Market data preview is temporarily unavailable.",
+          );
         })
         .finally(() => {
-          if (!controller.signal.aborted) setEstimateLoading(false);
+          if (seq === estimateSeqRef.current && !controller.signal.aborted) {
+            setEstimateLoading(false);
+          }
         });
-    }, 600);
+    }, delayMs);
+
     return () => {
       controller.abort();
       window.clearTimeout(handle);
     };
   }, [
+    estimateConfigValid,
+    currentNaturalKey,
+    currentFullKey,
+    manualPreviewRequired,
+    estimateNonce,
     selectedSymbols,
     config.chartsPerLabel,
     config.useCandles,
@@ -230,6 +397,33 @@ export function useGeneratorForm(resultsPath: (runId: string) => string) {
     extendHistory,
     sourceOptimizer,
   ]);
+
+  const previewState = useMemo(
+    () =>
+      derivePreviewState({
+        configValid: estimateConfigValid,
+        symbolCount: selectedSymbols.length,
+        loading: estimateLoading,
+        error: estimateError,
+        estimate,
+        currentNaturalKey,
+        currentFullKey,
+        estimateNaturalKey: estimateMeta?.naturalKey ?? null,
+        estimateFullKey: estimateMeta?.fullKey ?? null,
+        manualRequired: manualPreviewRequired,
+      }),
+    [
+      estimateConfigValid,
+      selectedSymbols.length,
+      estimateLoading,
+      estimateError,
+      estimate,
+      currentNaturalKey,
+      currentFullKey,
+      estimateMeta,
+      manualPreviewRequired,
+    ],
+  );
 
   const windowChartsEstimate = useMemo(() => {
     if (volumeMode !== "by_period") return null;
@@ -418,7 +612,10 @@ export function useGeneratorForm(resultsPath: (runId: string) => string) {
       setVolumeMode(w.volumeMode);
       setTrainingStartIso(w.trainingStartIso);
       setReferenceEndIso(w.referenceEndIso);
+      if (v.experimentFolderId) setExperimentFolderId(v.experimentFolderId);
     }
+    const exp = searchParams.get("experiment")?.trim() || searchParams.get("experiment_folder_id")?.trim();
+    if (exp) setExperimentFolderId(exp);
     const q = searchParams.get("runId")?.trim();
     if (q) navigate(resultsPath(q), { replace: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -433,25 +630,51 @@ export function useGeneratorForm(resultsPath: (runId: string) => string) {
     [selectedSymbols, config.chartsPerLabel, config.imageDimension],
   );
 
-  const startGeneration = async () => {
-    if (!(await confirmRun("training-chart-generator", pricingParams))) return;
+  const startGeneration = async (forceFreshOperation = false) => {
+    const preflightSummary =
+      previewState.status === "ready" && estimate?.ok ? buildPreflightSnapshot(estimate) : undefined;
+    const payload = {
+      ...config,
+      symbols: selectedSymbols.join(","),
+      volumeMode,
+      referenceEndIso: effectiveEndIso,
+      trainingStartIso,
+      datasetName: datasetName.trim(),
+      extendHistory: volumeMode === "by_period" && extendHistory,
+      ...(sourceOptimizer ? { sourceOptimizer } : {}),
+      ...(experimentFolderId ? { experiment_folder_id: experimentFolderId } : {}),
+      ...(preflightSummary ? { preflightSummary } : {}),
+    };
+    setOperationConflict(null);
+    if (
+      !(await confirmRun("training-chart-generator", pricingParams, {
+        payload: payload as unknown as Record<string, unknown>,
+        forceFreshOperation,
+      }))
+    ) {
+      return;
+    }
     setError(null);
     setErrorDetails(null);
+    setAssignmentNotice(null);
     setStarting(true);
     try {
-      const payload = {
-        ...config,
-        symbols: selectedSymbols.join(","),
-        volumeMode,
-        referenceEndIso: effectiveEndIso,
-        trainingStartIso,
-        datasetName: datasetName.trim(),
-        extendHistory: volumeMode === "by_period" && extendHistory,
-        ...(sourceOptimizer ? { sourceOptimizer } : {}),
-      };
       const response = await trainingChartGeneratorApi.run(payload);
       const newRunId = response.run_id;
+      const dest = withExperimentDestination(resultsPath(newRunId), experimentFolderId);
+      rememberRunExperimentOrigin(newRunId, experimentFolderId);
+      resolveRunStartAccepted("training-chart-generator", newRunId, dest);
       chargeRunCredits("training-chart-generator");
+      if (response.experiment_assignment?.status === "failed" && typeof window !== "undefined") {
+        try {
+          window.sessionStorage.setItem(
+            `convolve:assignment:${newRunId}`,
+            JSON.stringify(response.experiment_assignment),
+          );
+        } catch {
+          /* ignore */
+        }
+      }
       useRunsStore.getState().registerRun({
         id: newRunId,
         tool: "training-chart-generator",
@@ -459,11 +682,40 @@ export function useGeneratorForm(resultsPath: (runId: string) => string) {
         progress: 0.01,
         stage: "starting",
         message: "Initializing chart generator...",
-        route: resultsPath(newRunId),
+        route: dest,
       });
-      navigate(resultsPath(newRunId));
+      navigate(dest);
     } catch (err) {
+      const dupId = duplicateSubmissionRunId(err);
+      if (isDuplicateSubmission(err) && dupId) {
+        const dest = withExperimentDestination(resultsPath(dupId), experimentFolderId);
+        rememberRunExperimentOrigin(dupId, experimentFolderId);
+        resolveRunStartAccepted("training-chart-generator", dupId, dest);
+        chargeRunCredits("training-chart-generator");
+        useRunsStore.getState().registerRun({
+          id: dupId,
+          tool: "training-chart-generator",
+          status: "running",
+          progress: 0.01,
+          stage: "starting",
+          message: "Reconnecting to existing generation...",
+          route: dest,
+        });
+        navigate(dest);
+        return;
+      }
+      if (isOperationPayloadMismatch(err)) {
+        const conflict = operationConflictFromError(err);
+        resolveRunStartConflict("training-chart-generator", conflict?.existingRunId);
+        setOperationConflict(conflict);
+        setError(null);
+        setErrorDetails(null);
+        return;
+      }
       if (err instanceof ApiError) {
+        if (err.status >= 400 && err.status < 500) {
+          resolveRunStartRejected("training-chart-generator");
+        }
         if (err.refusal) {
           setError(err.message);
           setErrorDetails({ type: "refused", message: err.message, status: err.status });
@@ -486,10 +738,10 @@ export function useGeneratorForm(resultsPath: (runId: string) => string) {
     }
   };
 
-  const handleGenerate = async () => {
+  const handleGenerate = async (forceFreshOperation = false) => {
     setError(null);
     setErrorDetails(null);
-    const started = await submitIfValid(errors, startGeneration);
+    const started = await submitIfValid(errors, () => startGeneration(forceFreshOperation === true));
     if (!started) revealErrors(errors);
   };
 
@@ -602,6 +854,10 @@ export function useGeneratorForm(resultsPath: (runId: string) => string) {
     setNameEdited,
     estimate,
     estimateLoading,
+    estimateError,
+    previewState,
+    manualPreviewRequired,
+    refreshEstimate,
     estimateRows: estimate?.ok ? estimateRows(estimate) : [],
     health,
     todayIsoMax,
@@ -618,8 +874,14 @@ export function useGeneratorForm(resultsPath: (runId: string) => string) {
     revealErrors,
     reviewing,
     setReviewing,
+    experimentFolderId,
+    setExperimentFolderId,
+    assignmentNotice,
+    setAssignmentNotice,
     pricingParams,
     handleGenerate,
+    operationConflict,
+    clearOperationConflict: () => setOperationConflict(null),
     timespanPresetKey,
     markChartsTyped: () => {
       chartsTyped.current = true;

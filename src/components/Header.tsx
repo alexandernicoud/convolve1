@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { ChevronDown, ChevronRight, Menu, X } from "lucide-react";
 import { ConvolveMark } from "@/components/brand/ConvolveMark";
-import { isCompactHeaderPathname, useHeaderReveal } from "@/context/HeaderRevealContext";
+import { isCanonicalWorkspacePathname, isCompactHeaderPathname, useHeaderReveal } from "@/context/HeaderRevealContext";
 import { useAuth } from "@/context/AuthContext";
 import { cn } from "@/lib/utils";
 import { isLegalPath } from "@/features/legal/paths";
@@ -323,6 +323,11 @@ export default function Header() {
   const compact = isCompactHeaderPathname(location.pathname);
   const expanded = !revealMode || headerRevealed;
   const seamlessUnderHeader = location.pathname === "/dashboard";
+
+  // Canonical authenticated workspace routes render TechnicalLayout's DashboardTopBar — never mount the public marketing nav.
+  if (isCanonicalWorkspacePathname(location.pathname)) {
+    return null;
+  }
 
   const nav = (
     <MainNav productsOpen={productsOpen} setProductsOpen={setProductsOpen} />

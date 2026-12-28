@@ -3,6 +3,7 @@ import { ArrowRight, Check } from "lucide-react";
 import { fetchApi } from "@/lib/api";
 import { formatMinor, tierLines, type BillingCatalog, type Tier } from "@/features/billing/model";
 import { adoptOwnedValue, readAccountValue, writeAccountValue } from "@/session/accountStorage";
+import { isClosedBeta } from "./model";
 import { BetaStrip, foundingOfferText, useBetaInfo } from "./BetaUI";
 
 const SEEN = "beta-offers-seen";
@@ -52,7 +53,9 @@ function PlannedTier({ tier, featured }: { tier: Tier; featured: boolean }) {
 
 /** First workspace visit during the beta: the planned plans, greyed out, and one way in. */
 export function BetaOffersOverlay({ userId, onLaunch }: { userId: string; onLaunch: () => void }) {
-  const { offer } = useBetaInfo();
+  const { beta, offer } = useBetaInfo();
+  const closed = isClosedBeta(beta);
+  const checkoutOn = beta?.checkout_enabled === true;
   const [tiers, setTiers] = useState<Tier[] | null>(null);
 
   useEffect(() => {
@@ -76,14 +79,25 @@ export function BetaOffersOverlay({ userId, onLaunch }: { userId: string; onLaun
       <div className="absolute inset-0 bg-black/80 backdrop-blur-sm" />
       <div className="relative my-auto w-full max-w-4xl rounded-3xl border border-white/12 bg-[#0a0a0a] p-6 shadow-[0_40px_120px_-40px_rgba(0,0,0,0.95)] sm:p-8 motion-safe:animate-fade-in">
         <BetaStrip className="w-fit max-w-full" title={offer?.open ? foundingOfferText(offer) : undefined}>
-          <span className="text-white">Free during the public beta</span>
-          <span className="text-white/45"> · Nothing can be bought yet · No charges</span>
+          <span className="text-white">{closed ? "Closed beta access" : checkoutOn ? "Commercial access" : "Account access"}</span>
+          <span className="text-white/45">
+            {closed
+              ? " · Paid subscriptions not active yet · Starter research credits on admission"
+              : checkoutOn
+                ? " · Paid plans require an explicit purchase"
+                : " · Checkout is not available yet"}
+          </span>
         </BetaStrip>
         <h2 id="offers-title" className="mt-5 text-[clamp(1.5rem,3.2vw,2.1rem)] font-semibold leading-tight tracking-tight text-white">
           Plans for the full launch
         </h2>
         <p className="mt-2 max-w-2xl text-[14px] leading-relaxed text-white/55">
-          These are the planned prices once the beta ends. Right now every tool is free within fair-use limits.
+          These are the planned tiers for full launch.{" "}
+          {closed
+            ? "During the closed beta, admitted accounts receive starter research credits within workload limits."
+            : beta?.charging_enabled
+              ? "Research credits follow the commercial plan policy."
+              : "Workload limits apply. Research credits are not charged while credit enforcement is off."}
           {offer?.open ? ` Founding members get ${offer.percent}% off their first paid month.` : ""}
         </p>
 
@@ -103,7 +117,7 @@ export function BetaOffersOverlay({ userId, onLaunch }: { userId: string; onLaun
             onClick={launch}
             className="inline-flex shrink-0 items-center justify-center gap-2 rounded-xl bg-[#a6ecc8] px-5 py-3 text-sm font-semibold text-[#04140b] transition hover:bg-[#bdf3d7]"
           >
-            Try the beta for free <ArrowRight className="h-4 w-4" />
+            {closed ? "Continue to the closed beta" : "Continue"} <ArrowRight className="h-4 w-4" />
           </button>
         </div>
       </div>

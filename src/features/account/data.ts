@@ -83,11 +83,16 @@ export function useApi<T>(path: string): Loadable<T> {
       })
       .catch((e) => {
         if (!live || !sessionOwns(stamp) || e instanceof StaleSessionError) return;
-        if (e instanceof DOMException && e.name === "AbortError") return;
+        // Bound fetchApi timeouts surface as AbortError; never leave loading stuck.
+        const timedOut = e instanceof DOMException && e.name === "AbortError";
         setSlot((previous) => ({
           generation: stamp.generation,
           data: previous.generation === stamp.generation ? previous.data : null,
-          error: e instanceof Error ? e.message : "Could not load",
+          error: timedOut
+            ? "Request timed out"
+            : e instanceof Error
+              ? e.message
+              : "Could not load",
           loading: false,
         }));
       });

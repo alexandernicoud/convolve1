@@ -1,16 +1,21 @@
 import { Download, GitCompare } from "lucide-react";
-import { useCallback, useMemo, useState } from "react";
-import { Link } from "react-router-dom";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Link, useSearchParams } from "react-router-dom";
 import type { ReviewModel } from "@/lib/api";
 import { AuthorizedDownloadLink } from "@/components/AuthorizedDownloadLink";
 import { useReview } from "../ReviewContext";
-import { formatDate, int, pctFrac } from "../lib/format";
+import {
+  buildEvaluatedModelIndex,
+  modelHasQualifyingEvaluation,
+} from "@/features/dashboard/pilot/overviewAnalytics";
+import { pctFrac } from "../lib/format";
 import { labelingTag } from "../lib/naming";
 import { DataTable, type Column } from "../components/DataTable";
 import { LibraryToolbar, useLibraryFilter } from "../components/LibraryToolbar";
 import { FavoriteToggle } from "../components/LabelEditor";
+import { ModelClassLabelEditor } from "../components/ModelClassLabels";
 import { AssetTitle, backtestRouteForModel, deployRouteForModel, Symbols } from "../components/assets";
-import { btn, btnSm, Chip, EmptyState, KindTag, Missing, Tag } from "../components/primitives";
+import { btn, btnSm, Chip, EmptyState, Missing, Tag } from "../components/primitives";
 import { analysisRouteForModel, improveRouteForModel } from "../lib/nodeActions";
 import { scopedPath } from "@/features/research/pilotRoutes";
 import { useResearchPilot } from "@/features/research/pilotScope";
@@ -33,13 +38,37 @@ function LifecycleLine({ m, anchorName }: { m: ReviewModel; anchorName: (id: str
 }
 
 export function ModelsView() {
-  const { data, names, graph, inspect, inspected, compare, toggleCompare, setTab, patchLabel } = useReview();
+  const { data, names, graph, inspect, inspected, compare, toggleCompare, setTab, patchLabel, reload } = useReview();
   const pilot = useResearchPilot();
   const dest = (path: string) => scopedPath(pilot, path);
-  const [source, setSource] = useState<"all" | "trained" | "uploaded">("all");
+  const [params] = useSearchParams();
+  const initialSource = (() => {
+    const raw = params.get("source");
+    return raw === "trained" || raw === "uploaded" ? raw : "all";
+  })();
+  const initialEval = (() => {
+    const raw = params.get("evaluated");
+    return raw === "yes" || raw === "no" ? raw : "all";
+  })();
+  const [source, setSource] = useState<"all" | "trained" | "uploaded">(initialSource);
+  const [evalFilter, setEvalFilter] = useState<"all" | "yes" | "no">(initialEval);
   const [showCandidates, setShowCandidates] = useState(false);
+  const [labelFilter, setLabelFilter] = useState<string[]>([]);
+  const [labelMode, setLabelMode] = useState<"any" | "all">("any");
   const models = useMemo(() => data?.models ?? [], [data]);
   const candidateCount = useMemo(() => models.filter(isCandidate).length, [models]);
+  const labelOptions = useMemo(() => data?.model_label_distribution ?? [], [data]);
+  const evaluatedIndex = useMemo(
+    () => (data ? buildEvaluatedModelIndex(data) : { modelIds: new Set<string>(), trainerRunIds: new Set<string>() }),
+    [data],
+  );
+
+  useEffect(() => {
+    const s = params.get("source");
+    if (s === "trained" || s === "uploaded") setSource(s);
+    const ev = params.get("evaluated");
+    if (ev === "yes" || ev === "no") setEvalFilter(ev);
+  }, [params]);
 
   const usage = useMemo(() => {
     const out = new Map<string, { backtests: number; analyses: number; bots: number }>();
@@ -59,12 +88,24 @@ export function ModelsView() {
 
   const hay = useCallback(
     (m: ReviewModel) =>
-      `${names.model.get(m.id)} ${m.id} ${m.auto_name ?? ""} ${m.symbols ?? ""} ${m.timeframe ?? ""} ${m.training_run_id ?? ""} ${m.methodology_card ?? ""} ${m.selection_metric ?? ""} ${m.training_methodology ?? ""} ${m.research_derived ? "research" : ""}`,
+      `${names.model.get(m.id)} ${m.id} ${m.auto_name ?? ""} ${m.symbols ?? ""} ${m.timeframe ?? ""} ${m.training_run_id ?? ""} ${m.methodology_card ?? ""} ${m.selection_metric ?? ""} ${m.training_methodology ?? ""} ${(m.class_labels ?? []).map((l) => l.name).join(" ")} ${m.research_derived ? "research" : ""}`,
     [names],
   );
   const extra = useCallback(
-    (m: ReviewModel) => (source === "all" || m.source === source) && (showCandidates || !isCandidate(m)),
-    [source, showCandidates],
+    (m: ReviewModel) => {
+      if (!(source === "all" || m.source === source)) return false;
+      if (!(showCandidates || !isCandidate(m))) return false;
+      if (evalFilter !== "all") {
+        if (m.archived) return false;
+        const evaluated = modelHasQualifyingEvaluation(m, evaluatedIndex);
+        if (evalFilter === "yes" && !evaluated) return false;
+        if (evalFilter === "no" && evaluated) return false;
+      }
+      if (!labelFilter.length) return true;
+      const ids = new Set((m.class_labels ?? []).map((l) => l.id));
+      return labelMode === "all" ? labelFilter.every((id) => ids.has(id)) : labelFilter.some((id) => ids.has(id));
+    },
+    [source, showCandidates, evalFilter, evaluatedIndex, labelFilter, labelMode],
   );
   const f = useLibraryFilter(models, hay, extra);
 
@@ -89,6 +130,13 @@ export function ModelsView() {
         <div className="max-w-[340px]">
           <AssetTitle refv={{ kind: "model", id: m.id }} archived={m.archived} />
           <LifecycleLine m={m} anchorName={(id) => names.model.get(id) ?? null} />
+          <div className="mt-1" onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
+            <ModelClassLabelEditor
+              modelId={m.id}
+              assigned={m.class_labels ?? []}
+              onChange={() => void reload()}
+            />
+          </div>
           {m.tags?.length ? (
             <div className="mt-1 flex flex-wrap gap-1">
               {m.tags.map((t) => (
@@ -100,14 +148,14 @@ export function ModelsView() {
       ),
     },
     {
-      id: "source",
-      header: "Source",
-      sort: (m) => m.source,
+      id: "market",
+      header: "Asset",
+      sort: (m) => `${m.symbols ?? ""} ${m.timeframe ?? ""}`,
       cell: (m) => (
-        <div className="flex flex-col items-start gap-0.5">
-          <KindTag>{m.source}</KindTag>
-          {m.catalog_only ? <span className="text-[12px] text-white/40">catalog only</span> : null}
-        </div>
+        <span className="whitespace-nowrap text-[13px] text-[#FAFAFA]">
+          <Symbols value={m.symbols} />
+          {m.timeframe ? <span className="ml-1.5 font-mono text-[12.5px] text-[#FAFAFA]/55">{m.timeframe}</span> : null}
+        </span>
       ),
     },
     {
@@ -132,25 +180,13 @@ export function ModelsView() {
       },
     },
     {
-      id: "market",
-      header: "Market",
-      hideBelow: "2xl",
-      sort: (m) => `${m.symbols ?? ""} ${m.timeframe ?? ""}`,
-      cell: (m) => (
-        <span className="whitespace-nowrap">
-          <Symbols value={m.symbols} />
-          {m.timeframe ? <span className="ml-1.5 font-mono text-[12.5px] text-white/45">{m.timeframe}</span> : null}
-        </span>
-      ),
-    },
-    {
-      id: "label",
+      id: "labeling",
       header: "Labeling",
-      hideBelow: "2xl",
+      hideBelow: "xl",
       hint: "Take-profit / stop-loss used to label the training charts, and horizon in bars.",
       cell: (m) => {
         const t = labelingTag(m.take_profit_fraction, m.stop_loss_fraction, m.horizon_bars);
-        return t ? <span className="whitespace-nowrap font-mono text-[13px] text-white/70">{t}</span> : <Missing />;
+        return t ? <span className="whitespace-nowrap font-mono text-[13px] text-[#FAFAFA]/70">{t}</span> : <Missing />;
       },
     },
     {
@@ -159,27 +195,11 @@ export function ModelsView() {
       hint: "Final-epoch accuracy on the held-out validation split. Not a trading result.",
       align: "right",
       sort: (m) => m.metrics?.val_accuracy,
-      cell: (m) => <span className="text-white">{pctFrac(m.metrics?.val_accuracy)}</span>,
-    },
-    {
-      id: "train",
-      header: "Train acc",
-      hint: "Final-epoch accuracy on the training split (in-sample).",
-      align: "right",
-      sort: (m) => m.metrics?.accuracy,
-      cell: (m) => <span className="text-white/50">{pctFrac(m.metrics?.accuracy)}</span>,
-    },
-    {
-      id: "epochs",
-      header: "Epochs",
-      hideBelow: "2xl",
-      align: "right",
-      sort: (m) => m.metrics?.epochs_trained ?? m.training?.epochs_trained,
-      cell: (m) => int(m.metrics?.epochs_trained ?? m.training?.epochs_trained),
+      cell: (m) => <span className="font-digits text-[#FAFAFA]">{pctFrac(m.metrics?.val_accuracy)}</span>,
     },
     {
       id: "usage",
-      header: "Used in",
+      header: "Evaluations",
       hint: "Recorded backtests, analyses and deployments only.",
       sort: (m) => {
         const u = usage.get(m.id)!;
@@ -188,29 +208,28 @@ export function ModelsView() {
       cell: (m) => {
         const u = usage.get(m.id)!;
         const parts = [u.backtests && `${u.backtests} BT`, u.analyses && `${u.analyses} AN`, u.bots && `${u.bots} bot`].filter(Boolean);
-        return parts.length ? <span className="font-digits text-[13px] text-white/65">{parts.join(" · ")}</span> : <Missing />;
+        return parts.length ? <span className="font-digits text-[13px] text-[#FAFAFA]/70">{parts.join(" · ")}</span> : <Missing />;
       },
     },
-    { id: "created", header: "Created", sort: (m) => m.created_at, cell: (m) => <span className="whitespace-nowrap text-[13px] text-white/50" title={formatDate(m.created_at)}>{formatDate(m.created_at, false)}</span> },
     {
       id: "actions",
       header: "",
       cell: (m) => (
         <div className="flex items-center justify-end gap-1.5">
-          <Link to={dest(analysisRouteForModel(m))} className={btnSm}>
-            Analyze
-          </Link>
           <Link to={dest(backtestRouteForModel(m))} className={btnSm}>
             Backtest
           </Link>
-          <Link to={dest(deployRouteForModel(m))} className={btnSm}>
-            Deploy
+          <Link to={dest(analysisRouteForModel(m))} className={btnSm}>
+            Analyse
           </Link>
           {m.source === "trained" && m.training_run_id ? (
             <Link to={improveRouteForModel(m, "search-hub", pilot ? "pilot" : "classic")} className={btnSm} title={isCandidate(m) ? "Compare with its original and keep or archive it" : "Test controlled changes against this model"}>
               {isCandidate(m) ? "Decide" : "Improve"}
             </Link>
           ) : null}
+          <Link to={dest(deployRouteForModel(m))} className={btnSm}>
+            Deploy
+          </Link>
           {m.download_url ? (
             <AuthorizedDownloadLink path={m.download_url} filename={m.auto_name || `${m.id}.keras`} className={btnSm} title="Download .keras">
               <Download className="h-3.5 w-3.5" />
@@ -238,10 +257,50 @@ export function ModelsView() {
             {s === "all" ? "All sources" : s === "trained" ? "Trained" : "Uploaded"}
           </Chip>
         ))}
+        {(["all", "yes", "no"] as const).map((ev) => (
+          <Chip key={`ev-${ev}`} active={evalFilter === ev} onClick={() => setEvalFilter(ev)}>
+            {ev === "all" ? "Any evaluation" : ev === "yes" ? "Evaluated" : "Unevaluated"}
+          </Chip>
+        ))}
         {candidateCount ? (
           <Chip active={showCandidates} onClick={() => setShowCandidates((v) => !v)}>
             Undecided Improve candidates ({candidateCount})
           </Chip>
+        ) : null}
+        {labelOptions.map((l) => {
+          const on = labelFilter.includes(l.id);
+          return (
+            <Chip
+              key={l.id}
+              active={on}
+              onClick={() =>
+                setLabelFilter((prev) => (on ? prev.filter((id) => id !== l.id) : [...prev, l.id]))
+              }
+            >
+              <span className="mr-1 inline-block h-2 w-2 rounded-full" style={{ background: l.color }} />
+              {l.name} ({l.models})
+            </Chip>
+          );
+        })}
+        {labelFilter.length > 1 ? (
+          <Chip active={labelMode === "all"} onClick={() => setLabelMode((m) => (m === "all" ? "any" : "all"))}>
+            Match: {labelMode === "all" ? "all labels" : "any label"}
+          </Chip>
+        ) : null}
+        {labelFilter.length || source !== "all" || evalFilter !== "all" ? (
+          <button
+            type="button"
+            className="text-[12.5px] text-[#FAFAFA]/70 underline underline-offset-2"
+            onClick={() => {
+              setLabelFilter([]);
+              setSource("all");
+              setEvalFilter("all");
+              setShowCandidates(false);
+              setLabelMode("any");
+            }}
+          >
+            Clear filters
+          </button>
         ) : null}
       </LibraryToolbar>
       <div data-help="hub-models">

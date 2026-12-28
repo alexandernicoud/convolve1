@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { Play, Loader2, Zap, RefreshCw } from "lucide-react";
 import ModelUploader from "@/components/ModelUploader";
 import DatasetUploader from "@/components/DatasetUploader";
@@ -13,11 +13,32 @@ import {
   type InternalModel,
   type DatasetListItem,
 } from "@/lib/api";
-import { confirmRun, chargeRunCredits } from "@/state/creditsStore";
+import {
+  confirmRun,
+  chargeRunCredits,
+  resolveRunStartAccepted,
+  resolveRunStartConflict,
+  resolveRunStartRejected,
+} from "@/state/creditsStore";
+import {
+  duplicateSubmissionRunId,
+  isDuplicateSubmission,
+  isOperationPayloadMismatch,
+  operationConflictFromError,
+  OperationConflictNotice,
+  SubmissionUncertainty,
+  type OperationConflictState,
+} from "@/features/reliability";
 import { RunCost, RunCostHint } from "@/components/RunCostHint";
 import { cn } from "@/lib/utils";
 import { datasetListLabel, modelListLabel } from "@/features/review/lib/naming";
 import { ExperimentSelector } from "@/features/review/components/ExperimentSelector";
+import {
+  ExperimentContextBar,
+  parseExperimentId,
+  rememberRunExperimentOrigin,
+  withExperimentDestination,
+} from "@/features/research/laboratory";
 
 type UploadedModel = {
   model_id: string;
@@ -44,6 +65,7 @@ type UploadedDataset = {
 
 export default function AnalysisTechnical() {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
 
   // Model selection: internal (trained/uploaded registry) OR a freshly uploaded .keras
   const [internalModels, setInternalModels] = useState<InternalModel[]>([]);
@@ -56,9 +78,12 @@ export default function AnalysisTechnical() {
   const [uploadedDataset, setUploadedDataset] = useState<UploadedDataset | null>(null);
 
   const [error, setError] = useState<string | null>(null);
+  const [operationConflict, setOperationConflict] = useState<OperationConflictState | null>(null);
   const [running, setRunning] = useState(false);
   const [phase, setPhase] = useState<string | null>(null);
-  const [experimentFolderId, setExperimentFolderId] = useState("");
+  const [experimentFolderId, setExperimentFolderId] = useState(
+    () => parseExperimentId(searchParams.get("experiment")) || parseExperimentId(searchParams.get("experiment_folder_id")) || "",
+  );
 
   // Quick test-folder generation
   const [isTestModalOpen, setIsTestModalOpen] = useState(false);
@@ -89,10 +114,33 @@ export default function AnalysisTechnical() {
   useEffect(() => {
     void internalModelsApi
       .list()
-      .then(({ models }) => setInternalModels(models))
+      .then(({ models }) => {
+        setInternalModels(models);
+        const wanted =
+          searchParams.get("model")?.trim() ||
+          searchParams.get("modelId")?.trim() ||
+          searchParams.get("modelRunId")?.trim();
+        if (!wanted) return;
+        const match =
+          models.find((m) => `${m.kind}:${m.model_id}` === wanted) ||
+          models.find((m) => m.model_id === wanted) ||
+          models.find((m) => m.training_run_id === wanted) ||
+          null;
+        if (match) {
+          setSelectedInternalModel(match);
+          setUploadedModel(null);
+        }
+      })
       .catch(() => {});
     void loadDatasets();
-  }, [loadDatasets]);
+  }, [loadDatasets, searchParams]);
+
+  useEffect(() => {
+    const exp =
+      parseExperimentId(searchParams.get("experiment")) ||
+      parseExperimentId(searchParams.get("experiment_folder_id"));
+    if (exp) setExperimentFolderId((prev) => prev || exp);
+  }, [searchParams]);
 
   // Resolve the active test-folder dataset id (upload wins, then picker)
   const resolvedDataset = uploadedDataset
@@ -183,7 +231,10 @@ export default function AnalysisTechnical() {
       if (s.status === "done") {
         clearPoll();
         setRunning(false);
-        navigate(`/products/trainer/analysis/${ids.runId}/${ids.analysisId}`, { replace: true });
+        navigate(
+          withExperimentDestination(`/products/trainer/analysis/${ids.runId}/${ids.analysisId}`, experimentFolderId),
+          { replace: true },
+        );
       } else if (s.status === "failed") {
         clearPoll();
         setRunning(false);
@@ -194,9 +245,9 @@ export default function AnalysisTechnical() {
       setRunning(false);
       setError("Lost connection while waiting for analysis.");
     }
-  }, [navigate]);
+  }, [navigate, experimentFolderId]);
 
-  const handleRun = async () => {
+  const handleRun = async (forceFreshOperation = false) => {
     if (!hasModel) {
       setError("Select a model from this workspace or upload a .keras file.");
       return;
@@ -205,31 +256,53 @@ export default function AnalysisTechnical() {
       setError("Pick a test folder, upload a ZIP, or generate one first.");
       return;
     }
-    if (!(await confirmRun("analysis"))) return;
+    const modelRef =
+      selectedInternalModel?.kind === "trained" && selectedInternalModel.training_run_id
+        ? { trainer_run_id: selectedInternalModel.training_run_id }
+        : selectedInternalModel
+          ? { model_id: selectedInternalModel.model_id }
+          : { model_id: uploadedModel!.model_id };
+    const analysisPayload = {
+      ...modelRef,
+      dataset_id: resolvedDataset.dataset_id,
+      experiment_folder_id: experimentFolderId || undefined,
+    };
+
+    setOperationConflict(null);
+    if (!(await confirmRun("analysis", {}, { payload: analysisPayload, forceFreshOperation }))) return;
     setError(null);
     setRunning(true);
     setPhase("Starting…");
     clearPoll();
     try {
-      const modelRef =
-        selectedInternalModel?.kind === "trained" && selectedInternalModel.training_run_id
-          ? { trainer_run_id: selectedInternalModel.training_run_id }
-          : selectedInternalModel
-            ? { model_id: selectedInternalModel.model_id }
-            : { model_id: uploadedModel!.model_id };
-
-      const { run_id, analysis_id } = await trainerApi.startStandaloneAnalysis({
-        ...modelRef,
-        dataset_id: resolvedDataset.dataset_id,
-        experiment_folder_id: experimentFolderId || undefined,
-      });
+      const { run_id, analysis_id } = await trainerApi.startStandaloneAnalysis(analysisPayload);
+      const route = withExperimentDestination(`/products/trainer/analysis/${run_id}/${analysis_id}`, experimentFolderId);
+      resolveRunStartAccepted("analysis", run_id, route);
       chargeRunCredits("analysis");
+      rememberRunExperimentOrigin(run_id, experimentFolderId);
       runRef.current = { runId: run_id, analysisId: analysis_id };
       await pollOnce();
       pollRef.current = setInterval(() => void pollOnce(), 1200);
     } catch (e) {
       setRunning(false);
       setPhase(null);
+      const dupId = duplicateSubmissionRunId(e);
+      if (isDuplicateSubmission(e) && dupId) {
+        resolveRunStartAccepted("analysis", dupId);
+        chargeRunCredits("analysis");
+        navigate("/tools/run-log");
+        return;
+      }
+      if (isOperationPayloadMismatch(e)) {
+        const conflict = operationConflictFromError(e);
+        resolveRunStartConflict("analysis", conflict?.existingRunId);
+        setOperationConflict(conflict);
+        setError(null);
+        return;
+      }
+      if (e instanceof ApiError && e.status >= 400 && e.status < 500) {
+        resolveRunStartRejected("analysis");
+      }
       const msg = e instanceof ApiError ? e.message : e instanceof Error ? e.message : "Could not start analysis";
       setError(msg);
     }
@@ -243,6 +316,7 @@ export default function AnalysisTechnical() {
   return (
     <div className="pb-8">
       <div className="tech-surface space-y-8 p-5 sm:p-6 md:p-7">
+        <ExperimentContextBar experimentFolderId={experimentFolderId || null} className="mb-1" />
         <div>
           <p className="text-xs font-semibold uppercase tracking-[0.14em] text-white/45">Analysis</p>
           <h1 className="mt-1 text-lg font-semibold text-white">Model &amp; test folder</h1>
@@ -387,6 +461,15 @@ export default function AnalysisTechnical() {
             ) : null}
           </div>
         </div>
+
+        <SubmissionUncertainty tool="analysis" />
+        <OperationConflictNotice
+          conflict={operationConflict}
+          existingRunHref={operationConflict?.existingRunId ? "/tools/run-log" : null}
+          onRetryFresh={() => void handleRun(true)}
+          onDismiss={() => setOperationConflict(null)}
+          busy={running}
+        />
 
         {error ? (
           <p className="text-sm text-rose-300/90" role="alert">

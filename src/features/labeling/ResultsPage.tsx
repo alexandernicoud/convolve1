@@ -11,7 +11,12 @@ import { OptimizerResultsAssist } from "./pilot/optimizerAssistance";
 import { scopedPath } from "@/features/research/pilotRoutes";
 import { MethodTag, StatusBadge, TONE_DOT, TONE_TEXT } from "./ui";
 import { ResultsCtx, useRunData, type CellIdx, type Metrics, type ResultsCtxValue, type RunInfo, type TabId } from "./state";
-import { parseRankMode, type RankMode, type ResearchCandidates } from "./research";
+import { generatorTransferHref, parseRankMode, type RankMode, type ResearchCandidates } from "./research";
+import { OptimizerCandidateHandoff } from "./tabs/ResearchPanels";
+import {
+  ExperimentAssociatePanel,
+  resolveInstrumentExperimentId,
+} from "@/features/research/laboratory";
 import OverviewTab from "./tabs/OverviewTab";
 import SearchSpaceTab from "./tabs/SearchSpaceTab";
 import PerformanceTab from "./tabs/PerformanceTab";
@@ -19,6 +24,13 @@ import RobustnessTab from "./tabs/RobustnessTab";
 import FindingsTab from "./tabs/FindingsTab";
 import AiPromptButton from "@/features/aiPrompt/AiPromptButton";
 import { optimizerPromptInput } from "@/features/aiPrompt/build";
+import { useConfigurationGuidance } from "@/features/workflow/guidance/controller";
+import { terminalPreviewActive } from "@/features/workflow/guidance/preview";
+import { recordedFacts } from "@/features/workflow/guidance/terminal";
+import { observationNote, observeSearch } from "@/features/workflow/evidence";
+import { UseAsCurrentResearch } from "@/features/workflow/observation";
+import { ExperimentAssign } from "@/features/review/components/ExperimentAssign";
+import { computationWatch } from "@/features/workflow/guidance/topics";
 
 const TABS: { id: TabId; label: string }[] = [
   { id: "overview", label: "Overview" },
@@ -35,6 +47,7 @@ export default function LabelingResultsPage({ pilot = false }: { pilot?: boolean
   const fromHistory = (location.state as { fromRunHistory?: string } | null)?.fromRunHistory;
   const backHref = fromHistory ? scopedPath(pilot, fromHistory) : home;
   const [params, setParams] = useSearchParams();
+  const experimentFolderId = resolveInstrumentExperimentId({ search: params, runId });
   const tab = (TABS.some((t) => t.id === params.get("tab")) ? params.get("tab") : "overview") as TabId;
   const data = useRunData(runId);
   const { audit, metrics, surface } = data;
@@ -43,6 +56,7 @@ export default function LabelingResultsPage({ pilot = false }: { pilot?: boolean
   const rankMode: RankMode = data.candidates ? parseRankMode(params.get("rank")) : "profitability";
   const [hIndex, setHIndex] = useState(0);
   const [cell, setCell] = useState<{ si: number; ti: number } | null>(null);
+  const [cellExplicit, setCellExplicit] = useState(false);
   const tabsRef = useRef<HTMLElement>(null);
 
   const bestIdx = useMemo<CellIdx | null>(() => {
@@ -56,6 +70,7 @@ export default function LabelingResultsPage({ pilot = false }: { pilot?: boolean
     if (bestIdx) {
       setHIndex(bestIdx.hi);
       setCell({ si: bestIdx.si, ti: bestIdx.ti });
+      setCellExplicit(false);
     }
   }, [bestIdx]);
 
@@ -91,8 +106,14 @@ export default function LabelingResultsPage({ pilot = false }: { pilot?: boolean
     [setParams],
   );
 
+  const chooseCell = useCallback((c: { si: number; ti: number }) => {
+    setCellExplicit(true);
+    setCell(c);
+  }, []);
+
   const select = useCallback(
     (c: CellIdx, openHeatmap = false) => {
+      setCellExplicit(true);
       setHIndex(c.hi);
       setCell({ si: c.si, ti: c.ti });
       if (openHeatmap) {
@@ -103,10 +124,62 @@ export default function LabelingResultsPage({ pilot = false }: { pilot?: boolean
     [goTab],
   );
 
+  const researchPeriod = data.runInfo?.periods?.research;
+  const recordedWindow = researchPeriod?.start && researchPeriod?.end ? `${researchPeriod.start} → ${researchPeriod.end}` : null;
+  const loaded = Boolean(runId && !data.loading && !data.error && (data.runInfo || data.metrics || data.audit));
+  const symbolForDialog = data.audit?.symbol ?? data.metrics?.symbol ?? null;
+  const explicitAt = cellExplicit && cell && data.surface ? { hi: hIndex, si: cell.si, ti: cell.ti } : null;
+  const generationHref = explicitAt && data.surface && symbolForDialog && runId
+    ? generatorTransferHref({
+        runId,
+        symbol: symbolForDialog,
+        timeframe: "1d",
+        tp: data.surface.tp[explicitAt.ti]!,
+        sl: data.surface.sl[explicitAt.si]!,
+        h: data.surface.horizons[explicitAt.hi]!,
+        mode: rankMode,
+        researchStart: data.candidates?.periods.research?.start ?? data.audit?.start ?? data.metrics?.start,
+        researchEnd: data.candidates?.periods.research?.end ?? data.audit?.end ?? data.metrics?.end,
+        methodologyVersion: data.candidates?.version,
+        experimentFolderId: experimentFolderId || undefined,
+      }, pilot ? "pilot" : "classic")
+    : null;
+  useConfigurationGuidance({
+    active: false,
+    items: [],
+    computation: loaded && runId ? computationWatch("succeeded", runId) : null,
+    terminal: loaded && runId
+      ? {
+          runId,
+          instrument: "define",
+          status: "succeeded",
+          identity: symbolForDialog ? `${symbolForDialog} label search` : "Labeling search",
+          artifactReady: true,
+          facts: recordedFacts([
+            { label: "Symbol", value: symbolForDialog },
+            { label: "Research window", value: recordedWindow },
+            { label: "Eligible cells", value: data.runInfo?.counts?.eligible ?? null },
+          ]),
+          preview: terminalPreviewActive(location.search, "optimizer"),
+          observation: observationNote(runId ? observeSearch({
+            assetId: runId,
+            ties: data.audit?.best?.ties ?? null,
+            objective: data.audit?.objective?.label ?? null,
+            evaluation: data.audit?.evaluation === "in_sample" || data.audit?.evaluation === "out_of_sample" ? data.audit.evaluation : null,
+            inspectHref: location.pathname,
+          }) : null),
+          primary: generationHref
+            ? { label: "Configure dataset generation", href: generationHref, kind: "continue" }
+            : { label: "Inspect labeling candidates", href: location.pathname, kind: "inspect" },
+          secondary: [],
+        }
+      : null,
+  });
+
   if (!runId) return <div className="flex min-h-[60vh] items-center justify-center text-white/60">No run ID provided.</div>;
 
   const symbol: string | undefined = audit?.symbol ?? metrics?.symbol;
-  const ctx: ResultsCtxValue = { ...data, runId, symbol, conclusion, model, setModel, rankMode, setRankMode, hIndex, setHIndex, cell, setCell, bestIdx, select, goTab, pilot };
+  const ctx: ResultsCtxValue = { ...data, runId, symbol, conclusion, model, setModel, rankMode, setRankMode, hIndex, setHIndex, cell, cellExplicit, setCell: chooseCell, bestIdx, select, goTab, pilot, experimentFolderId };
 
   return (
     <div className={pilot ? "cv-workspace w-full space-y-3 pb-8" : "mx-auto w-full max-w-[100rem] space-y-5 pb-10"}>
@@ -141,6 +214,8 @@ export default function LabelingResultsPage({ pilot = false }: { pilot?: boolean
         }
       />
 
+      <ExperimentAssociatePanel runId={runId} knownExperimentId={experimentFolderId} pilot={pilot} />
+
       {data.loading ? (
         <LoadingRegion label="Loading optimizer results" className="space-y-4">
           <SkeletonStatGrid />
@@ -151,6 +226,7 @@ export default function LabelingResultsPage({ pilot = false }: { pilot?: boolean
 
       {!data.loading && !data.error ? (
         <ResultsCtx.Provider value={ctx}>
+          <OptimizerCandidateHandoff />
           {pilot ? <Headline audit={audit} metrics={metrics} /> : <Summary conclusion={conclusion} audit={audit} metrics={metrics} localNb={localNb} goTab={goTab} />}
           <nav ref={tabsRef} className="flex gap-1 overflow-x-auto border-b border-white/[0.08]" aria-label="Optimizer results">
             {TABS.map((t) => (
@@ -320,6 +396,8 @@ function Header({
         <Link to={backHref} className={btn}>
           <ArrowLeft className="h-4 w-4" /> Back
         </Link>
+        <UseAsCurrentResearch asset={{ kind: "run", id: runId }} />
+        <ExperimentAssign placement="header" kind="run" assetId={runId} />
         {aiPrompt}
         <DownloadButton runId={runId} />
         <Link to={home} className={btnPrimary}>

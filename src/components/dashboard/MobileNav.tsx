@@ -1,31 +1,34 @@
 import { useState } from "react";
 import { createPortal } from "react-dom";
-import { Link, useLocation } from "react-router-dom";
-import { Gift, HelpCircle, Menu, ShieldCheck, User, Wallet } from "lucide-react";
+import { Link, useLocation, useNavigate } from "react-router-dom";
+import { Gift, HelpCircle, LogOut, Menu, User } from "lucide-react";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
+import { useAuth } from "@/context/AuthContext";
 import { useIsAdmin } from "@/features/admin/useIsAdmin";
 import { InstallSideLink } from "@/features/pwa/InstallUI";
 import { MOBILE_NAV_HEIGHT } from "@/features/workspace/responsive";
 import { cn } from "@/lib/utils";
 import { nav, sidebarLinkActive } from "./DashboardSidebar";
 
-const TAB_PATHS = ["/dashboard", "/tools/run-log", "/tools/generator", "/tools/trainer", "/tools/deploy/fleet"] as const;
+const TAB_PATHS = ["/dashboard", "/tools/generator", "/tools/trainer", "/tools/deploy/fleet"] as const;
 const tabClass =
   "flex min-h-11 w-[4.5rem] shrink-0 flex-col items-center justify-center gap-0.5 px-1 text-center text-[12px] font-medium leading-tight";
 const TABS = TAB_PATHS.map((to) => nav.find((item) => item.to === to)).filter((item): item is (typeof nav)[number] => item != null);
 
+const GROUP_ORDER = ["research", "execution", "library"] as const;
+const GROUP_TITLE: Record<(typeof GROUP_ORDER)[number], string> = {
+  research: "Research",
+  execution: "Execution",
+  library: "Library",
+};
+
 /** Phone layout: a bottom tab bar replaces the sidebar. The remaining tools open from More. */
 export function MobileNav() {
-  const { pathname } = useLocation();
+  const { pathname, search } = useLocation();
+  const navigate = useNavigate();
+  const { signOut } = useAuth();
   const [open, setOpen] = useState(false);
   const admin = useIsAdmin();
-  const extra = [
-    ...(admin ? [{ to: "/dashboard/admin", label: "Admin console", icon: ShieldCheck }] : []),
-    { to: "/account?tab=earn", label: "Earn credits", icon: Gift },
-    { to: "/account?tab=usage", label: "Usage and credits", icon: Wallet },
-    { to: "/help", label: "Help and guided tour", icon: HelpCircle },
-    { to: "/account", label: "Account and settings", icon: User },
-  ];
   if (typeof document === "undefined") return null;
   return createPortal(
     <>
@@ -55,7 +58,12 @@ export function MobileNav() {
             onClick={() => setOpen(true)}
             aria-expanded={open}
             aria-label="More workspace tools"
-            className={cn(tabClass, "text-white/70")}
+            className={cn(
+              tabClass,
+              pathname.startsWith("/account") || pathname === "/help" || pathname.startsWith("/dashboard/admin")
+                ? "text-white"
+                : "text-white/70",
+            )}
           >
             <Menu className="h-5 w-5" aria-hidden />
             More
@@ -65,30 +73,92 @@ export function MobileNav() {
       <Sheet open={open} onOpenChange={setOpen}>
         <SheetContent side="bottom" className="max-h-[85dvh] overflow-y-auto rounded-t-2xl border-white/10 bg-[#0a0a0a] px-3 pb-[calc(1rem+env(safe-area-inset-bottom))] pt-14 text-white">
           <SheetTitle className="px-3 pb-2 text-[14px] font-semibold text-white">Workspace</SheetTitle>
-          <div className="grid grid-cols-1 gap-1 sm:grid-cols-2">
-            {nav.map(({ to, label, icon: Icon }) => (
-              <Link
-                key={to}
-                to={to}
-                onClick={() => setOpen(false)}
-                className={cn(
-                  "flex min-h-11 items-center gap-3 rounded-xl px-3 text-[15px]",
-                  sidebarLinkActive(pathname, to) ? "bg-white/10 text-white" : "text-white/85",
-                )}
-              >
-                <Icon className="h-5 w-5 shrink-0 text-white/70" aria-hidden />
-                {label}
+          {GROUP_ORDER.map((group) => {
+            const items = nav.filter((item) => item.group === group);
+            if (!items.length) return null;
+            return (
+              <div key={group} className="mb-3">
+                <p className="px-3 pb-1 text-[11px] font-semibold uppercase tracking-wide text-white/45">{GROUP_TITLE[group]}</p>
+                <div className="grid grid-cols-1 gap-1 sm:grid-cols-2">
+                  {items.map(({ to, label, icon: Icon }) => (
+                    <Link
+                      key={to}
+                      to={to}
+                      onClick={() => setOpen(false)}
+                      className={cn(
+                        "flex min-h-11 items-center gap-3 rounded-xl px-3 text-[15px]",
+                        sidebarLinkActive(pathname, to) ? "bg-white/10 text-white" : "text-white/85",
+                      )}
+                    >
+                      <Icon className="h-5 w-5 shrink-0 text-white/70" aria-hidden />
+                      {label}
+                    </Link>
+                  ))}
+                </div>
+              </div>
+            );
+          })}
+          <div className="mt-2 border-t border-white/15 pt-2">
+            {admin ? (
+              <Link to="/dashboard/admin" onClick={() => setOpen(false)} className="flex min-h-11 items-center gap-3 rounded-xl px-3 text-[15px] text-white/85">
+                Admin console
               </Link>
-            ))}
-          </div>
-          <div className="mt-3 grid grid-cols-1 gap-1 border-t border-white/[0.08] pt-3 sm:grid-cols-2">
-            {extra.map(({ to, label, icon: Icon }) => (
-              <Link key={to} to={to} onClick={() => setOpen(false)} className="flex min-h-11 items-center gap-3 rounded-xl px-3 text-[15px] text-white/85">
-                <Icon className="h-5 w-5 shrink-0 text-white/70" aria-hidden />
-                {label}
-              </Link>
-            ))}
+            ) : null}
+            <Link
+              to="/account?tab=earn"
+              onClick={() => setOpen(false)}
+              className={cn(
+                "flex min-h-11 items-center gap-3 rounded-xl px-3 text-[15px]",
+                pathname === "/account" && /tab=earn/.test(search) ? "bg-white/10 text-white" : "text-white/85",
+              )}
+            >
+              <Gift className="h-5 w-5 shrink-0 text-white/70" aria-hidden />
+              Earn credits
+            </Link>
+            <Link
+              to="/account?tab=billing"
+              onClick={() => setOpen(false)}
+              className={cn(
+                "flex min-h-11 items-center gap-3 rounded-xl px-3 text-[15px]",
+                pathname === "/account" && /tab=(usage|billing|plan)/.test(search) ? "bg-white/10 text-white" : "text-white/85",
+              )}
+            >
+              Credits and billing
+            </Link>
+            <Link
+              to="/help"
+              onClick={() => setOpen(false)}
+              className={cn(
+                "flex min-h-11 items-center gap-3 rounded-xl px-3 text-[15px]",
+                pathname === "/help" ? "bg-white/10 text-white" : "text-white/85",
+              )}
+            >
+              <HelpCircle className="h-5 w-5 shrink-0 text-white/70" aria-hidden />
+              Help and support
+            </Link>
+            <Link
+              to="/account?tab=profile"
+              onClick={() => setOpen(false)}
+              className={cn(
+                "flex min-h-11 items-center gap-3 rounded-xl px-3 text-[15px]",
+                pathname === "/account" && !/tab=(usage|billing|plan|earn)/.test(search) ? "bg-white/10 text-white" : "text-white/85",
+              )}
+            >
+              <User className="h-5 w-5 shrink-0 text-white/70" aria-hidden />
+              Account settings
+            </Link>
             <InstallSideLink variant="row" />
+            <button
+              type="button"
+              className="flex min-h-11 w-full items-center gap-3 rounded-xl px-3 text-left text-[15px] text-[#FCA5A5]"
+              onClick={() => {
+                setOpen(false);
+                void signOut().then(() => navigate("/login", { replace: true }));
+              }}
+            >
+              <LogOut className="h-5 w-5 shrink-0" aria-hidden />
+              Sign out
+            </button>
           </div>
         </SheetContent>
       </Sheet>

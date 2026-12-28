@@ -52,7 +52,7 @@ function Term({ name, children }: { name: string; children: ReactNode }) {
 function TourControls() {
   const { session } = useAuth();
   const navigate = useNavigate();
-  const { loaded, server, load, start, openWelcome } = useOnboardingStore();
+  const { loaded, server, load, start, resume, restart, openWelcome } = useOnboardingStore();
 
   useEffect(() => {
     if (session && !loaded) void load();
@@ -75,10 +75,20 @@ function TourControls() {
   }
 
   const go = (step: number) => {
-    start(step);
+    start(step, 0);
     navigate(TOUR_STEPS[step].route);
   };
-  const canResume = Boolean(server && server.status !== "completed" && server.status !== "new");
+  const handleResume = () => {
+    const target = resume();
+    navigate(target.route);
+  };
+  const handleRestart = () => {
+    restart();
+    navigate(TOUR_STEPS[0].route);
+  };
+  const isPaused = server?.status === "paused";
+  const canResume = Boolean(server && (server.status === "paused" || server.status === "active" || server.status === "dismissed"));
+  const pausedStepLabel = server ? TOUR_STEPS[Math.min(Math.max(0, server.step), TOUR_STEPS.length - 1)]?.label : null;
   const btn = "inline-flex items-center gap-1.5 rounded-xl px-4 py-2.5 text-sm font-medium transition";
   const primary = `${btn} accent-btn`;
   const secondary = `${btn} border border-white/15 text-white/80 hover:bg-white/10`;
@@ -87,17 +97,22 @@ function TourControls() {
   return (
     <div className="space-y-4">
       <p>
-        The guided tour walks all {n} research tools. The tour highlights each tool in the sidebar, then the controls on its page. You can
-        fill in and press each highlighted control as you go; pause any time and resume here — nothing runs until you press a run button.{" "}
+        The interactive guided tour walks all {n} chapters across the workspace while keeping every highlighted input, dropdown, and research
+        picker live. Pause any time — a <strong>Resume tour</strong> button stays visible in the top bar across every page. Nothing runs until
+        you explicitly confirm.{" "}
         {server?.status === "completed" ? "You have completed it; you can take it again any time." : null}
       </p>
       <p className="text-[13px] text-white/45">
         Explain mode stays available from the top bar on any workspace page: it outlines every control so you can click one for a short description.
       </p>
       <div className="flex flex-wrap gap-2">
-        {canResume ? (
+        {isPaused ? (
+          <button type="button" onClick={handleResume} className={primary}>
+            Resume tour{pausedStepLabel ? ` (${pausedStepLabel})` : ""} <ArrowRight className="h-4 w-4" />
+          </button>
+        ) : canResume ? (
           <button type="button" onClick={() => go(server!.step)} className={primary}>
-            Resume guided tour <ArrowRight className="h-4 w-4" />
+            Continue guided tour <ArrowRight className="h-4 w-4" />
           </button>
         ) : (
           <button type="button" onClick={() => go(0)} className={primary}>
@@ -105,7 +120,7 @@ function TourControls() {
           </button>
         )}
         {canResume || server?.status === "completed" ? (
-          <button type="button" onClick={() => go(0)} className={secondary}>
+          <button type="button" onClick={handleRestart} className={secondary}>
             Restart from the beginning
           </button>
         ) : null}
@@ -188,7 +203,7 @@ function PricingTable() {
       </table>
       <p className="border-t border-white/[0.06] px-4 py-2.5 text-[12px] text-white/40">
         Pricing policy {catalogue.pricing_version ?? "—"} ·{" "}
-        {catalogue.charging_enabled ? "Credits are charged when a run starts." : "Charging is off: runs are free during the beta."}
+        {catalogue.charging_enabled ? "Credits are charged when a run starts." : "Charging is off. Runs are not charged."}
       </p>
     </div>
   );
@@ -354,7 +369,7 @@ export default function HelpPage() {
               </p>
               <p>
                 Runs above 25 credits ask for confirmation. When charging is on, a failed run is refunded and a double-click cannot charge
-                twice. During the beta charging is off and nothing is deducted.
+                twice. When charging is off, nothing is deducted.
               </p>
               <PricingTable />
             </Section>

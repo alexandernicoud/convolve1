@@ -555,7 +555,7 @@ export default function OptimizerFindings() {
       kicker: test ? evaluation.value : undefined,
       caption: holdoutOn
         ? `Chosen on ${holdoutOn.train.start} → ${holdoutOn.train.end}, measured on ${holdoutOn.test.start} → ${holdoutOn.test.end}.`
-        : wf && !wf.available
+        : wf?.available === false
           ? wf.reason
           : evaluation.detail ?? evaluation.value,
       visual: test ? (
@@ -596,7 +596,7 @@ export default function OptimizerFindings() {
                 ["Test percentile", finite(holdoutOn.test_percentile_label_model) ? `${fmtPct(holdoutOn.test_percentile_label_model, 1)} of cells` : "—"],
               ]}
             />
-          ) : wf && !wf.available ? (
+          ) : wf?.available === false ? (
             <p>{wf.reason}</p>
           ) : null}
         </div>
@@ -718,7 +718,7 @@ export default function OptimizerFindings() {
       value: holdoutOn && finite(holdoutOn.test.mark_to_market_return_pct) ? fmtPct(holdoutOn.test.mark_to_market_return_pct, 1, true) : "—",
       tone: holdoutOn && finite(holdoutOn.test.mark_to_market_return_pct) && holdoutOn.test.mark_to_market_return_pct < 0 ? "negative" : undefined,
       unavailable: !(holdoutOn && finite(holdoutOn.test.mark_to_market_return_pct)),
-      note: holdoutOn ? "Total return on the test window." : wf && !wf.available ? wf.reason : "No chronological holdout was recorded.",
+      note: holdoutOn ? "Total return on the test window." : wf?.available === false ? wf.reason : "No chronological holdout was recorded.",
     },
   ];
 

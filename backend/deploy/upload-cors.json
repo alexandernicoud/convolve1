@@ -1,6 +1,6 @@
 [
   {
-    "origin": ["https://www.we-convolve.com", "https://we-convolve.com"],
+    "origin": ["https://www.tradeconvolve.com", "https://tradeconvolve.com", "https://www.we-convolve.com", "https://we-convolve.com"],
     "method": ["PUT", "OPTIONS"],
     "responseHeader": ["Content-Type", "Content-Range"],
     "maxAgeSeconds": 3600

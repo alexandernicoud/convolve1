@@ -1,11 +1,11 @@
 import { useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { ExternalLink, RefreshCw } from "lucide-react";
-import { DashboardTopBar } from "@/components/dashboard/DashboardTopBar";
 import { AsyncBoundary, SkeletonPanel } from "@/components/skeleton/Skeleton";
 import { useApi } from "@/features/account/data";
 import { Empty, Notice } from "@/features/account/ui";
 import { AdminOnly } from "@/features/admin/useIsAdmin";
+import { AdminBetaTab } from "@/features/admin/AdminBetaTab";
 import { FeedbackReviewContent } from "@/features/feedback/FeedbackReviewPage";
 import { cn } from "@/lib/utils";
 
@@ -23,6 +23,7 @@ type AdminUser = {
   runs: number;
   runs_succeeded: number;
   runs_failed: number;
+  runs_completed: number;
   datasets: number;
   models: number;
   bots: number;
@@ -47,11 +48,37 @@ type Overview = {
     created_at: string | null;
     finished_at: string | null;
   }[];
+  assistant_usage?: {
+    enabled: boolean;
+    provider: string;
+    model: string;
+    total_requests: number;
+    succeeded: number;
+    failed: number;
+    cancelled: number;
+    quota_rejected: number;
+    input_tokens: number;
+    output_tokens: number;
+    estimated_total_spend_usd: number;
+    estimated_month_spend_usd: number;
+    monthly_budget_usd: number;
+    budget_utilization_pct: number | null;
+    cost_disclaimer: string;
+    by_user: {
+      user_id: string;
+      requests: number;
+      rejected: number;
+      input_tokens: number;
+      output_tokens: number;
+      estimated_spend_usd: number;
+    }[];
+  };
 };
 type Message = { id: string; name: string; email: string; topic: string | null; message: string; notified: boolean; created_at: string | null };
 
 const TABS = [
   ["overview", "Overview"],
+  ["beta", "Beta & Controls"],
   ["users", "Users"],
   ["runs", "Runs"],
   ["messages", "Messages"],
@@ -75,7 +102,6 @@ const TOOL_LABELS: Record<string, string> = {
 export default function AdminPage() {
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden font-sans">
-      <DashboardTopBar title="Admin console" className="mb-2" />
       <div className="min-h-0 flex-1 overflow-y-auto p-3 md:p-4">
         <AdminOnly>
           <AdminConsole />
@@ -124,7 +150,9 @@ function AdminConsole() {
             </button>
           </div>
 
-          {tab === "feedback" ? (
+          {tab === "beta" ? (
+            <AdminBetaTab />
+          ) : tab === "feedback" ? (
             <FeedbackReviewContent />
           ) : tab === "messages" ? (
             <Messages />
@@ -132,7 +160,7 @@ function AdminConsole() {
             <Notice kind="error">The admin overview could not be loaded.</Notice>
           ) : (
             <AsyncBoundary state={data} label="Loading the admin overview" skeleton={<SkeletonPanel rows={6} />}>
-              {(d) => (tab === "users" ? <Users users={d.users} /> : tab === "runs" ? <Runs d={d} /> : <OverviewTab d={d} />)}
+              {(d) => (tab === "users" ? <Users users={d.users} source={d.source} /> : tab === "runs" ? <Runs d={d} /> : <OverviewTab d={d} />)}
             </AsyncBoundary>
           )}
     </div>
@@ -151,24 +179,30 @@ function Tile({ label, value, sub }: { label: string; value: number | string; su
 
 function OverviewTab({ d }: { d: Overview }) {
   const t = d.totals;
+  const profilesOnly = d.source === "profiles";
+  const accountLabel = profilesOnly ? "Workspace profiles" : "Authentication accounts";
   const max = Math.max(1, ...d.signups_daily.map((x) => x.count));
   const funnel = [
-    ["Signed up", t.accounts],
+    [accountLabel, t.accounts],
     ["Opened workspace", t.opened_workspace],
-    ["Ran an experiment", t.ran_experiment],
+    ["Completed research", t.ran_experiment],
     ["Answered questionnaire", t.feedback],
   ] as const;
   return (
     <div className="space-y-5">
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <Tile label="Accounts" value={t.accounts} sub={`+${t.signups_7d} this week · +${t.signups_30d} in 30 days`} />
-        <Tile label="Active this week" value={t.active_7d} sub="started at least one run" />
+        <Tile
+          label={accountLabel}
+          value={t.accounts}
+          sub={profilesOnly ? `+${t.signups_7d} opened this week · +${t.signups_30d} in 30 days` : `+${t.signups_7d} this week · +${t.signups_30d} in 30 days`}
+        />
+        <Tile label="Active this week" value={t.active_7d} sub="completed a recorded run" />
         <Tile label="Runs" value={t.runs} sub={`${t.runs_7d} this week`} />
         <Tile label="Inbox" value={t.contact_messages} sub={`${t.contact_messages_7d} messages this week · ${t.citations_pending} citations pending`} />
       </div>
 
       <section className="rounded-2xl border border-white/[0.09] bg-white/[0.02] p-5">
-        <h2 className="text-sm font-medium text-white">Sign-ups, last 30 days</h2>
+        <h2 className="text-sm font-medium text-white">{profilesOnly ? "Workspace profiles, last 30 days" : "Sign-ups, last 30 days"}</h2>
         <div className="mt-4 flex h-28 items-end gap-1" role="img" aria-label="Daily sign-ups over the last 30 days">
           {d.signups_daily.map((x) => (
             <div key={x.date} className="group relative flex-1" title={`${x.date}: ${x.count}`}>
@@ -226,15 +260,95 @@ function OverviewTab({ d }: { d: Overview }) {
           {!d.tools.length && <p className="mt-3 text-xs text-white/45">No runs yet.</p>}
         </section>
       </div>
+      {d.assistant_usage ? (
+        <section className="rounded-2xl border border-white/[0.09] bg-white/[0.02] p-5">
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <h2 className="text-sm font-medium text-white">Assistant usage (current month)</h2>
+            <span className="text-xs text-white/50">
+              {d.assistant_usage.enabled ? `${d.assistant_usage.provider} · ${d.assistant_usage.model}` : "Disabled"}
+            </span>
+          </div>
+          <div className="mt-4 grid gap-3 sm:grid-cols-3 lg:grid-cols-6">
+            <div className="rounded-xl border border-white/[0.08] bg-white/[0.015] p-3">
+              <div className="text-[11px] text-white/45">Requests</div>
+              <div className="mt-1 font-digits text-lg tabular-nums text-white">{d.assistant_usage.total_requests}</div>
+            </div>
+            <div className="rounded-xl border border-white/[0.08] bg-white/[0.015] p-3">
+              <div className="text-[11px] text-white/45">Succeeded / Failed</div>
+              <div className="mt-1 font-digits text-lg tabular-nums text-white">
+                <span className="text-[#a6ecc8]">{d.assistant_usage.succeeded}</span>
+                <span className="mx-1 text-white/30">/</span>
+                <span className="text-red-300">{d.assistant_usage.failed}</span>
+              </div>
+            </div>
+            <div className="rounded-xl border border-white/[0.08] bg-white/[0.015] p-3">
+              <div className="text-[11px] text-white/45">Quota rejected</div>
+              <div className="mt-1 font-digits text-lg tabular-nums text-white">{d.assistant_usage.quota_rejected}</div>
+            </div>
+            <div className="rounded-xl border border-white/[0.08] bg-white/[0.015] p-3">
+              <div className="text-[11px] text-white/45">Input tokens</div>
+              <div className="mt-1 font-digits text-lg tabular-nums text-white">
+                {d.assistant_usage.input_tokens.toLocaleString()}
+              </div>
+            </div>
+            <div className="rounded-xl border border-white/[0.08] bg-white/[0.015] p-3">
+              <div className="text-[11px] text-white/45">Output tokens</div>
+              <div className="mt-1 font-digits text-lg tabular-nums text-white">
+                {d.assistant_usage.output_tokens.toLocaleString()}
+              </div>
+            </div>
+            <div className="rounded-xl border border-white/[0.08] bg-white/[0.015] p-3">
+              <div className="text-[11px] text-white/45">Est. monthly spend</div>
+              <div className="mt-1 font-digits text-lg tabular-nums text-white">
+                ${d.assistant_usage.estimated_month_spend_usd.toFixed(4)}
+              </div>
+              {d.assistant_usage.budget_utilization_pct != null ? (
+                <div className="mt-0.5 text-[10.5px] text-white/45">
+                  {d.assistant_usage.budget_utilization_pct}% of ${d.assistant_usage.monthly_budget_usd} cap
+                </div>
+              ) : null}
+            </div>
+          </div>
+          {d.assistant_usage.by_user.length > 0 ? (
+            <table className="mt-4 w-full text-left text-xs">
+              <thead className="text-white/40">
+                <tr>
+                  <th className="py-1.5 font-medium">User</th>
+                  <th className="py-1.5 text-right font-medium">Requests</th>
+                  <th className="py-1.5 text-right font-medium">Input tokens</th>
+                  <th className="py-1.5 text-right font-medium">Output tokens</th>
+                  <th className="py-1.5 text-right font-medium">Est. USD</th>
+                </tr>
+              </thead>
+              <tbody className="text-white/80">
+                {d.assistant_usage.by_user.map((row) => (
+                  <tr key={row.user_id} className="border-t border-white/[0.06]">
+                    <td className="py-1.5 font-mono text-[11px] text-white/65">{row.user_id.slice(0, 12)}…</td>
+                    <td className="py-1.5 text-right tabular-nums">{row.requests}</td>
+                    <td className="py-1.5 text-right tabular-nums">{row.input_tokens.toLocaleString()}</td>
+                    <td className="py-1.5 text-right tabular-nums">{row.output_tokens.toLocaleString()}</td>
+                    <td className="py-1.5 text-right tabular-nums">
+                      ${row.estimated_spend_usd.toFixed(4)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          ) : null}
+          <p className="mt-3 text-[11px] text-white/40">{d.assistant_usage.cost_disclaimer}</p>
+        </section>
+      ) : null}
       <p className="text-[11px] text-white/35">
-        Accounts from {d.source === "auth.users" ? "Supabase sign-ups" : "workspace profiles (people who opened the workspace at least once)"}. Updated{" "}
-        {when(d.generated_at)}.
+        {d.source === "auth.users"
+          ? "Authentication accounts from Supabase sign-ups, including people who have not opened the workspace."
+          : "Workspace profiles only. Supabase sign-ups are not in this database, so this is not a count of registered users."}{" "}
+        A succeeded status without a finish time, artifact, or worker route is not counted as completed research. Updated {when(d.generated_at)}.
       </p>
     </div>
   );
 }
 
-function Users({ users }: { users: AdminUser[] }) {
+function Users({ users, source }: { users: AdminUser[]; source: Overview["source"] }) {
   const [q, setQ] = useState("");
   const shown = useMemo(() => {
     const s = q.trim().toLowerCase();
@@ -253,7 +367,19 @@ function Users({ users }: { users: AdminUser[] }) {
         <table className="w-full min-w-[900px] text-left text-xs">
           <thead className="bg-white/[0.03] text-white/45">
             <tr>
-              {["Email", "Signed up", "Last activity", "Runs (ok / failed)", "Datasets", "Models", "Bots", "Feedback", "Invites", "Status"].map((h) => (
+              {[
+                "Email",
+                source === "profiles" ? "Profile created" : "Signed up",
+                "Last activity",
+                "Runs (status ok / failed)",
+                "Completed",
+                "Datasets",
+                "Models",
+                "Bots",
+                "Feedback",
+                "Invites",
+                "Status",
+              ].map((h) => (
                 <th key={h} className="px-3 py-2 font-medium">
                   {h}
                 </th>
@@ -272,6 +398,7 @@ function Users({ users }: { users: AdminUser[] }) {
                 <td className="px-3 py-2 tabular-nums">
                   {u.runs} <span className="text-white/40">({u.runs_succeeded} / {u.runs_failed})</span>
                 </td>
+                <td className="px-3 py-2 tabular-nums">{u.runs_completed ?? 0}</td>
                 <td className="px-3 py-2 tabular-nums">{u.datasets}</td>
                 <td className="px-3 py-2 tabular-nums">{u.models}</td>
                 <td className="px-3 py-2 tabular-nums">{u.bots}</td>
@@ -317,8 +444,8 @@ function Runs({ d }: { d: Overview }) {
               <td className="px-3 py-2 whitespace-nowrap">{when(r.created_at)}</td>
               <td className="px-3 py-2">{TOOL_LABELS[r.tool] ?? r.tool}</td>
               <td className="px-3 py-2">{r.email ?? "—"}</td>
-              <td className={cn("px-3 py-2", r.status === "failed" ? "text-red-300" : r.status === "succeeded" ? "text-[#a6ecc8]" : "text-white/70")}>
-                {r.status}
+              <td className={cn("px-3 py-2", r.status === "failed" ? "text-red-300" : r.status === "succeeded" && r.finished_at ? "text-[#a6ecc8]" : "text-white/70")}>
+                {r.status === "succeeded" && !r.finished_at ? "succeeded, no finish time" : r.status}
               </td>
               <td className="max-w-[28rem] px-3 py-2 text-white/55">{r.error ?? ""}</td>
             </tr>

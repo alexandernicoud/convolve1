@@ -34,7 +34,7 @@ export function FindingCards({
   const shown = findings.filter((finding) => finding.severity !== "ok");
   if (!shown.length) return null;
   return (
-    <BalancedRows minCard={240} gap={8} maxColumns={maxColumns}>
+    <BalancedRows min={240} gap={8} max={maxColumns}>
       {shown.map((finding) => {
         const visual = picture(finding);
         return (

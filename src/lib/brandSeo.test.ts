@@ -14,7 +14,7 @@ test("homepage title, H1 and JSON-LD lead with Convolve on the canonical domain"
   assert.equal(PUBLIC_ROUTES[0].title.startsWith(`${SITE_NAME} `) || PUBLIC_ROUTES[0].title === SITE_NAME, true);
   assert.match(PUBLIC_ROUTES[0].description, /^Convolve\b/);
   assert.match(String(home.blocks.find(([tag]) => tag === "h1")?.[1] ?? ""), /Convolve|AI that reads charts/i);
-  assert.match(indexHtml, /rel="canonical" href="https:\/\/www\.we-convolve\.com\/"/);
+  assert.match(indexHtml, /rel="canonical" href="https:\/\/www\.tradeconvolve\.com\/"/);
   assert.match(indexHtml, /"@type": "WebSite"/);
   assert.match(indexHtml, /"@type": "Organization"/);
   assert.match(indexHtml, /"name": "Convolve"/);
@@ -39,7 +39,7 @@ test("brand icons and OG image exist for crawlers and share previews", () => {
     "apple-touch-icon.png",
     "icon-192.png",
     "icon-512.png",
-    "og-convolve.png",
+    "og-convolve-v2.png",
     "site.webmanifest",
     "robots.txt",
   ]) {
@@ -49,6 +49,6 @@ test("brand icons and OG image exist for crawlers and share previews", () => {
   assert.match(indexHtml, /og-convolve\.png/);
   assert.match(indexHtml, /og:image:alt/);
   const robots = fs.readFileSync(path.join(root, "public/robots.txt"), "utf8");
-  assert.match(robots, /Sitemap:\s*https:\/\/www\.we-convolve\.com\/sitemap\.xml/);
+  assert.match(robots, /Sitemap:\s*https:\/\/www\.tradeconvolve\.com\/sitemap\.xml/);
   assert.match(robots, /Disallow:\s*\/seo\//);
 });

@@ -1,10 +1,11 @@
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link, Navigate, useParams, useSearchParams } from "react-router-dom";
-import { ArrowRight, Download, RefreshCw, WifiOff } from "lucide-react";
+import { Download, RefreshCw, WifiOff } from "lucide-react";
 import { trainerApi, type TrainerProgressResponse, type TrainingSession } from "@/lib/api";
 import { cx, EmptyState, btnPrimary } from "@/features/review/components/primitives";
 import { fmtDateTime } from "@/lib/viz/format";
 import { marketLabel, stageOf } from "@/features/trainer/lib";
+import { epochField } from "@/features/trainer/epochFields";
 import { useTrainingRun } from "@/features/trainer/useTrainingRun";
 import { PilotAccess } from "./PilotAccess";
 import { TrainerPilotResultsTabs, type ResultsTab } from "./TrainerPilotResultsTabs";
@@ -13,8 +14,20 @@ import { TrainerPilotEvaluation } from "./TrainerPilotEvaluation";
 import { TrainerPilotResearch } from "./TrainerPilotResearch";
 import { TrainerPilotProvenance } from "./TrainerPilotProvenance";
 import { checkpointView } from "./resultsModel";
-import { TrainerPilotLive } from "./TrainerPilotLive";
+import { TrainerPilotLive, useTrainerCompletionGuidance } from "./TrainerPilotLive";
+import { trainingObservation } from "@/features/workflow/evidence";
+import { UseAsCurrentResearch } from "@/features/workflow/observation";
+import { ExperimentAssign } from "@/features/review/components/ExperimentAssign";
+import { useWorkflowPage } from "@/features/workflow/provider";
+import { refreshOverview, useOverviewRecord } from "@/features/workflow/overviewCache";
+import { useAuth } from "@/context/AuthContext";
+import {
+  ExperimentAssociatePanel,
+  resolveInstrumentExperimentId,
+  withExperimentDestination,
+} from "@/features/research/laboratory";
 import { TrainerResultsAssistance } from "./trainerAssistance";
+import { Bone, LoadingRegion, SkeletonChart, SkeletonPanel, SkeletonStatGrid } from "@/components/skeleton/Skeleton";
 
 const TABS: ResultsTab[] = ["overview", "evaluation", "research", "configuration"];
 
@@ -53,8 +66,8 @@ function recordedPreview(session: TrainingSession, mode: string): { data: Traine
     const key = session.selection_metric?.name ?? "val_loss";
     const higher = session.selection_metric?.mode === "max";
     const best = history.reduce((pick, row) => {
-      const value = (row as Record<string, unknown>)[key];
-      const current = (pick as Record<string, unknown>)[key];
+      const value = epochField(row, key);
+      const current = epochField(pick, key);
       if (typeof value !== "number" || !Number.isFinite(value)) return pick;
       if (typeof current !== "number" || !Number.isFinite(current)) return row;
       return higher ? (value > current ? row : pick) : value < current ? row : pick;
@@ -115,12 +128,35 @@ function SessionBody() {
   }
 
   if (!data) {
+    const statusText = failures > 0 ? "Reconnecting to server…" : "Opening training results";
     return (
-      <div className="space-y-4 py-6" aria-busy="true">
-        <div className="h-8 w-64 rounded bg-[#141414]" />
-        <div className="h-10 w-full rounded bg-[#141414]" />
-        <div className="h-56 rounded-2xl bg-[#0D0D0D]" />
-        <p className="text-[13px] text-[#FAFAFA]/45">{failures > 0 ? "Still trying to reach the server…" : "Restoring training session…"}</p>
+      <div className="space-y-4 py-2">
+        <p className="text-[12.5px] font-medium text-[#FAFAFA]/50" aria-live="polite">
+          {statusText}
+        </p>
+        <LoadingRegion label={statusText} className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="space-y-2">
+              <Bone className="h-5 w-56 max-w-[70vw]" />
+              <Bone className="h-3 w-80 max-w-[85vw]" />
+            </div>
+            <div className="flex items-center gap-2">
+              <Bone className="h-8 w-28 rounded-lg" />
+              <Bone className="h-8 w-24 rounded-lg" />
+            </div>
+          </div>
+          <SkeletonStatGrid count={4} />
+          <div className="flex gap-2">
+            <Bone className="h-8 w-20 rounded-lg" />
+            <Bone className="h-8 w-24 rounded-lg" />
+            <Bone className="h-8 w-24 rounded-lg" />
+            <Bone className="h-8 w-28 rounded-lg" />
+          </div>
+          <div className="grid gap-4 lg:grid-cols-12">
+            <SkeletonChart height={220} className="lg:col-span-8" />
+            <SkeletonPanel rows={4} className="lg:col-span-4" />
+          </div>
+        </LoadingRegion>
       </div>
     );
   }
@@ -167,6 +203,14 @@ function CompletedResults({
   downloadError: string | null;
   setDownloadError: (v: string | null) => void;
 }) {
+  useTrainerCompletionGuidance(runId, session);
+  useWorkflowPage({
+    instrument: "train",
+    formAsset: { kind: "run", id: runId },
+    requirement: null,
+    evidence: null,
+    observation: trainingObservation(session, runId),
+  });
   const research = !!session.research?.enabled;
   const { tab, setTab, allowed } = useResultsTab(research);
   const cp = checkpointView(session);
@@ -178,6 +222,41 @@ function CompletedResults({
   // The progress payload maps a succeeded database row to `done`. The download route serves the
   // model file either way, so the pilot also offers it if `succeeded` is ever returned directly.
   const canDownload = dataStatus === "done" || dataStatus === "succeeded";
+  const [searchParams] = useSearchParams();
+  const { user } = useAuth();
+  const overview = useOverviewRecord();
+  const originatingExperimentId = resolveInstrumentExperimentId({ search: searchParams, runId });
+  useEffect(() => {
+    if (canDownload && user?.id) void refreshOverview(user.id);
+  }, [canDownload, runId, user?.id]);
+  const existingBacktest = useMemo(() => {
+    const runs = overview.data?.runs ?? [];
+    return runs.find(
+      (r) =>
+        r.tool === "backtester" &&
+        r.status === "succeeded" &&
+        (r.links?.trainer_run_id === runId || r.links?.model_id === runId),
+    ) ?? null;
+  }, [overview.data?.runs, runId]);
+  const backtestHref = withExperimentDestination(
+    `/tools/backtester?modelRunId=${encodeURIComponent(runId)}`,
+    originatingExperimentId,
+  );
+  const existingBacktestHref = existingBacktest
+    ? withExperimentDestination(`/tools/backtester/runs/${encodeURIComponent(existingBacktest.id)}`, originatingExperimentId)
+    : null;
+  const analysisHref = withExperimentDestination(
+    `/tools/analysis?model=${encodeURIComponent(`trained:${runId}`)}`,
+    originatingExperimentId,
+  );
+  const improveHref = withExperimentDestination(
+    `/tools/improve?model=${encodeURIComponent(`trained:${runId}`)}&from=trainer`,
+    originatingExperimentId,
+  );
+  const deployHref = withExperimentDestination(
+    `/tools/deploy?trainingRunId=${encodeURIComponent(runId)}`,
+    originatingExperimentId,
+  );
   const exp = session.experiment;
 
   const onDownload = async () => {
@@ -224,25 +303,69 @@ function CompletedResults({
         </div>
         <nav aria-label="Run actions" className="flex flex-wrap items-center gap-x-4 gap-y-2">
           <TrainerResultsAssistance session={session} runId={runId} />
+          <UseAsCurrentResearch asset={{ kind: "run", id: runId }} />
           {canDownload ? (
-            <button type="button" onClick={() => void onDownload()} className={cx(link, "inline-flex items-center gap-1.5")}>
-              <Download className="h-3.5 w-3.5" aria-hidden /> Download model
-            </button>
+            <>
+              {existingBacktestHref ? (
+                <>
+                  <Link
+                    to={existingBacktestHref}
+                    className="inline-flex items-center rounded-md border border-white/20 bg-white/[0.06] px-2.5 py-1 text-[12.5px] font-medium text-[#FAFAFA] transition hover:border-white/35 hover:bg-white/[0.12]"
+                  >
+                    View backtest
+                  </Link>
+                  <Link to={backtestHref} className={link}>
+                    New backtest
+                  </Link>
+                </>
+              ) : (
+                <Link
+                  to={backtestHref}
+                  className="inline-flex items-center rounded-md border border-white/20 bg-white/[0.06] px-2.5 py-1 text-[12.5px] font-medium text-[#FAFAFA] transition hover:border-white/35 hover:bg-white/[0.12]"
+                >
+                  Backtest model
+                </Link>
+              )}
+              <Link to={analysisHref} className={link}>
+                Analyse model
+              </Link>
+              <Link to={improveHref} className={link}>
+                Improve model
+              </Link>
+              <Link to={deployHref} className={link}>
+                Deploy
+              </Link>
+              <button type="button" onClick={() => void onDownload()} className={cx(link, "inline-flex items-center gap-1.5")}>
+                <Download className="h-3.5 w-3.5" aria-hidden /> Download model
+              </button>
+            </>
           ) : null}
-          <Link to="/tools/trainer" className={link}>
+          <Link to={withExperimentDestination("/tools/trainer", originatingExperimentId)} className={link}>
             New training
           </Link>
+          <ExperimentAssign
+            placement="header"
+            kind="run"
+            assetId={runId}
+            experimentIds={overview.data?.runs.find((run) => run.id === runId)?.experiment_ids}
+            onChanged={() => {
+              if (user?.id) void refreshOverview(user.id);
+            }}
+          />
           <Link to="/tools/run-log/trainer" className={link}>
             Previous runs
           </Link>
         </nav>
       </header>
 
+      <ExperimentAssociatePanel runId={runId} knownExperimentId={originatingExperimentId} className="mt-3 mb-2" />
+
       {connection === "reconnecting" ? (
         <div className="mb-4 flex items-center gap-3 rounded-xl border border-amber-300/25 bg-amber-300/[0.05] px-4 py-3 text-[13.5px] text-amber-100/90">
           <WifiOff className="h-4 w-4 shrink-0" />
           <span className="flex-1">
-            Lost contact with the API ({failures} failed {failures === 1 ? "attempt" : "attempts"}). Showing the last update received.
+            Status could not be refreshed ({failures} failed {failures === 1 ? "attempt" : "attempts"}). Showing the last
+            confirmed progress — a failed poll does not mark training as failed. Run {runId}.
           </span>
           <button type="button" className="inline-flex items-center gap-1.5 text-[13px] text-[#FAFAFA]" onClick={refresh}>
             <RefreshCw className="h-3.5 w-3.5" /> Retry

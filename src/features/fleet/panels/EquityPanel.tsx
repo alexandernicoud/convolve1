@@ -6,6 +6,7 @@ import { useFleetDestinations } from "../destinations";
 import { FLEET_LINE_COLORS } from "@/components/dashboard/fleetPalette";
 import { axisProps, gridProps } from "@/components/viz/chartKit";
 import { SEMANTIC, VIZ } from "@/lib/viz/tokens";
+import { cn } from "@/lib/utils";
 import type { FleetPayload, FleetRange } from "../api";
 import { FLEET_RANGES } from "../api";
 import {
@@ -184,7 +185,7 @@ export function EquityPanel({
         ) : (
           <>
             <span className="flex items-center gap-1.5"><svg width="14" height="4"><line x1="0" y1="2" x2="14" y2="2" stroke={BASELINE_STROKE} strokeDasharray="4 3" /></svg>{inactive ? "inactive baseline" : "no valuations"}</span>
-            {inactive && mode !== "twr" ? <span className="flex items-center gap-1.5"><span className="h-2 w-2 rounded-full border border-[#8FB3E0]" />current state</span> : null}
+            {inactive && mode !== "twr" ? <span className="flex items-center gap-1.5"><span className={cn("h-2 w-2 rounded-full border", skin ? "border-[#A6ECC8]" : "border-[#8FB3E0]")} />current state</span> : null}
           </>
         )}
         {staleBands.length ? <span className="flex items-center gap-1.5"><span className="h-[3px] w-3 rounded-[1px] bg-[#FCD34D]/70" />stale mark</span> : null}

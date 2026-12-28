@@ -142,7 +142,7 @@ function CreditsSection({ credits, plans }: { credits: Loadable<CreditSummary>; 
             ? undefined
             : enforced
               ? "Your balance is held and charged by the server. Each run is charged once, when it is accepted."
-              : "Free beta: research runs are not charged. Ledger entries below still show allocations, rewards and any recorded activity."
+              : "Credit charging is off. Ledger entries below still show allocations, rewards and any recorded activity."
         }
         action={
           <Link to="/products#pricing" className="shrink-0 text-sm text-white/55 underline-offset-4 hover:text-white hover:underline">
@@ -158,9 +158,9 @@ function CreditsSection({ credits, plans }: { credits: Loadable<CreditSummary>; 
         )}
         {c && (
           <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-            <Stat label="Available" value={enforced ? c.balance.toLocaleString() : "—"} hint={enforced ? undefined : "Not charged yet"} />
+            <Stat label="Available credits" value={enforced ? c.balance.toLocaleString() : "—"} hint={enforced ? undefined : "Not charged yet"} />
             <Stat label="Allocated in total" value={c.totals.allocated.toLocaleString()} />
-            <Stat label="Used in total" value={c.totals.consumed.toLocaleString()} hint={c.totals.refunded ? `${c.totals.refunded} refunded` : undefined} />
+            <Stat label="Consumed credits" value={c.totals.consumed.toLocaleString()} hint={c.totals.refunded ? `${c.totals.refunded} refunded` : undefined} />
             <Stat label="Used, last 30 days" value={last30.toLocaleString()} />
           </div>
         )}
@@ -169,13 +169,17 @@ function CreditsSection({ credits, plans }: { credits: Loadable<CreditSummary>; 
       {c && (
         <Card
           title="Credit History"
-          description="Ledger of credits added, deducted and refunded. Free-beta compute usage is not billed and does not create charge rows."
+          description={
+            enforced
+              ? "Ledger of credits added, deducted and refunded."
+              : "Ledger of credits added, deducted and refunded. Compute usage is not billed while charging is off."
+          }
         >
           {txs.length === 0 ? (
             <Empty>
               {enforced
                 ? "No credit transactions yet. Allocations, run charges, refunds and rewards will appear here."
-                : "No credit transactions yet. During the free beta, runs are not charged. Rewards and allocations appear here when recorded."}
+                : "No credit transactions yet. Runs are not charged while credit enforcement is off. Rewards and allocations appear here when recorded."}
             </Empty>
           ) : (
             <>
@@ -201,7 +205,7 @@ function CreditsSection({ credits, plans }: { credits: Loadable<CreditSummary>; 
       {c && (
         <Card title="Credits used per day" description="Net credits used per day over the last 30 days (charges minus refunds).">
           {c.daily.every((d) => d.credits === 0) ? (
-            <Empty>{enforced ? "No charged usage in the last 30 days." : "No charged usage yet — free-beta runs do not appear here."}</Empty>
+            <Empty>{enforced ? "No charged usage in the last 30 days." : "No charged usage yet. Runs are not charged while credit enforcement is off."}</Empty>
           ) : (
             <BarChart
               label="Credits used per day"

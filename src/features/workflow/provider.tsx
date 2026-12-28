@@ -2,15 +2,20 @@
  * Persistent workflow provider for canonical research routes.
  * It owns context resolution. A page unmount clears only that page's registration.
  */
-import { useEffect, useMemo, useRef, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useSyncExternalStore, type ReactNode } from "react";
 import { useLocation } from "react-router-dom";
 import { create } from "zustand";
 import { useAuth } from "@/context/AuthContext";
 import { useRunsStore } from "@/state/runsStore";
 import { useGuidedPublication } from "@/features/workspace/guided";
 import { ensureOverview, useOverviewRecord } from "./overviewCache";
-import { WorkflowNext, WorkflowPhone, WorkflowStrip } from "./navigator";
-import { readStoredContext, writeStoredContext } from "./persistence";
+import { ConfigurationGuidanceController } from "./guidance/controller";
+import { GuidancePrompt } from "./guidance/GuidancePrompt";
+import { terminalMap, useGuidanceStore } from "./guidance/store";
+import { terminalDialog } from "./guidance/terminalView";
+import { pendingFromDraft, readObserved, readPending, reconcileObserved, rememberPending, researchDestination, shouldPersistRoute, writeObserved, writePending } from "./continuity";
+import { composeTerminal } from "./guidance/terminal";
+import { readStoredContext, subscribeWorkflowStorage, workflowStorageRevision, writeStoredContext } from "./persistence";
 import { idleWorkflow, resolveWorkflow } from "./resolve";
 import { registerSessionReset } from "@/session/lifecycle";
 import { notifyWorkflow, readWorkflow, writeWorkflow } from "./snapshot";
@@ -69,6 +74,8 @@ export function WorkflowProvider({ children }: { children: ReactNode }) {
   const runsById = useRunsStore((state) => state.runsById);
   const page = useWorkflowStore((state) => state.page);
   const written = useRef("");
+  const reconciled = useRef("");
+  const storedRevision = useSyncExternalStore(subscribeWorkflowStorage, workflowStorageRevision);
   const runs = useMemo(() => Object.values(runsById), [runsById]);
 
   const resolved = useMemo(() => {
@@ -86,19 +93,26 @@ export function WorkflowProvider({ children }: { children: ReactNode }) {
       runs,
       page,
     });
-  }, [active, accountId, pathname, search, overview, runs, page]);
+  }, [active, accountId, pathname, search, overview, runs, page, storedRevision]);
   writeWorkflow(resolved);
   useEffect(() => {
     notifyWorkflow();
   }, [resolved]);
 
+  const guidance = useGuidanceStore((state) => state.shown);
+  const terminal = useGuidanceStore((state) => state.shownTerminal);
+  const dismissTerminal = useGuidanceStore((state) => state.dismissTerminal);
   const publication = useMemo(
     () => ({
-      navigator: active ? <WorkflowStrip /> : null,
-      mobileIndicator: active ? <WorkflowPhone /> : null,
-      nextAction: active ? <WorkflowNext /> : null,
+      navigator: null,
+      mobileIndicator: null,
+      nextAction: null,
+      prompt: active && resolved.instrument !== "overview" && guidance && !terminal ? <GuidancePrompt /> : null,
+      dialog: active && accountId && terminal
+        ? terminalDialog(terminal, () => dismissTerminal(accountId, terminal.id))
+        : null,
     }),
-    [active],
+    [active, accountId, guidance, resolved.instrument, terminal, dismissTerminal],
   );
   useGuidedPublication(publication);
 
@@ -117,15 +131,67 @@ export function WorkflowProvider({ children }: { children: ReactNode }) {
       return;
     }
     if (resolved.context.selection === "route" && resolved.context.asset) {
-      const signature = `${accountId}:${resolved.context.asset.kind}:${resolved.context.asset.id}:${resolved.context.experimentId ?? ""}`;
+      const stored = readStoredContext(accountId);
+      const asset = resolved.context.asset;
+      if (!shouldPersistRoute({
+        stored: stored?.asset ?? null,
+        pathname,
+        search,
+        route: asset,
+      })) return;
+      const destination = researchDestination(pathname, search);
+      const signature = `${accountId}:${asset.kind}:${asset.id}:${resolved.context.experimentId ?? ""}:${destination ?? ""}`;
       if (written.current !== signature) {
         written.current = signature;
-        writeStoredContext(accountId, { asset: resolved.context.asset, experimentId: resolved.context.experimentId });
+        writeStoredContext(accountId, {
+          asset,
+          experimentId: resolved.context.experimentId,
+          destination,
+          selectedAt: Date.now(),
+        });
       }
     }
-  }, [active, accountId, resolved]);
+  }, [active, accountId, pathname, search, resolved]);
 
-  return children;
+  const acceptTerminal = useGuidanceStore((state) => state.acceptTerminal);
+  useEffect(() => {
+    if (!accountId || !active || overview.accountId !== accountId || !overview.data) return;
+    const observed = readObserved(accountId);
+    if (!observed.length) return;
+    const preferred = resolved.context.selection === "explicit" || resolved.context.selection === "route" ? resolved.context.asset?.id ?? null : null;
+    const key = `${accountId}:${preferred ?? ""}:${observed.map((item) => {
+      const row = overview.data?.runs.find((run) => run.id === item.runId);
+      return `${item.runId}:${row?.status ?? "missing"}`;
+    }).join("|")}`;
+    if (reconciled.current === key) return;
+    reconciled.current = key;
+    const result = reconcileObserved({
+      observed,
+      recorded: overview.data.runs.map((run) => ({
+        id: run.id,
+        status: run.status,
+        tool: run.tool,
+        route: run.route,
+        resumableFromEpoch: run.recovery?.resumable_from_epoch,
+      })),
+      acknowledged: terminalMap(accountId),
+      recordedReady: true,
+      preferredRunId: preferred,
+    });
+    if (JSON.stringify(result.stillActive) !== JSON.stringify(observed)) writeObserved(accountId, result.stillActive);
+    if (!result.milestone) return;
+    const event = composeTerminal(result.milestone, Date.now());
+    acceptTerminal(event);
+    const ref = pendingFromDraft(result.milestone, event.id, event.observedAt);
+    if (ref) writePending(accountId, rememberPending(readPending(accountId), ref));
+  }, [active, accountId, overview, resolved.context.asset, resolved.context.selection, acceptTerminal]);
+
+  return (
+    <>
+      <ConfigurationGuidanceController />
+      {children}
+    </>
+  );
 }
 
 registerSessionReset("workflow-context", () => {

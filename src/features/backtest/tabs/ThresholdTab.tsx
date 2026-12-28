@@ -5,7 +5,7 @@ import { axisLabel, axisProps, ChartFrame, ChartLoading, ChartPlaceholder, Chart
 import { fmtInt, fmtNum, fmtPct, isFiniteNum } from "@/lib/viz/format";
 import { SEMANTIC, SERIES, VIZ } from "@/lib/viz/tokens";
 import { useWorkspace } from "../BacktestWorkspace";
-import { Banner, fmtSignedPct, pctTick } from "../ui";
+import { Banner, fmtDrawdown, fmtSignedPct, pctTick } from "../ui";
 
 type SweepRow = {
   threshold: number;
@@ -22,7 +22,7 @@ const MULTIPLES: { key: keyof SweepRow; title: string; fmt: (v: unknown) => stri
   { key: "total_return", title: "Net total return", fmt: (v) => fmtSignedPct(v), tick: pctTick, ref: "zero" },
   { key: "label1_precision", title: "Label-1 precision (95% CI)", fmt: (v) => fmtPct(v), tick: pctTick, ref: "base" },
   { key: "executed_trades", title: "Executed trades", fmt: fmtInt, tick: (v) => fmtInt(v) },
-  { key: "max_drawdown", title: "Max drawdown", fmt: (v) => fmtPct(v), tick: pctTick },
+  { key: "max_drawdown", title: "Max drawdown", fmt: (v) => fmtDrawdown(v), tick: (v) => fmtDrawdown(v, 0) },
 ];
 
 export default function ThresholdTab() {
@@ -153,7 +153,7 @@ export default function ThresholdTab() {
                     <td className="px-3 py-1.5 text-white/45">{r.label1_precision_ci95 ? `${fmtPct(r.label1_precision_ci95[0], 0)}–${fmtPct(r.label1_precision_ci95[1], 0)}` : "—"}</td>
                     <td className="px-3 py-1.5">{fmtInt(r.executed_trades)}</td>
                     <td className="px-3 py-1.5">{fmtSignedPct(r.total_return)}</td>
-                    <td className="px-3 py-1.5">{fmtPct(r.max_drawdown)}</td>
+                    <td className="px-3 py-1.5">{fmtDrawdown(r.max_drawdown)}</td>
                   </tr>
                 ))}
               </tbody>

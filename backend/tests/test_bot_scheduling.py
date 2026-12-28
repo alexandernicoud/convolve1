@@ -119,6 +119,9 @@ def make_bot():
                 position_size_pct=50.0,
                 commission_pct=0.1,
                 slippage_pct=0.05,
+                chart_span_unit="months",
+                chart_span_count=6,
+                chart_type="candlestick",
                 created_at=ny("2026-05-01"),
             )
             bot = Bot(**{**fields, **kw})

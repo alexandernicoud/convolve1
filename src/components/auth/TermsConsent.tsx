@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { useAuth } from "@/context/AuthContext";
+import { WorkspaceRouteFallback } from "@/components/skeleton/Skeleton";
 import { fetchApi } from "@/lib/api";
 import { bindHandoff, clearHandoff, readHandoff, writeHandoff } from "@/session/handoff";
 import {
@@ -139,7 +140,9 @@ export function TermsGate({ children }: { children: ReactNode }) {
 
   // Account stays reachable so someone who declines can still export or delete their data.
   if (!user || state === "accepted" || pathname === "/account") return <>{children}</>;
-  if (state === "loading" || (state === "record" && !error)) return null;
+  if (state === "loading" || (state === "record" && !error)) {
+    return <WorkspaceRouteFallback label="Verifying workspace access" />;
+  }
 
   return (
     <div className="relative z-10 flex min-h-[calc(100vh-5rem)] items-start justify-center px-4 pb-16 pt-16">

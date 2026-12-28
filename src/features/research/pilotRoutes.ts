@@ -26,6 +26,7 @@ export function toCanonical(route: string): string {
   const rules: [RegExp, string][] = [
     [/^\/dashboard\/pilot$/, "/dashboard"],
     [/^\/dashboard\/bots\/([^/]+)$/, "/tools/deploy/bots/$1"],
+    [/^\/tools\/deploy\/bot\/([^/]+)$/, "/tools/deploy/bots/$1"],
     [/^\/dashboard\/bots$/, "/tools/deploy/fleet/bots"],
     [/^\/dashboard\/trade-history$/, "/tools/deploy/fleet/trades"],
     [/^\/tools\/deploy\/pilot(\/.*)?$/, "/tools/deploy$1"],

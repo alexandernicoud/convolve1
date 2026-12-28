@@ -108,19 +108,40 @@ def run_job(run_id: str, trainer=None) -> int:
         timings["queue_to_claim_seconds"] = round(claimed_at - float(job["requested_at"]), 2)
     try:
         config: Dict[str, Any] = dict(job.get("config") or {})
+        config["user_id"] = user_id
         dataset_id = str(job.get("dataset_id") or "")
         model_name = str(config.get("model_name") or "")
         if not model_name or Path(model_name).name != model_name:
             raise ValueError("model_name must be a plain file name")
         t_restore = time.perf_counter()
         restored = bool(dataset_id) and restore_dataset(dataset_id, user_id)
+        images = dataset_dir_for(dataset_id, user_id) / "images" if dataset_id else Path()
+        # Local research: on-disk datasets are authoritative. Do not fail a healthy local run
+        # because remote durable metadata is missing while the images directory is present.
+        if not restored and APP_PROFILE == "local" and dataset_id and images.is_dir():
+            restored = True
+            timings["dataset_local_disk"] = True
         timings["dataset_restore_seconds"] = round(time.perf_counter() - t_restore, 2)
         if not restored:
             raise FileNotFoundError(f"Dataset {dataset_id or '(none)'} could not be restored from storage")
-        images = dataset_dir_for(dataset_id, user_id) / "images"
         if not images.is_dir():
             raise FileNotFoundError(f"Dataset {dataset_id} has no images directory")
         config["folder_name"] = str(images)
+        val_dataset_id = str(config.get("validation_dataset_id") or "").strip()
+        if (config.get("validation_source") or "internal") == "external_dataset" and val_dataset_id:
+            t_val = time.perf_counter()
+            val_ok = restore_dataset(val_dataset_id, user_id)
+            val_images = dataset_dir_for(val_dataset_id, user_id) / "images"
+            if not val_ok and APP_PROFILE == "local" and val_images.is_dir():
+                val_ok = True
+            if not val_ok:
+                raise FileNotFoundError(
+                    f"Validation dataset {val_dataset_id} could not be restored from storage"
+                )
+            if not val_images.is_dir():
+                raise FileNotFoundError(f"Validation dataset {val_dataset_id} has no images directory")
+            config["validation_dataset_path"] = str(val_images)
+            timings["validation_dataset_restore_seconds"] = round(time.perf_counter() - t_val, 2)
 
         run_dir = run_dir_for(run_id, user_id)
         run_dir.mkdir(parents=True, exist_ok=True)

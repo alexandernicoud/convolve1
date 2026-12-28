@@ -1,15 +1,21 @@
-import { useState, type CSSProperties } from "react";
+import { useRef, useState, type CSSProperties } from "react";
 import { Link } from "react-router-dom";
-import { Plus, FlaskConical, Gift, Menu, User } from "lucide-react";
+import { Plus, FlaskConical, Gift, Menu } from "lucide-react";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { ExplainToggle } from "@/features/help/ExplainMode";
 import { useAssistance } from "@/features/assistance/store";
+import { ResumeTourControl } from "@/features/onboarding/ResumeTourControl";
+import { isTourPaused } from "@/features/onboarding/model";
+import { useOnboardingStore } from "@/features/onboarding/store";
+import { StartResearchDialog } from "@/features/research/StartResearchDialog";
 import { EARN_HREF } from "@/features/beta/model";
 import { ConvolveMark } from "@/components/brand/ConvolveMark";
 import { ResizeHandle } from "@/components/layout/ResizeHandle";
 import { HEADER_HEIGHT, headerMetrics, setHeaderHeight, useWorkspaceSize } from "@/components/layout/workspaceSize";
 import { useWideLayout } from "@/features/workspace/responsive";
 import { cn } from "@/lib/utils";
+import { AccountMenu } from "./AccountMenu";
+import { NotificationCenter } from "@/features/notifications/NotificationCenter";
 
 type Props = {
   /** Pipeline / workspace title (defaults to dashboard overview) */
@@ -25,9 +31,12 @@ export function DashboardTopBar({ title = "Overview", className, assistance = fa
   const wide = useWideLayout();
   const open = useAssistance((s) => s.open);
   const toggle = useAssistance((s) => s.toggle);
+  const tourPaused = useOnboardingStore((s) => s.view !== "tour" && isTourPaused(s.server));
   const m = headerMetrics(headerHeight);
   const [resizing, setResizing] = useState(false);
   const [menu, setMenu] = useState(false);
+  const [startResearchOpen, setStartResearchOpen] = useState(false);
+  const startResearchBtnRef = useRef<HTMLButtonElement>(null);
   const btn: CSSProperties = { height: m.button, fontSize: m.buttonFont };
   const icon: CSSProperties = { width: m.icon, height: m.icon };
 
@@ -61,6 +70,7 @@ export function DashboardTopBar({ title = "Overview", className, assistance = fa
         </h1>
       </div>
       <div className="hidden shrink-0 items-center xl:flex" style={{ gap: m.gap }}>
+        <ResumeTourControl variant="header" style={btn} />
         {assistance ? (
           <button
             type="button"
@@ -75,16 +85,8 @@ export function DashboardTopBar({ title = "Overview", className, assistance = fa
           </button>
         ) : null}
         <ExplainToggle style={{ height: m.button, fontSize: Math.max(11, m.buttonFont - 2) }} iconSize={m.icon - 2} />
-        <Link
-          to="/account"
-          title="Account and settings"
-          aria-label="Account"
-          style={btn}
-          className="convolve-btn-glow inline-flex items-center gap-2 rounded-lg border border-white/25 bg-white/[0.04] px-3 font-sans font-semibold text-white transition hover:border-white/40 hover:bg-white/[0.08] sm:px-4"
-        >
-          <User style={icon} aria-hidden />
-          <span className="hidden sm:inline">Account</span>
-        </Link>
+        <NotificationCenter triggerStyle={btn} iconStyle={icon} />
+        <AccountMenu density="header" triggerStyle={btn} />
         <Link
           to={EARN_HREF}
           title="Earn bonus credits: answer the feedback questionnaire or cite Convolve"
@@ -98,36 +100,49 @@ export function DashboardTopBar({ title = "Overview", className, assistance = fa
           to="/tools/deploy"
           title="Create a paper-trading bot from one of your models (simulated trades, no real orders)"
           style={btn}
-          className="convolve-btn-glow accent-btn hidden items-center gap-2 rounded-lg px-4 md:inline-flex font-sans font-semibold shadow-[0_0_24px_rgba(255,255,255,0.12)] transition sm:px-5"
+          className="convolve-btn-glow hidden items-center gap-2 rounded-lg border border-white/25 bg-white/[0.04] px-4 md:inline-flex font-sans font-semibold text-white transition hover:border-white/40 hover:bg-white/[0.08] sm:px-5"
         >
           <Plus style={icon} strokeWidth={2.5} aria-hidden />
           Launch Bot
         </Link>
-        <Link
-          to="/tools/generator"
-          title="Start a research workflow: generate labelled training charts"
+        <button
+          ref={startResearchBtnRef}
+          type="button"
+          data-tour="start-research"
+          onClick={() => setStartResearchOpen(true)}
+          title="Start a guided or independent experiment, resume existing research, or open a standalone instrument"
           aria-label="Start Research"
+          aria-haspopup="dialog"
+          aria-expanded={startResearchOpen}
           style={btn}
           className="convolve-btn-glow accent-btn inline-flex items-center gap-2 rounded-lg px-3 font-sans font-semibold transition sm:px-4"
         >
           <FlaskConical style={icon} aria-hidden />
           <span className="hidden sm:inline">Start Research</span>
-        </Link>
+        </button>
       </div>
-      <div className="xl:hidden">
+      <div className="flex shrink-0 items-center gap-1.5 xl:hidden">
+        <NotificationCenter compact />
         <button
           type="button"
-          aria-label="Header actions"
+          aria-label={tourPaused ? "Header actions (paused tour available)" : "Header actions"}
           aria-expanded={menu}
           onClick={() => setMenu(true)}
-          className="inline-flex h-11 w-11 items-center justify-center rounded-lg border border-white/25 text-white"
+          className="relative inline-flex h-11 w-11 items-center justify-center rounded-lg border border-white/25 text-white"
         >
           <Menu className="h-5 w-5" aria-hidden />
+          {tourPaused ? (
+            <span
+              className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-[#A6ECC8]"
+              aria-hidden
+            />
+          ) : null}
         </button>
         <Sheet open={menu} onOpenChange={setMenu}>
           <SheetContent side="bottom" className="max-h-[85dvh] overflow-y-auto rounded-t-2xl border-white/15 bg-[#0a0a0a] px-3 pb-[calc(1rem+env(safe-area-inset-bottom))] pt-14 text-white">
             <SheetTitle className="px-3 pb-2 text-[14px] font-semibold text-white">Actions</SheetTitle>
             <div className="flex flex-col gap-1">
+              <ResumeTourControl variant="sheet" onAction={() => setMenu(false)} />
               {assistance ? (
                 <button
                   type="button"
@@ -145,22 +160,39 @@ export function DashboardTopBar({ title = "Overview", className, assistance = fa
               <div className="px-1" data-explain-ui>
                 <ExplainToggle className="min-h-11 w-full justify-start px-2 text-[15px]" iconSize={18} />
               </div>
-              <Link to="/account" className="flex min-h-11 items-center rounded-xl px-3 text-[15px]" onClick={() => setMenu(false)}>
-                Account
-              </Link>
+              <div className="px-1 py-1">
+                <AccountMenu
+                  density="sheet"
+                  side="top"
+                  align="start"
+                  triggerClassName="min-h-11 w-full justify-start gap-3 rounded-xl border-0 bg-transparent px-2 shadow-none"
+                />
+              </div>
               <Link to={EARN_HREF} className="flex min-h-11 items-center rounded-xl px-3 text-[15px]" onClick={() => setMenu(false)}>
                 Earn
               </Link>
               <Link to="/tools/deploy" className="flex min-h-11 items-center rounded-xl px-3 text-[15px]" onClick={() => setMenu(false)}>
                 Launch Bot
               </Link>
-              <Link to="/tools/generator" className="flex min-h-11 items-center rounded-xl px-3 text-[15px]" onClick={() => setMenu(false)}>
+              <button
+                type="button"
+                className="flex min-h-11 items-center rounded-xl bg-[#FAFAFA] px-3 text-left text-[15px] font-semibold text-[#050505]"
+                onClick={() => {
+                  setMenu(false);
+                  setStartResearchOpen(true);
+                }}
+              >
                 Start Research
-              </Link>
+              </button>
             </div>
           </SheetContent>
         </Sheet>
       </div>
+      <StartResearchDialog
+        open={startResearchOpen}
+        onOpenChange={setStartResearchOpen}
+        returnFocusRef={startResearchBtnRef}
+      />
       {wide ? (
         <ResizeHandle
           axis="y"

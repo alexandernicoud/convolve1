@@ -36,6 +36,11 @@ export function CommandAssistance() {
       topics: TOPICS,
       findings: [],
       recommendations: [],
+      researchRef: {
+        tool: "overview",
+        page: "other",
+        label: "Overview",
+      },
     }),
     [],
   );

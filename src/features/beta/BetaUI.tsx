@@ -2,13 +2,14 @@ import { useEffect, useState } from "react";
 import { fetchApi } from "@/lib/api";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { ArrowRight, Gift, Info, MessageSquare, X } from "lucide-react";
-import { useCreditsStore } from "@/state/creditsStore";
+import { clearStaleToolOperations, useCreditsStore } from "@/state/creditsStore";
 import { useIsAdmin } from "@/features/admin/useIsAdmin";
 import {
   EARN_HREF,
   MARKET_DATA_MESSAGE,
   betaLimitLines,
   betaToolForPath,
+  isClosedBeta,
   usesMarketData,
   type BetaLimits,
   type FoundingOffer,
@@ -94,33 +95,45 @@ function shortOffer(offer: FoundingOffer | null): string | null {
   return offer?.open ? `Founding members: ${offer.percent}% off the first paid month at launch.` : null;
 }
 
-/** Dashboard: free beta, nothing charged, founding offer. */
+/** Dashboard: accurate closed-beta status and limits. */
 export function BetaBanner() {
   const { beta, offer } = useBetaInfo();
   if (!beta) return null;
+  const closed = isClosedBeta(beta);
+  const starterCredits = beta.initial_beta_credits ?? 100;
+  const charging = Boolean(beta.charging_enabled);
   return (
     <div className="mx-2.5 mb-2 flex shrink-0 flex-wrap gap-2">
       <BetaStrip title={offer?.open ? foundingOfferText(offer) : undefined} className="w-full sm:w-fit sm:max-w-full">
-        <span className="text-white">Free during the public beta</span>
-        <span className="text-white/45"> · No charges · Fair-use limits</span>
+        <span className="text-white">{closed ? "Closed beta" : "Commercial"}</span>
+        <span className="text-white/45">
+          {closed
+            ? ` · ${starterCredits} research credits on admission · Workload limits enforced`
+            : charging
+              ? " · Commercial credit policy · Workload limits from your plan"
+              : " · Checkout unavailable · Charging is off"}
+        </span>
         {shortOffer(offer) && <span className="hidden text-[#a6ecc8] md:inline"> · {shortOffer(offer)}</span>}
-      </BetaStrip>
-      <BetaStrip pill="Earn" to={EARN_HREF} linkLabel="Earn credits" className="w-full sm:w-fit sm:max-w-full">
-        <span className="text-white">Beta users can be ambassadors too</span>
-        <span className="text-white/45"> · Invite friends, answer the questionnaire, cite Convolve</span>
       </BetaStrip>
     </div>
   );
 }
 
-/** Public pages (home, sign-up): the beta is free; the founding offer when its window is open. */
+/** Public pages (home, sign-up): accurate closed-beta note. */
 export function BetaOfferNote({ className = "" }: { className?: string }) {
   const { beta, offer } = useBetaInfo();
   if (!beta && !offer?.open) return null;
+  const starterCredits = beta?.initial_beta_credits ?? 100;
   return (
     <BetaStrip title={offer?.open ? foundingOfferText(offer) : undefined} className={`w-fit max-w-full ${className}`}>
-      <span className="text-white">Free public beta</span>
-      <span className="text-white/45"> · No charges</span>
+      <span className="text-white">{isClosedBeta(beta) ? "Closed beta" : "Create an account"}</span>
+      <span className="text-white/45">
+        {isClosedBeta(beta)
+          ? ` · ${starterCredits} starter credits upon admission`
+          : beta?.checkout_enabled
+            ? " · Paid plans require an explicit purchase"
+            : " · Checkout is not available yet"}
+      </span>
     </BetaStrip>
   );
 }
@@ -205,7 +218,23 @@ export function BetaLimitsList({ beta }: { beta: BetaLimits }) {
   );
 }
 
-/** A run start refused: beta limit (422), duplicate (409), daily or queue limit (429), busy (503), questionnaire (403). */
+/** A run start refused: beta limit (422), duplicate/conflict (409), daily or queue limit (429), busy (503), questionnaire (403). */
+function runHrefForTool(tool: string | undefined, runId: string): string {
+  const id = encodeURIComponent(runId);
+  switch (tool) {
+    case "trainer":
+      return `/tools/trainer/runs/${id}`;
+    case "training-chart-generator":
+      return `/tools/generator/runs/${id}`;
+    case "labeling-optimizer":
+      return `/tools/optimizer/run/${id}`;
+    case "backtester":
+      return `/tools/backtester/runs/${id}`;
+    default:
+      return "/tools/run-log";
+  }
+}
+
 export function RunRefusedModal() {
   const navigate = useNavigate();
   const refusal = useCreditsStore((s) => s.refusal);
@@ -214,6 +243,10 @@ export function RunRefusedModal() {
   const go = (to: string) => {
     close();
     navigate(to);
+  };
+  const prepareFresh = () => {
+    if (refusal.tool) clearStaleToolOperations(refusal.tool);
+    close();
   };
   return (
     <div className="fixed inset-0 z-[300] flex items-center justify-center p-4">
@@ -255,7 +288,10 @@ export function RunRefusedModal() {
             <Gift className="h-5 w-5 shrink-0 text-[#a6ecc8]" aria-hidden />
             <span className="text-[13px] leading-snug text-white/80">
               <span className="font-medium text-white">Earn bonus credits while you wait.</span> Invite friends as an ambassador, cite
-              Convolve or answer the questionnaire. Credits are saved for the full launch.
+              Convolve or answer the questionnaire.
+              {useCreditsStore.getState().beta?.charging_enabled
+                ? " Bonus credits are added to your balance when the reward is recorded."
+                : " Bonus credits are saved while charging is off."}
             </span>
           </button>
         )}
@@ -269,14 +305,34 @@ export function RunRefusedModal() {
             >
               Answer now (3 min, +5 credits)
             </button>
+          ) : refusal.allowFreshRetry ? (
+            <>
+              <button
+                type="button"
+                autoFocus
+                onClick={prepareFresh}
+                className="inline-flex flex-1 items-center justify-center rounded-xl accent-btn convolve-press px-4 py-3 text-sm font-semibold transition hover:bg-white/90"
+              >
+                Allow new submission
+              </button>
+              {refusal.runId ? (
+                <button
+                  type="button"
+                  onClick={() => go(runHrefForTool(refusal.tool, refusal.runId!))}
+                  className="inline-flex flex-1 items-center justify-center rounded-xl border border-white/15 px-4 py-3 text-sm font-medium text-white/85 transition hover:bg-white/10"
+                >
+                  Inspect existing run
+                </button>
+              ) : null}
+            </>
           ) : (
             <button
               type="button"
               autoFocus
-              onClick={() => go(refusal.contact ? "/contact" : refusal.runId ? "/tools/run-log" : BETA_LIMITS_HREF)}
+              onClick={() => go(refusal.contact ? "/contact" : refusal.runId ? runHrefForTool(refusal.tool, refusal.runId) : BETA_LIMITS_HREF)}
               className="inline-flex flex-1 items-center justify-center rounded-xl accent-btn convolve-press px-4 py-3 text-sm font-semibold  transition hover:bg-white/90"
             >
-              {refusal.contact ? "Contact us" : refusal.runId ? "View runs" : "See beta limits"}
+              {refusal.contact ? "Contact us" : refusal.runId ? "Inspect existing run" : "See beta limits"}
             </button>
           )}
           <button

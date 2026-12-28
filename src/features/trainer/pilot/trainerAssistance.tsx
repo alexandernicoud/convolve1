@@ -17,6 +17,7 @@ import { modelHealth } from "@/features/trainer/health";
 import { recommendedExperiment } from "@/features/trainer/improveRecommendation";
 import { STAGE_DETAIL, STAGE_LABEL, patienceUsed, stageOf } from "@/features/trainer/lib";
 import { selectionName } from "@/features/trainer/evaluation";
+import { epochField } from "@/features/trainer/epochFields";
 import {
   ASV_SHORT,
   METHODOLOGY_COPY,
@@ -165,6 +166,21 @@ function buildConfig(s: TrainerConfigState): AssistanceContext {
     ]),
     findings,
     recommendations: [],
+    researchRef: {
+      tool: "trainer",
+      page: "configuration",
+      label: `Trainer · ${dataset}`,
+      dataset_id: s.trainingDataset?.dataset_id || null,
+      config_draft: {
+        methodology,
+        model_name: s.config.model_name || null,
+        folder_name: s.config.folder_name || null,
+        validation_source: s.opts.validation_source,
+        validation_dataset_id: s.opts.validation_dataset_id || null,
+        research_retention: s.opts.research_retention,
+        validation_errors: messages,
+      },
+    },
   };
 }
 
@@ -297,6 +313,13 @@ function buildCompleted(session: TrainingSession, runId: string): AssistanceCont
     findings: active,
     passed: passed.map(healthCard),
     recommendations: recommendationFor(session, runId, all),
+    researchRef: {
+      tool: "trainer",
+      page: "completed",
+      label: `Trainer · ${name}`,
+      training_run_id: runId,
+      dataset_id: session.dataset?.id || null,
+    },
   };
 }
 
@@ -352,7 +375,7 @@ function buildLive(runId: string, data: TrainerProgressResponse, connection: Con
   if (history.length && best != null) {
     const row = history.find((item) => item.epoch === best);
     const criterion = session?.selection_metric?.name ?? "val_loss";
-    const raw = row ? (row as Record<string, unknown>)[criterion] : undefined;
+    const raw = row ? epochField(row, criterion) : undefined;
     const value = typeof raw === "number" && Number.isFinite(raw) ? formatEpochMetric(criterion, raw) : null;
     findings.push({
       id: "provisional",
@@ -389,6 +412,13 @@ function buildLive(runId: string, data: TrainerProgressResponse, connection: Con
     topics: recordedTopics(LIVE_TOPICS, recordedEconomicTopics(session)),
     findings,
     recommendations: [],
+    researchRef: {
+      tool: "trainer",
+      page: "live",
+      label: `Trainer · ${name}`,
+      training_run_id: runId,
+      dataset_id: session?.dataset?.id || null,
+    },
   };
 }
 

@@ -21,3 +21,8 @@ __pycache__
 .ruff_cache
 alembic.ini.bak
 *_scratch*.db
+# First-model chart-image masters are too large for the API image; serve via durable storage.
+shared/first_model/datasets
+shared/first_model/_work
+shared/first_model/manifests
+

@@ -62,14 +62,22 @@ def record_equity_snapshot(
     market_data: Optional[pd.DataFrame],
     bot_run_id: Optional[str],
 ) -> BotEquitySnapshot:
-    total, realized, unrealized = compute_equity_and_unrealized(db, bot, market_data)
+    from app.services.paper_engine import portfolio_state
+
+    st = portfolio_state(db, bot, market_data)
     snap = BotEquitySnapshot(
         id=str(uuid.uuid4()),
         bot_id=bot.id,
         as_of=datetime.now(timezone.utc),
-        total_equity=total,
-        realized_pnl=realized,
-        unrealized_pnl=unrealized,
+        total_equity=st.current_equity,
+        realized_pnl=st.realized_pnl,
+        unrealized_pnl=st.unrealized_pnl,
+        cash_balance=st.current_cash,
+        reserved_cash=st.reserved_cash,
+        open_market_value=st.open_market_value,
+        gross_exposure_pct=st.gross_exposure_pct,
+        open_positions_count=st.open_positions_count,
+        pending_entries_count=st.pending_entries_count,
         bot_run_id=bot_run_id,
     )
     db.add(snap)

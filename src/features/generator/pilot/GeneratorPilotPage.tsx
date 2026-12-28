@@ -17,9 +17,16 @@ import { MetricStrip } from "@/features/workspace/metrics";
 import { WorkspaceInfo } from "@/features/workspace/info";
 import { ConfigColumns, configPageClass, workspaceSurface } from "@/features/workspace/layout";
 import { closeAssistance, configAssistance, GeneratorAssistance } from "./generatorAssistance";
+import { DatasetPreviewPanel, FinalReviewDatasetSummary } from "./DatasetPreviewPanel";
+import { resolveNaturalDistribution } from "../datasetPreview";
 import { FindingCards } from "./FindingCards";
+import { useConfigurationGuidance } from "@/features/workflow/guidance/controller";
 import { useWorkflowPage } from "@/features/workflow/provider";
+import { FixtureMonitor, usePreviewOffer, useTerminalPreview } from "@/features/workflow/guidance/preview";
 import { WorkflowCue } from "@/features/workflow/navigator";
+import { ExperimentSelector } from "@/features/review/components/ExperimentSelector";
+import { ExperimentContextBar } from "@/features/research/laboratory";
+import { OperationConflictNotice, SubmissionUncertainty } from "@/features/reliability";
 
 const PILOT = "/tools/generator";
 const link = "text-[13px] text-[#FAFAFA]/55 transition hover:text-[#FAFAFA]";
@@ -38,42 +45,85 @@ function pct(fraction: number): string {
   return `${Number((fraction * 100).toFixed(2))}%`;
 }
 
-function GenerateActions({ form, blocking }: { form: ReturnType<typeof useGeneratorForm>; blocking: string[] }) {
+function GenerateActions({
+  form,
+  blocking,
+}: {
+  form: ReturnType<typeof useGeneratorForm>;
+  blocking: { field: string; message: string }[];
+}) {
   return (
     <>
-      {blocking.length && !form.reviewing ? (
-        <p className="mb-2 text-[13px] text-[#FAFAFA]/55">{blocking.length === 1 ? "One field still needs a value." : `${blocking.length} fields still need a value.`}</p>
-      ) : form.estimate?.ok ? (
-        <p className="mb-2 text-[13px] text-[#FAFAFA]/70">
-          {form.estimate.fulfilled ? "The requested size fits the available history." : "The requested size does not fit. The estimate above is what these settings can write."}
-        </p>
-      ) : (
-        <p className="mb-2 text-[13px] text-[#FAFAFA]/55">{form.estimateLoading ? "Checking market data…" : "Add a symbol to estimate the dataset from market data."}</p>
-      )}
+      <div className="mb-3">
+        <ExperimentSelector
+          value={form.experimentFolderId}
+          onChange={form.setExperimentFolderId}
+          sourceRefs={
+            form.transfer?.values.runId
+              ? [{ kind: "run", asset_id: form.transfer.values.runId }]
+              : undefined
+          }
+        />
+      </div>
+      <div className="mb-3 space-y-2 empty:hidden">
+        <SubmissionUncertainty tool="training-chart-generator" resultsPath={resultsPath} />
+        <OperationConflictNotice
+          conflict={form.operationConflict}
+          existingRunHref={form.operationConflict?.existingRunId ? resultsPath(form.operationConflict.existingRunId) : null}
+          onRetryFresh={() => void form.handleGenerate(true)}
+          onDismiss={form.clearOperationConflict}
+          busy={form.starting}
+        />
+      </div>
       {form.reviewing ? (
-        <button
-          type="button"
-          disabled={form.starting}
-          onClick={() => void form.handleGenerate()}
-          className="flex min-h-11 w-full items-center justify-center gap-2 rounded-full bg-[#FAFAFA] px-4 py-2.5 text-[14px] font-semibold text-black disabled:opacity-50"
-        >
-          {form.starting ? "Starting…" : <>Generate dataset <RunCost tool="training-chart-generator" params={form.pricingParams} /></>}
-        </button>
+        <FinalReviewDatasetSummary
+          estimate={form.estimate}
+          previewState={form.previewState}
+          requestedTotal={form.requestedTotal}
+          balanceMode={form.config.balanceMode}
+          onEditSettings={() => form.setReviewing(false)}
+        />
+      ) : blocking.length ? (
+        <p className="mb-2 text-[13px] text-[#FAFAFA]/55">{blocking.length === 1 ? "One field still needs a value." : `${blocking.length} fields still need a value.`}</p>
+      ) : form.previewState.status === "ready" && form.estimate?.ok ? (
+        <p className="mb-2 text-[13px] text-[#FAFAFA]/70">
+          {form.estimate.fulfilled
+            ? "The requested size fits the available history."
+            : "The requested size does not fit. The preview above shows what these settings can write."}
+        </p>
+      ) : form.previewState.status === "unavailable" ? (
+        <p className="mb-2 text-[13px] text-[#FAFAFA]/60">Preview unavailable. You can still review and generate using these settings.</p>
       ) : (
-        <button
-          type="button"
-          onClick={() => {
-            if (blocking.length) {
-              form.revealErrors(form.errors);
-              return;
-            }
-            form.setReviewing(true);
-          }}
-          className="min-h-11 w-full rounded-full bg-[#FAFAFA] px-4 py-2.5 text-[14px] font-semibold text-black"
-        >
-          Review dataset
-        </button>
+        <p className="mb-2 text-[13px] text-[#FAFAFA]/55">
+          {form.estimateLoading ? "Evaluating market data…" : "Add a symbol to preview natural labels from market data."}
+        </p>
       )}
+      <div data-tour="gen-run">
+        {form.reviewing ? (
+          <button
+            type="button"
+            disabled={form.starting}
+            onClick={() => void form.handleGenerate()}
+            className="flex min-h-11 w-full items-center justify-center gap-2 rounded-full bg-[#FAFAFA] px-4 py-2.5 text-[14px] font-semibold text-black disabled:opacity-50"
+          >
+            {form.starting ? "Starting…" : <>Generate dataset <RunCost tool="training-chart-generator" params={form.pricingParams} /></>}
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={() => {
+              if (blocking.length) {
+                form.revealErrors(form.errors);
+                return;
+              }
+              form.setReviewing(true);
+            }}
+            className="min-h-11 w-full rounded-full bg-[#FAFAFA] px-4 py-2.5 text-[14px] font-semibold text-black"
+          >
+            Review dataset
+          </button>
+        )}
+      </div>
       <RunCostHint tool="training-chart-generator" params={form.pricingParams} className="mt-2 text-center" />
     </>
   );
@@ -86,6 +136,39 @@ export function GeneratorPilot() {
     formAsset: null,
     requirement: form.selectedSymbols.length ? null : { label: "Choose a market instrument." },
     evidence: null,
+  });
+  const labelingPct = (value: number) => (Number.isFinite(value) ? `${(value * 100).toFixed(2)}%` : "not set");
+  const preview = usePreviewOffer("generator");
+  const terminalPreview = useTerminalPreview("generator");
+  useConfigurationGuidance(terminalPreview ?? preview ?? {
+    active: !form.reviewing && !form.starting,
+    items: form.selectedSymbols.length
+      ? [
+          {
+            id: "generator.labeling",
+            instrument: "generate",
+            contextKey: `${form.selectedSymbols.join(",")}:${form.config.horizonBars}:${form.config.takeProfitFraction}:${form.config.stopLossFraction}`,
+            priority: 4,
+            purpose: "State the labeling rule currently on the form.",
+            headline: "These settings label the charts",
+            explanation: `Take-profit ${labelingPct(form.config.takeProfitFraction)}, stop-loss ${labelingPct(form.config.stopLossFraction)}, and a horizon of ${Number.isFinite(form.config.horizonBars) ? form.config.horizonBars : "unset"} bars are the rule on this form. They are not a recommended optimum.`,
+            primaryLabel: "Review the labeling rule",
+            primaryTarget: "gen-horizon",
+          },
+        ]
+      : [
+          {
+            id: "generator.market",
+            instrument: "generate",
+            contextKey: "no-symbol",
+            priority: 1,
+            purpose: "A dataset needs a market.",
+            headline: "Choose a market",
+            explanation: "The dataset is built from the symbols, dates and chart settings on this form. No symbol is selected yet, and opening this page does not generate a dataset.",
+            primaryLabel: "Choose a symbol",
+            primaryTarget: "gen-symbols",
+          },
+        ],
   });
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const issues = form.health?.filter((finding) => finding.severity !== "ok") ?? [];
@@ -108,15 +191,35 @@ export function GeneratorPilot() {
     onTarget: goTo,
   });
 
-  const estimateValue = form.estimate?.ok
+  const plannedReady = form.previewState.plannedCurrent && Boolean(form.estimate?.ok);
+  const naturalReady = form.previewState.naturalCurrent && Boolean(form.estimate?.ok);
+  const naturalInfo = naturalReady && form.estimate ? resolveNaturalDistribution(form.estimate) : null;
+  const estimateValue = plannedReady && form.estimate
     ? form.estimate.final_total.toLocaleString()
     : form.estimateLoading
       ? "…"
       : "—";
   const requestedLabel = form.requestedTotal > 0 ? `${form.requestedTotal.toLocaleString()} requested` : "Add a symbol";
+  const naturalMetricValue =
+    naturalInfo && naturalInfo.label1Pct != null
+      ? `${naturalInfo.label1Pct.toFixed(1)}%`
+      : form.estimateLoading
+        ? "…"
+        : "—";
+  const naturalMetricNote = naturalInfo
+    ? naturalInfo.eligible > 0
+      ? `${naturalInfo.label1.toLocaleString()} of ${naturalInfo.eligible.toLocaleString()} natural`
+      : "0 eligible observations"
+    : form.previewState.status === "unavailable"
+      ? "Preview unavailable"
+      : form.previewState.status === "stale"
+        ? "Recalculating…"
+        : "Waiting for market data";
 
   return (
     <div className={`${configPageClass} font-sans text-[#FAFAFA]`}>
+      {preview ? <FixtureMonitor /> : null}
+      <ExperimentContextBar experimentFolderId={form.experimentFolderId || null} className="mb-3" />
       <nav aria-label="Generator links" className="mb-4 flex shrink-0 justify-end">
         <Link to="/tools/run-log/training-chart-generator" className={link}>
           Previous runs
@@ -128,8 +231,8 @@ export function GeneratorPilot() {
         <MetricStrip
           label="Generation estimate"
           metrics={[
-                { id: "charts", label: "Estimated charts", value: estimateValue, note: requestedLabel, emphasis: form.estimate?.ok, unavailable: form.estimate?.ok ? undefined : "pending" },
-            { id: "classes", label: "Class estimate", value: form.estimate?.ok ? `${form.estimate.final_label0.toLocaleString()} / ${form.estimate.final_label1.toLocaleString()}` : "—", note: form.estimate?.ok ? "Label 0 / label 1, not yet written" : "Waiting for market data", unavailable: form.estimate?.ok ? undefined : "pending" },
+            { id: "charts", label: "Planned charts", value: estimateValue, note: requestedLabel, emphasis: plannedReady, unavailable: plannedReady ? undefined : "pending" },
+            { id: "natural-l1", label: "Natural Label 1", value: naturalMetricValue, note: naturalMetricNote, emphasis: Boolean(naturalInfo && naturalInfo.eligible > 0), unavailable: naturalInfo && naturalInfo.eligible > 0 ? undefined : "pending" },
             { id: "symbols", label: "Symbols", value: String(form.selectedSymbols.length), note: form.selectedSymbols.slice(0, 4).join(", ") || "None selected" },
             { id: "image", label: "Image", value: `${form.config.imageDimension} px`, note: form.config.useCandles ? "Candlestick" : "Line" },
             { id: "end", label: "Dataset end", value: form.effectiveEndIso || "—", note: form.volumeMode === "by_period" ? "Fixed period" : "Fixed size" },
@@ -163,6 +266,7 @@ export function GeneratorPilot() {
 
           <ConfigSection
             id="gen-market"
+            tour="gen-assets"
             index="01"
             title="Market data"
             description="Each symbol is a listed ticker. The run downloads that symbol’s prices for the window below."
@@ -184,6 +288,7 @@ export function GeneratorPilot() {
 
           <ConfigSection
             id="gen-window"
+            tour="gen-window"
             index="02"
             title="Dataset window"
             description="Choose a target size, or a calendar period. The end date is the newest price the labels may use."
@@ -196,7 +301,7 @@ export function GeneratorPilot() {
             <SegmentedControl
               ariaLabel="Dataset size mode"
               value={form.volumeMode}
-              onChange={form.setVolumeMode}
+              onChange={(v) => form.setVolumeMode(v)}
               options={[
                 ["by_charts", "Fixed size"],
                 ["by_period", "Fixed period"],
@@ -318,6 +423,7 @@ export function GeneratorPilot() {
 
           <ConfigSection
             id="gen-chart"
+            tour="gen-labeling"
             index="03"
             title="Chart and labels"
             description="The image is the network input. The horizon, take-profit and stop-loss decide the label."
@@ -327,7 +433,7 @@ export function GeneratorPilot() {
               </WorkspaceInfo>
             }
           >
-            <div data-field="datasetName">
+            <div data-field="datasetName" data-tour="gen-name">
               <label htmlFor={FIELD_IDS.datasetName} className={fieldLabel}>
                 Dataset name
               </label>
@@ -357,7 +463,7 @@ export function GeneratorPilot() {
                   <option value="line">Line</option>
                 </select>
               </label>
-              <label className="block">
+              <label className="block" data-tour="gen-timeframe">
                 <span className={fieldLabel}>Timeframe</span>
                 <select
                   className={fieldClass}
@@ -369,7 +475,7 @@ export function GeneratorPilot() {
                   <option value="1mo">Monthly</option>
                 </select>
               </label>
-              <label className="block">
+              <label className="block" data-tour="gen-lookback">
                 <span className={fieldLabel}>Chart history</span>
                 <select
                   className={fieldClass}
@@ -515,10 +621,20 @@ export function GeneratorPilot() {
             </div>
           ) : null}
         </div>}
-        overview={<div className="space-y-4">
-          <section className={`${workspaceSurface} p-4`} aria-label="Dataset overview">
+        overview={<div className="space-y-3">
+          <div data-tour="gen-preview">
+            <DatasetPreviewPanel
+              estimate={form.estimate}
+              previewState={form.previewState}
+              error={form.estimateError}
+              symbolCount={form.selectedSymbols.length}
+              requestedTotal={form.requestedTotal}
+              onRefresh={form.refreshEstimate}
+            />
+          </div>
+          <section className={`${workspaceSurface} p-4`} aria-label="Dataset preview">
             <ChartPreview form={form} />
-            <div className="mt-4">
+            <div className="mt-3.5 border-t border-white/[0.06] pt-3.5">
               <LabelRuleSimulator
                 className="!border-0 !bg-transparent !p-0"
                 horizonBars={form.config.horizonBars}
@@ -529,7 +645,7 @@ export function GeneratorPilot() {
                 timeframe={form.config.timeframe}
                 useCandles={form.config.useCandles}
               />
-              <p className="mt-2 text-[12.5px] text-[#FAFAFA]/55">Illustration of the selected thresholds. Not a recorded price path.</p>
+              <p className="mt-1.5 text-[12px] text-[#FAFAFA]/50">Illustrative threshold geometry — not a recorded historical price path.</p>
             </div>
           </section>
         </div>}
@@ -544,45 +660,36 @@ function ChartPreview({ form }: { form: ReturnType<typeof useGeneratorForm> }) {
     <div>
       <div className="mb-2 flex items-baseline justify-between gap-3">
         <h2 className="text-[13px] font-medium text-[#FAFAFA]">
-          Training image
-          <span className="ml-2 font-normal text-[#FAFAFA]/45">{form.previewSymbol || "no symbol"}</span>
+          Training chart preview
+          <span className="ml-2 font-normal text-[#FAFAFA]/45">{form.previewSymbol || "no symbol selected"}</span>
         </h2>
         {form.previewLoading ? <span className="text-[12px] text-[#FAFAFA]/45">Updating…</span> : null}
       </div>
       {!form.previewSymbol ? (
-        <p className="rounded-lg border border-[#2E2E2E] px-3 py-6 text-center text-[13px] text-[#FAFAFA]/50">Add a symbol to render one chart with these settings.</p>
+        <p className="rounded-lg border border-dashed border-[#2E2E2E] bg-[#080808] px-3 py-5 text-center text-[12.5px] text-[#FAFAFA]/50">Add a symbol to preview a rendered training chart with these settings.</p>
       ) : form.previewError && !form.preview?.ok ? (
-        <p className="rounded-lg border border-amber-300/25 bg-amber-300/[0.05] px-3 py-3 text-[13px] text-amber-100/90">{form.previewError}</p>
+        <p className="rounded-lg border border-amber-300/25 bg-amber-300/[0.05] px-3 py-3 text-[12.5px] text-amber-100/90">{form.previewError}</p>
       ) : form.preview?.ok && form.preview.image ? (
         <div>
-          <div
-            className="flex justify-center rounded-lg border border-[#2E2E2E] p-3"
-            style={{
-              backgroundImage:
-                "linear-gradient(45deg, #d4d4d4 25%, transparent 25%), linear-gradient(-45deg, #d4d4d4 25%, transparent 25%), linear-gradient(45deg, transparent 75%, #d4d4d4 75%), linear-gradient(-45deg, transparent 75%, #d4d4d4 75%)",
-              backgroundSize: "16px 16px",
-              backgroundPosition: "0 0, 0 8px, 8px -8px, -8px 0",
-              backgroundColor: "#f0f0f0",
-            }}
-          >
+          <div className="flex justify-center rounded-lg border border-[#2E2E2E] bg-[#050505] p-3">
             <img
               src={form.preview.image}
               alt={`Training image for ${form.preview.symbol ?? form.previewSymbol}`}
               width={dim}
               height={dim}
-              className="h-auto w-full"
-              style={{ maxWidth: Math.min(dim, 320), aspectRatio: "1 / 1" }}
+              className="h-auto w-full rounded"
+              style={{ maxWidth: Math.min(dim, 300), aspectRatio: "1 / 1" }}
             />
           </div>
-          <p className="mt-2 text-[12.5px] text-[#FAFAFA]/70">
+          <p className="mt-2 font-digits text-[12px] tabular-nums text-[#FAFAFA]/65">
             Label {form.preview.label ?? "—"}
-            {form.preview.label === 1 ? " · take profit first" : form.preview.hit === "SL" ? " · stop loss first" : ""}
+            {form.preview.label === 1 ? " · take profit reached first" : form.preview.hit === "SL" ? " · stop loss reached first" : ""}
             {form.preview.window_start ? ` · ${form.preview.window_start} → ${form.preview.window_end}` : ""}
           </p>
         </div>
       ) : (
-        <p className="rounded-lg border border-[#2E2E2E] px-3 py-6 text-center text-[13px] text-[#FAFAFA]/50">
-          {form.previewLoading ? "Rendering one chart…" : "No preview yet."}
+        <p className="rounded-lg border border-dashed border-[#2E2E2E] bg-[#080808] px-3 py-5 text-center text-[12.5px] text-[#FAFAFA]/50">
+          {form.previewLoading ? "Rendering sample chart…" : "Preview will appear once market data is checked."}
         </p>
       )}
     </div>

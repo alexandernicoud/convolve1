@@ -7,10 +7,12 @@ import { fmtInt, fmtNum, fmtPct, MISSING } from "@/lib/viz/format";
 import { VARIANT_COPY } from "./variants";
 import { changeLines, experimentTitle, resultCopy } from "./workspace";
 import { workspaceSurface } from "@/features/workspace";
+import { withExperimentDestination } from "@/features/research/laboratory";
 import { delta, RestoreButton, VerdictBadge } from "./ImproveParts";
 import { useImproveNav } from "./improveNav";
 
-const anchorLink = (runId: string, home: string) => `${home}?model=${encodeURIComponent(`trained:${runId}`)}&anchor=self`;
+const anchorLink = (runId: string, home: string, experimentFolderId?: string | null) =>
+  withExperimentDestination(`${home}?model=${encodeURIComponent(`trained:${runId}`)}&anchor=self`, experimentFolderId);
 
 export function RunningCard({ e, pilot = false }: { e: ImproveExperiment; pilot?: boolean }) {
   const { train } = useImproveNav();
@@ -42,6 +44,7 @@ export function ExperimentCard({
   onRepeat,
   busy,
   pilot = false,
+  experimentFolderId = null,
 }: {
   e: ImproveExperiment;
   ws: ImproveSession;
@@ -50,6 +53,7 @@ export function ExperimentCard({
   onRepeat: (() => void) | null;
   busy: boolean;
   pilot?: boolean;
+  experimentFolderId?: string | null;
 }) {
   const { home, train } = useImproveNav();
   const [open, setOpen] = useState(false);
@@ -206,8 +210,27 @@ export function ExperimentCard({
             </button>
           ) : null}
           {e.group === "archived" ? <RestoreButton runId={e.run_id} onDone={onDone} /> : null}
+          {e.group === "kept" || awaiting ? (
+            <>
+              <Link
+                className={btnSm}
+                to={withExperimentDestination(`/tools/backtester?modelRunId=${encodeURIComponent(e.run_id)}`, experimentFolderId)}
+              >
+                Backtest improved model
+              </Link>
+              <Link
+                className={btnSm}
+                to={withExperimentDestination(`/tools/analysis?model=${encodeURIComponent(`trained:${e.run_id}`)}`, experimentFolderId)}
+              >
+                Analyse
+              </Link>
+              <Link className={btnSm} to={withExperimentDestination(train(e.run_id), experimentFolderId)}>
+                Training run
+              </Link>
+            </>
+          ) : null}
           {e.group === "kept" ? (
-            <Link className={btnSm} to={anchorLink(e.run_id, home)} title="Opens a new session in which this kept model is the fixed original">
+            <Link className={btnSm} to={anchorLink(e.run_id, home, experimentFolderId)} title="Opens a new session in which this kept model is the fixed original">
               Start new session with this model
             </Link>
           ) : null}
@@ -229,6 +252,7 @@ export function ExperimentCard({
 }
 
 function Detail({ e, a }: { e: ImproveExperiment; a: ImproveMetrics | null }) {
+  const { train } = useImproveNav();
   const m = e.metrics;
   const v = e.verdict;
   const rows: [string, string, string, React.ReactNode][] = [

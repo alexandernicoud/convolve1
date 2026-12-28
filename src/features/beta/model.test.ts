@@ -76,6 +76,10 @@ test("run refusals get an explanation, never a purchase prompt", () => {
   assert.equal(runRefusal(422, [{ loc: ["body"], msg: "bad" }]), null);
 
   assert.equal(runRefusal(409, { code: "duplicate_submission", message: "m", run_id: "r1" })?.runId, "r1");
+  const mismatch = runRefusal(409, { code: "operation_payload_mismatch", message: "Already used.", run_id: "r2" }, "trainer");
+  assert.equal(mismatch?.runId, "r2");
+  assert.equal(mismatch?.allowFreshRetry, true);
+  assert.equal(mismatch?.tool, "trainer");
   assert.equal(runRefusal(409, { code: "something_else" }), null);
 
   assert.equal(runRefusal(429, { code: "daily_limit", message: "m" })?.title, "Daily limit reached");

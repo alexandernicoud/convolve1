@@ -1,36 +1,91 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { botsApi, dashboardApi, internalModelsApi, reviewApi, Bot, InternalModel, ReviewRun } from "@/lib/api";
+import {
+  botsApi,
+  internalModelsApi,
+  paperWalletApi,
+  reviewApi,
+  type Bot,
+  type DeployCapabilities,
+  type DeployPreflight,
+  type ExperimentFolder,
+  type InternalModel,
+  type PaperWalletSummary,
+  type PolicyCompatibilityReport,
+  type ReviewDataset,
+  type ReviewModel,
+  type ReviewRun,
+} from "@/lib/api";
 import { candidatesLast, lifecycleSuffix } from "@/lib/modelLifecycle";
 import { stageUpload } from "@/lib/directUpload";
-import { getPaperWalletUsd } from "@/lib/portfolioWallet";
 import { requestRunCredits, chargeRunCredits } from "@/state/creditsStore";
 import { backtestAdvice, backtestTitle, thresholdChangeNote } from "@/features/deploy/backtestAdvice";
 import { DeployPilotForm } from "@/features/deploy/pilot/DeployPilotForm";
+import {
+  assessDeploymentReadiness,
+  assessExecutionPolicyCompatibility,
+  buildBacktestEvidenceRows,
+  buildModelResearchProfile,
+  summarizeEvaluationEvidence,
+} from "@/features/deploy/readiness";
 import { IANA_TIMEZONES, SPAN_UNITS, TIMEFRAMES, compatibilityChecks, isTimeframe, libraryKey, libraryLabel, type Timeframe } from "@/features/deploy/shared";
+import { ExperimentContextBar, parseExperimentId } from "@/features/research/laboratory";
+
+const DEFAULT_SYMBOL = "";
+const DEFAULT_TIMEFRAME: Timeframe = "1d";
+const DEFAULT_IMG_SIZE = 224;
+const DEFAULT_TP_PCT = "2";
+const DEFAULT_SL_PCT = "2";
+const DEFAULT_HORIZON = "5";
+const DEFAULT_THRESHOLD = 0.5;
 
 export default function Deploy({ pilot = false }: { pilot?: boolean } = {}) {
   const [searchParams] = useSearchParams();
-  const wantedRun = searchParams.get("trainingRunId");
+  const wantedRun = searchParams.get("trainingRunId") || searchParams.get("modelRunId");
   const wantedModel = searchParams.get("modelId");
-  const [modelSource, setModelSource] = useState<"library" | "upload">(wantedRun || wantedModel ? "library" : "upload");
+  const wantedBacktest = searchParams.get("backtestRunId");
+  const experimentFolderId =
+    parseExperimentId(searchParams.get("experiment")) ||
+    parseExperimentId(searchParams.get("experiment_folder_id"));
+
+  // D1: Library-first by default; local .keras upload stays available as a secondary workflow.
+  const [modelSource, setModelSource] = useState<"library" | "upload">("library");
   const [library, setLibrary] = useState<InternalModel[] | null>(null);
   const [libraryError, setLibraryError] = useState<string | null>(null);
-  const [selectedKey, setSelectedKey] = useState<string>(wantedRun ? `run:${wantedRun}` : wantedModel ? `model:${wantedModel}` : "");
+  const [reviewModels, setReviewModels] = useState<ReviewModel[]>([]);
+  const [reviewDatasets, setReviewDatasets] = useState<ReviewDataset[]>([]);
+  const [experiments, setExperiments] = useState<ExperimentFolder[]>([]);
+  const [capabilities, setCapabilities] = useState<DeployCapabilities | null>(null);
+  const [selectedKey, setSelectedKey] = useState<string>(
+    wantedRun ? `run:${wantedRun}` : wantedModel ? `model:${wantedModel}` : "",
+  );
   const [backtests, setBacktests] = useState<ReviewRun[] | null>(null);
-  const [backtestId, setBacktestId] = useState("");
+  const [backtestId, setBacktestId] = useState(wantedBacktest ?? "");
+  const [acknowledgePolicyMismatch, setAcknowledgePolicyMismatch] = useState(false);
   const [name, setName] = useState("");
-  const [symbol, setSymbol] = useState("AAPL");
-  const [confidenceThreshold, setConfidenceThreshold] = useState(0.5);
-  const [imgSize, setImgSize] = useState(224);
-  const [timeframe, setTimeframe] = useState<Timeframe>("1d");
-  const [tpPct, setTpPct] = useState("2");
-  const [slPct, setSlPct] = useState("2");
+  const [symbol, setSymbol] = useState(DEFAULT_SYMBOL);
+  const [confidenceThreshold, setConfidenceThreshold] = useState(DEFAULT_THRESHOLD);
+  const [imgSize, setImgSize] = useState(DEFAULT_IMG_SIZE);
+  const [timeframe, setTimeframe] = useState<Timeframe>(DEFAULT_TIMEFRAME);
+  const [chartType, setChartType] = useState<"candlestick" | "line">("candlestick");
+  const [chartSpanUnit, setChartSpanUnit] = useState<string>("");
+  const [chartSpanCount, setChartSpanCount] = useState<string>("");
+  const [preflight, setPreflight] = useState<DeployPreflight | null>(null);
+  const [checkingInstrument, setCheckingInstrument] = useState(false);
+  const [tpPct, setTpPct] = useState(DEFAULT_TP_PCT);
+  const [slPct, setSlPct] = useState(DEFAULT_SL_PCT);
   const [runTime, setRunTime] = useState("22:00");
   const [timezone, setTimezone] = useState("America/New_York");
   const [startingCapital, setStartingCapital] = useState("10000");
-  const [horizonDays, setHorizonDays] = useState("5");
+  const [horizonDays, setHorizonDays] = useState(DEFAULT_HORIZON);
   const [positionSizePct, setPositionSizePct] = useState("10");
+  const [positionPolicy, setPositionPolicy] = useState<"single_position_per_symbol" | "multiple_positions_per_symbol">("single_position_per_symbol");
+  const [maxConcurrentPositions, setMaxConcurrentPositions] = useState("10");
+  const [maxGrossExposurePct, setMaxGrossExposurePct] = useState("100");
+  const [maxPositionsPerSymbol, setMaxPositionsPerSymbol] = useState("");
+  const [policyCompat, setPolicyCompat] = useState<PolicyCompatibilityReport | null>(null);
+  const [policyCompatError, setPolicyCompatError] = useState<string | null>(null);
+  const [policyCompatNonce, setPolicyCompatNonce] = useState(0);
   const [commissionPct, setCommissionPct] = useState("0.1");
   const [slippagePct, setSlippagePct] = useState("0.05");
   const [runtimeDays, setRuntimeDays] = useState("");
@@ -40,23 +95,46 @@ export default function Deploy({ pilot = false }: { pilot?: boolean } = {}) {
   const [error, setError] = useState<string | null>(null);
   const [successBot, setSuccessBot] = useState<Bot | null>(null);
   const [reviewing, setReviewing] = useState(false);
-  const [deployAvailable, setDeployAvailable] = useState<number | null>(null);
+  const [walletSummary, setWalletSummary] = useState<PaperWalletSummary | null>(null);
+  const [walletLoading, setWalletLoading] = useState(true);
+  const [walletError, setWalletError] = useState<string | null>(null);
+  const [deployIdempotencyKey, setDeployIdempotencyKey] = useState<string>(() =>
+    typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+      ? `deploy-${crypto.randomUUID()}`
+      : `deploy-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+  );
   const reviewRef = useRef<HTMLElement>(null);
+
+  const refreshWallet = async () => {
+    setWalletLoading(true);
+    setWalletError(null);
+    try {
+      const summary = await paperWalletApi.getSummary();
+      setWalletSummary(summary);
+    } catch (e) {
+      setWalletError(e instanceof Error ? e.message : "Paper wallet unavailable");
+      setWalletSummary(null);
+    } finally {
+      setWalletLoading(false);
+    }
+  };
 
   useEffect(() => {
     let cancelled = false;
     void (async () => {
       try {
-        const [list, bundle] = await Promise.all([botsApi.listBots(), dashboardApi.getBundle()]);
+        const [summary, caps] = await Promise.all([
+          paperWalletApi.getSummary().catch((e) => {
+            if (!cancelled) setWalletError(e instanceof Error ? e.message : "Paper wallet unavailable");
+            return null;
+          }),
+          botsApi.getCapabilities().catch(() => null),
+        ]);
         if (cancelled) return;
-        const allocated = list
-          .filter((b) => (b.lifecycle_state ?? "active") !== "archived")
-          .reduce((s, b) => s + (b.starting_capital ?? 0), 0);
-        const fb = Math.max((bundle.overview.total_starting_capital ?? 0) * 2, 100_000);
-        const wallet = getPaperWalletUsd(fb);
-        setDeployAvailable(Math.max(0, wallet - allocated));
-      } catch {
-        if (!cancelled) setDeployAvailable(null);
+        setCapabilities(caps);
+        setWalletSummary(summary);
+      } finally {
+        if (!cancelled) setWalletLoading(false);
       }
     })();
     return () => {
@@ -64,75 +142,457 @@ export default function Deploy({ pilot = false }: { pilot?: boolean } = {}) {
     };
   }, []);
 
-  const libraryRequested = useRef(false);
+  const instrumentCurrency = useMemo(
+    () => (preflight?.instrument?.currency || "").trim().toUpperCase(),
+    [preflight],
+  );
+  const activeWalletCompartment = useMemo(
+    () => walletSummary?.compartments.find((c) => c.currency === instrumentCurrency) ?? null,
+    [walletSummary, instrumentCurrency],
+  );
+  const deployAvailable = walletSummary
+    ? (activeWalletCompartment ? activeWalletCompartment.unallocated_cash : 0)
+    : null;
+  const walletState: "loading" | "ready" | "uninitialized" | "unavailable" | "reconciliation_error" = useMemo(() => {
+    if (walletLoading && !walletSummary) return "loading";
+    if (walletError || !walletSummary) return "unavailable";
+    if (!walletSummary.reconciliation.reconciled) return "reconciliation_error";
+    if (!activeWalletCompartment || (!activeWalletCompartment.initialized && activeWalletCompartment.unallocated_cash <= 0)) {
+      return "uninitialized";
+    }
+    return "ready";
+  }, [walletLoading, walletSummary, walletError, activeWalletCompartment]);
+
   useEffect(() => {
-    if (modelSource !== "library" || libraryRequested.current) return;
-    libraryRequested.current = true;
     let cancelled = false;
     internalModelsApi.list().then(
       (res) => {
         if (cancelled) return;
         const usable = candidatesLast(res.models.filter((m) => !m.archived));
         setLibrary(usable);
-        setSelectedKey((k) => k || (usable.length ? libraryKey(usable[0]) : ""));
+        // Never silently select or substitute another model: resolve ONLY explicit URL context if provided.
+        if (wantedRun || wantedModel) {
+          const exact = usable.find((m) =>
+            wantedRun
+              ? m.training_run_id === wantedRun || m.model_id === wantedRun
+              : m.model_id === wantedModel || m.training_run_id === wantedModel,
+          );
+          if (exact) setSelectedKey(libraryKey(exact));
+        }
       },
-      (e) => !cancelled && setLibraryError(e instanceof Error ? e.message : "Could not load the model library"),
+      (e) => {
+        if (cancelled) return;
+        if (e instanceof DOMException && e.name === "AbortError") return;
+        setLibraryError(e instanceof Error ? e.message : "Could not load the model library");
+      },
     );
     reviewApi.getOverview().then(
-      (o) => !cancelled && setBacktests(o.runs.filter((r) => r.tool === "backtester" && r.status === "succeeded")),
-      () => !cancelled && setBacktests([]),
+      (o) => {
+        if (cancelled) return;
+        setBacktests(o.runs.filter((r) => r.tool === "backtester" && r.status === "succeeded"));
+        setReviewModels(o.models ?? []);
+        setReviewDatasets(o.datasets ?? []);
+        setExperiments(o.experiments ?? []);
+      },
+      () => {
+        if (cancelled) return;
+        setBacktests([]);
+      },
     );
     return () => {
       cancelled = true;
-      libraryRequested.current = false;
     };
-  }, [modelSource]);
+  }, [wantedRun, wantedModel]);
 
-  const selectedModel = useMemo(() => library?.find((m) => libraryKey(m) === selectedKey) ?? null, [library, selectedKey]);
+  const selectedModel = useMemo(
+    () => library?.find((m) => libraryKey(m) === selectedKey) ?? null,
+    [library, selectedKey],
+  );
+
+  const selectedReviewModel = useMemo(() => {
+    if (!selectedModel) return null;
+    return (
+      reviewModels.find((rm) =>
+        selectedModel.kind === "trained" && selectedModel.training_run_id
+          ? rm.training_run_id === selectedModel.training_run_id || rm.id === selectedModel.training_run_id
+          : rm.id === selectedModel.model_id,
+      ) ?? null
+    );
+  }, [reviewModels, selectedModel]);
+
+  const modelExperimentNames = useMemo(() => {
+    const ids = selectedReviewModel?.experiment_ids ?? [];
+    if (!ids.length) return [];
+    const byId = new Map(experiments.map((e) => [e.id, e.name]));
+    return ids.map((id) => byId.get(id)).filter((n): n is string => Boolean(n));
+  }, [selectedReviewModel, experiments]);
 
   const modelBacktests = useMemo(() => {
     if (!selectedModel || !backtests) return [];
     return backtests.filter((r) =>
       selectedModel.kind === "trained"
-        ? r.links?.trainer_run_id === selectedModel.training_run_id
+        ? r.links?.trainer_run_id === selectedModel.training_run_id ||
+          (selectedModel.model_id && r.links?.model_id === selectedModel.model_id)
         : r.links?.model_id === selectedModel.model_id,
     );
   }, [selectedModel, backtests]);
 
-  useEffect(() => {
-    if (backtestId && !modelBacktests.some((r) => r.id === backtestId)) setBacktestId("");
-  }, [modelBacktests, backtestId]);
+  const evidenceRows = useMemo(() => buildBacktestEvidenceRows(modelBacktests), [modelBacktests]);
 
-  // The bot should see the same chart the model was trained on: bar size, window, horizon and exits.
   useEffect(() => {
-    if (!selectedModel) return;
-    if (isTimeframe(selectedModel.timeframe)) setTimeframe(selectedModel.timeframe);
-    if (selectedModel.horizon_bars && selectedModel.horizon_bars > 0) setHorizonDays(String(selectedModel.horizon_bars));
-    if (selectedModel.take_profit_fraction && selectedModel.take_profit_fraction > 0)
-      setTpPct(String(+(selectedModel.take_profit_fraction * 100).toFixed(2)));
-    if (selectedModel.stop_loss_fraction && selectedModel.stop_loss_fraction > 0)
-      setSlPct(String(+(selectedModel.stop_loss_fraction * 100).toFixed(2)));
-    if (selectedModel.image_dimension && [128, 224, 256, 512].includes(selectedModel.image_dimension))
-      setImgSize(selectedModel.image_dimension);
-  }, [selectedModel]);
+    // Wait until the library model and completed backtests have loaded. Clearing earlier
+    // drops an informing backtestRunId before its recorded run can be matched.
+    if (!backtestId) {
+      if (
+        wantedBacktest &&
+        backtests != null &&
+        selectedModel &&
+        modelBacktests.some((r) => r.id === wantedBacktest)
+      ) {
+        setBacktestId(wantedBacktest);
+      }
+      return;
+    }
+    if (backtests == null || !selectedModel) return;
+    if (!modelBacktests.some((r) => r.id === backtestId)) {
+      setBacktestId("");
+      setAcknowledgePolicyMismatch(false);
+    }
+  }, [backtests, selectedModel, modelBacktests, backtestId, wantedBacktest]);
 
-  const chartSpan = useMemo(() => {
+  useEffect(() => {
+    setAcknowledgePolicyMismatch(false);
+  }, [backtestId, selectedKey, modelSource]);
+
+  const inheritedInformingBacktestRef = useRef<string | null>(null);
+
+  // Changing the selected model must invalidate stale inherited parameters & evaluation evidence.
+  const prevModelIdentityRef = useRef<string | null>(null);
+  useEffect(() => {
+    const currentIdentity = modelSource === "library" ? selectedKey : `upload:${modelFile?.name ?? ""}`;
+    const changed = prevModelIdentityRef.current !== null && prevModelIdentityRef.current !== currentIdentity;
+    prevModelIdentityRef.current = currentIdentity;
+
+    if (changed) {
+      inheritedInformingBacktestRef.current = null;
+      setBacktestId(wantedBacktest && currentIdentity === (wantedRun ? `run:${wantedRun}` : wantedModel ? `model:${wantedModel}` : "") ? wantedBacktest : "");
+      setAcknowledgePolicyMismatch(false);
+      setConfidenceThreshold(DEFAULT_THRESHOLD);
+      setReviewing(false);
+      setError(null);
+      setSuccessBot(null);
+    }
+
+    if (modelSource !== "library" || !selectedModel) {
+      if (changed) {
+        setSymbol(DEFAULT_SYMBOL);
+        setTimeframe(DEFAULT_TIMEFRAME);
+        setImgSize(DEFAULT_IMG_SIZE);
+        setChartType("candlestick");
+        setChartSpanUnit("");
+        setChartSpanCount("");
+        setPreflight(null);
+        setTpPct(DEFAULT_TP_PCT);
+        setSlPct(DEFAULT_SL_PCT);
+        setHorizonDays(DEFAULT_HORIZON);
+      }
+      return;
+    }
+
+    // Populate strictly from recorded model metadata; reset unrecorded fields cleanly instead of keeping stale values.
+    const firstSymbol = (selectedModel.symbols ?? "")
+      .toUpperCase()
+      .split(/[\s,;]+/)
+      .map((s) => s.trim())
+      .filter(Boolean)[0];
+    setSymbol(firstSymbol ?? DEFAULT_SYMBOL);
+    setTimeframe(isTimeframe(selectedModel.timeframe) ? selectedModel.timeframe : DEFAULT_TIMEFRAME);
+    // An informing backtest owns recorded execution exits after inheritance.
+    // Later model-metadata refreshes must not overwrite those recorded values.
+    if (!inheritedInformingBacktestRef.current) {
+      setHorizonDays(
+        selectedModel.horizon_bars && selectedModel.horizon_bars > 0
+          ? String(selectedModel.horizon_bars)
+          : DEFAULT_HORIZON,
+      );
+      setTpPct(
+        selectedModel.take_profit_fraction && selectedModel.take_profit_fraction > 0
+          ? String(+(selectedModel.take_profit_fraction * 100).toFixed(2))
+          : DEFAULT_TP_PCT,
+      );
+      setSlPct(
+        selectedModel.stop_loss_fraction && selectedModel.stop_loss_fraction > 0
+          ? String(+(selectedModel.stop_loss_fraction * 100).toFixed(2))
+          : DEFAULT_SL_PCT,
+      );
+    }
+    setImgSize(
+      selectedModel.image_dimension && [128, 224, 256, 512].includes(selectedModel.image_dimension)
+        ? selectedModel.image_dimension
+        : DEFAULT_IMG_SIZE,
+    );
+    const recUnit = selectedModel.timespan_unit?.toLowerCase();
+    const recCount = Number(selectedModel.timespan_count);
+    if (recUnit && SPAN_UNITS.includes(recUnit) && Number.isInteger(recCount) && recCount > 0) {
+      setChartSpanUnit(recUnit);
+      setChartSpanCount(String(recCount));
+    } else {
+      setChartSpanUnit("");
+      setChartSpanCount("");
+    }
+    setChartType("candlestick");
+    setPreflight(null);
+  }, [modelSource, selectedKey, selectedModel, modelFile, wantedBacktest, wantedRun, wantedModel]);
+
+  const recordedChartSpan = useMemo(() => {
     if (modelSource !== "library" || !selectedModel) return null;
     const unit = selectedModel.timespan_unit?.toLowerCase();
     const count = Number(selectedModel.timespan_count);
     return unit && SPAN_UNITS.includes(unit) && Number.isInteger(count) && count > 0 ? { unit, count } : null;
   }, [modelSource, selectedModel]);
 
+  const chartSpan = useMemo(() => {
+    const unit = chartSpanUnit.trim().toLowerCase();
+    const count = Number(chartSpanCount);
+    if (unit && SPAN_UNITS.includes(unit) && Number.isInteger(count) && count > 0) {
+      return { unit, count };
+    }
+    return null;
+  }, [chartSpanUnit, chartSpanCount]);
+
+  const chartSpanSource: "provenance" | "manual" | "missing" = useMemo(() => {
+    if (!chartSpan) return "missing";
+    if (
+      recordedChartSpan &&
+      recordedChartSpan.unit === chartSpan.unit &&
+      recordedChartSpan.count === chartSpan.count
+    ) {
+      return "provenance";
+    }
+    return "manual";
+  }, [chartSpan, recordedChartSpan]);
+
+  // Passive Deploy preflight (never triggers an external market-data download on its own).
+  useEffect(() => {
+    let cancelled = false;
+    const sym = symbol.trim().toUpperCase();
+    const timer = window.setTimeout(() => {
+      botsApi
+        .getPreflight({
+          symbol: sym || undefined,
+          timeframe,
+          source_model_id: modelSource === "library" && selectedModel?.kind !== "trained" ? selectedModel?.model_id : undefined,
+          source_training_run_id:
+            modelSource === "library" && selectedModel?.kind === "trained" ? selectedModel?.training_run_id : undefined,
+          chart_type: chartType,
+          chart_span_unit: chartSpan?.unit ?? undefined,
+          chart_span_count: chartSpan?.count ?? undefined,
+          img_size: imgSize,
+          resolve_live: false,
+        })
+        .then((res) => {
+          if (cancelled) return;
+          setPreflight(res);
+          // Authoritative provenance recovery: if Trainer/Generator metadata recorded chart type or span, adopt it when unset.
+          if (res.model_input.field_sources.chart_type === "provenance" && (res.model_input.chart_type === "line" || res.model_input.chart_type === "candlestick")) {
+            setChartType(res.model_input.chart_type);
+          }
+          if (
+            !chartSpanUnit &&
+            !chartSpanCount &&
+            res.model_input.field_sources.lookback === "provenance" &&
+            res.model_input.lookback_unit &&
+            res.model_input.lookback_count
+          ) {
+            setChartSpanUnit(res.model_input.lookback_unit);
+            setChartSpanCount(String(res.model_input.lookback_count));
+          }
+        })
+        .catch(() => {
+          if (!cancelled) setPreflight(null);
+        });
+    }, 180);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [symbol, timeframe, modelSource, selectedModel, chartType, chartSpan, imgSize, chartSpanUnit, chartSpanCount]);
+
+  const verifyInstrument = async () => {
+    const sym = symbol.trim().toUpperCase();
+    if (!sym) return;
+    setCheckingInstrument(true);
+    try {
+      const res = await botsApi.getPreflight({
+        symbol: sym,
+        timeframe,
+        source_model_id: modelSource === "library" && selectedModel?.kind !== "trained" ? selectedModel?.model_id : undefined,
+        source_training_run_id:
+          modelSource === "library" && selectedModel?.kind === "trained" ? selectedModel?.training_run_id : undefined,
+        chart_type: chartType,
+        chart_span_unit: chartSpan?.unit ?? undefined,
+        chart_span_count: chartSpan?.count ?? undefined,
+        img_size: imgSize,
+        resolve_live: true,
+      });
+      setPreflight(res);
+      const exchangeTz = res.instrument?.exchange_timezone?.trim();
+      if (exchangeTz) setTimezone(exchangeTz);
+    } catch {
+      // Leave current preflight state intact
+    } finally {
+      setCheckingInstrument(false);
+    }
+  };
+
+  const selectedEvidenceRow = useMemo(
+    () => (backtestId ? evidenceRows.find((r) => r.runId === backtestId) ?? null : null),
+    [backtestId, evidenceRows],
+  );
+
+  const policyAssessment = useMemo(
+    () => assessExecutionPolicyCompatibility(selectedEvidenceRow, positionPolicy),
+    [selectedEvidenceRow, positionPolicy],
+  );
+
+  // Fetch canonical 20-dimension Backtester compatibility whenever an informing backtest is selected.
+  useEffect(() => {
+    if (!backtestId) {
+      setPolicyCompat(null);
+      setPolicyCompatError(null);
+      return;
+    }
+    let cancelled = false;
+    setPolicyCompatError(null);
+    const effConc = positionPolicy === "single_position_per_symbol" ? 1 : (Number(maxConcurrentPositions) || 10);
+    const effExp = parseFloat(String(maxGrossExposurePct).replace(",", ".")) || 100;
+    const effSymCap =
+      positionPolicy === "single_position_per_symbol"
+        ? 1
+        : maxPositionsPerSymbol.trim()
+          ? Number(maxPositionsPerSymbol)
+          : null;
+    const timer = window.setTimeout(() => {
+      botsApi
+        .getPolicyCompatibility({
+          backtest_run_id: backtestId,
+          symbol: symbol.trim().toUpperCase() || undefined,
+          timeframe,
+          position_policy: positionPolicy,
+          starting_capital: parseFloat(String(startingCapital).replace(",", ".")) || 10000,
+          position_size_pct: parseFloat(String(positionSizePct).replace(",", ".")) || 10,
+          max_concurrent_positions: effConc,
+          max_gross_exposure_pct: effExp,
+          max_positions_per_symbol: effSymCap,
+          confidence_threshold: confidenceThreshold,
+          tp_pct: parseFloat(tpPct.replace(",", ".")) || undefined,
+          sl_pct: parseFloat(slPct.replace(",", ".")) || undefined,
+          horizon_days: Number(horizonDays) || 5,
+          commission_pct: parseFloat(commissionPct.replace(",", ".")) || 0,
+          slippage_pct: parseFloat(slippagePct.replace(",", ".")) || 0,
+        })
+        .then((res) => {
+          if (!cancelled) {
+            setPolicyCompat(res);
+            setPolicyCompatError(res.available ? null : "The informing backtest could not be re-read.");
+          }
+        })
+        .catch((err) => {
+          if (cancelled) return;
+          if (err instanceof DOMException && err.name === "AbortError") return;
+          setPolicyCompat(null);
+          setPolicyCompatError("Compatibility check failed. Retry before reviewing deployment.");
+        });
+    }, 180);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [
+    backtestId, symbol, timeframe, positionPolicy, startingCapital, positionSizePct,
+    maxConcurrentPositions, maxGrossExposurePct, maxPositionsPerSymbol,
+    confidenceThreshold, tpPct, slPct, horizonDays, commissionPct, slippagePct, policyCompatNonce,
+  ]);
+
+  const adoptBacktestParams = () => {
+    const p = policyCompat?.inheritable_params;
+    if (!p) return;
+    if (p.position_policy === "single_position_per_symbol" || p.position_policy === "multiple_positions_per_symbol") {
+      setPositionPolicy(p.position_policy);
+    }
+    if (typeof p.starting_capital === "number") setStartingCapital(String(p.starting_capital));
+    if (typeof p.position_size_pct === "number") setPositionSizePct(String(p.position_size_pct));
+    if (typeof p.max_concurrent_positions === "number") setMaxConcurrentPositions(String(p.max_concurrent_positions));
+    if (typeof p.max_gross_exposure_pct === "number") setMaxGrossExposurePct(String(p.max_gross_exposure_pct));
+    if (typeof p.max_positions_per_symbol === "number") setMaxPositionsPerSymbol(String(p.max_positions_per_symbol));
+    else setMaxPositionsPerSymbol("");
+    if (typeof p.confidence_threshold === "number") setConfidenceThreshold(p.confidence_threshold);
+    if (typeof p.commission_pct === "number") setCommissionPct(String(p.commission_pct));
+    if (typeof p.slippage_pct === "number") setSlippagePct(String(p.slippage_pct));
+    if (typeof p.tp_pct === "number") setTpPct(String(p.tp_pct));
+    if (typeof p.sl_pct === "number") setSlPct(String(p.sl_pct));
+    if (typeof p.horizon_days === "number") setHorizonDays(String(p.horizon_days));
+    setAcknowledgePolicyMismatch(false);
+  };
+
+  useEffect(() => {
+    if (!backtestId) inheritedInformingBacktestRef.current = null;
+  }, [backtestId]);
+
+  useEffect(() => {
+    if (!wantedBacktest || backtestId !== wantedBacktest) return;
+    if (!policyCompat?.available || policyCompat.backtest_run_id !== wantedBacktest) return;
+    if (inheritedInformingBacktestRef.current === wantedBacktest) return;
+    inheritedInformingBacktestRef.current = wantedBacktest;
+    adoptBacktestParams();
+  }, [wantedBacktest, backtestId, policyCompat]);
+
   useEffect(() => {
     setReviewing(false);
+    setDeployIdempotencyKey(
+      typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+        ? `deploy-${crypto.randomUUID()}`
+        : `deploy-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+    );
   }, [
-    modelSource, selectedKey, modelFile, backtestId, name, symbol, timeframe, confidenceThreshold, imgSize, tpPct, slPct,
-    runTime, timezone, startingCapital, horizonDays, positionSizePct, commissionPct, slippagePct, runtimeDays, runUntilPaused,
+    modelSource, selectedKey, modelFile, backtestId, acknowledgePolicyMismatch, name, symbol, timeframe,
+    confidenceThreshold, imgSize, tpPct, slPct, runTime, timezone, startingCapital, horizonDays,
+    positionSizePct, positionPolicy, maxConcurrentPositions, maxGrossExposurePct, maxPositionsPerSymbol,
+    commissionPct, slippagePct, runtimeDays, runUntilPaused,
   ]);
 
   const buildForm = (): FormData | string => {
     if (modelSource === "upload" && !modelFile) return "Please upload a .keras model file.";
-    if (modelSource === "library" && !selectedModel) return "Please select a model from the library.";
+    if (modelSource === "library" && !selectedModel) return "Select a model from your research library.";
+
+    const cleanSymbol = symbol.trim().toUpperCase();
+    if (!cleanSymbol) return "Enter a single asset ticker symbol (for example, QQQ or AAPL).";
+    if (/[\s,;]/.test(cleanSymbol)) return "Paper deployment currently supports one asset ticker per bot.";
+
+    if (backtestId && policyCompatError) {
+      return policyCompatError;
+    }
+    if (backtestId && !policyCompat) {
+      return "Checking informing-backtest compatibility. Review stays unavailable until that check finishes.";
+    }
+    if (policyCompat?.blocks_deployment) {
+      return "The informing backtest used an execution methodology that paper deployment cannot execute.";
+    }
+    if (
+      (policyAssessment.requiresAcknowledgement || policyCompat?.requires_acknowledgement) &&
+      !acknowledgePolicyMismatch
+    ) {
+      return "Acknowledge the informing-backtest deviation before reviewing deployment. Execution-policy parity is not claimed.";
+    }
+    if (!chartSpan) {
+      return "Your model's original chart history could not be established. Specify the chart history lookback explicitly before deploying.";
+    }
+    if (preflight?.instrument?.resolution_status === "unsupported_calendar") {
+      return "This exchange is not yet supported for scheduled operation.";
+    }
+    if (!instrumentCurrency) {
+      return "Verify the trading instrument so the paper-wallet currency can be resolved. Currency is not assumed to be USD.";
+    }
 
     const tp = parseFloat(tpPct.replace(",", "."));
     const sl = parseFloat(slPct.replace(",", "."));
@@ -143,19 +603,52 @@ export default function Deploy({ pilot = false }: { pilot?: boolean } = {}) {
     if (!runTime || !runTime.trim()) return "Please set a daily run time.";
 
     const capReq = parseFloat(String(startingCapital).replace(",", "."));
+    const sizeReq = parseFloat(String(positionSizePct).replace(",", "."));
+    const expReq = parseFloat(String(maxGrossExposurePct).replace(",", "."));
+    const concReq = positionPolicy === "single_position_per_symbol" ? 1 : Number(maxConcurrentPositions);
+    const symCapReq =
+      positionPolicy === "single_position_per_symbol"
+        ? 1
+        : maxPositionsPerSymbol.trim()
+          ? Number(maxPositionsPerSymbol)
+          : null;
+    if (!Number.isFinite(capReq) || capReq <= 0) return "Starting paper capital must be a positive number.";
+    if (!Number.isFinite(sizeReq) || sizeReq <= 0 || sizeReq > 100) return "Position size % must be between 0 and 100.";
+    if (!Number.isFinite(expReq) || expReq <= 0 || expReq > 100) return "Max gross exposure % must be in (0, 100]% (no leverage).";
+    if (!Number.isInteger(concReq) || concReq < 1 || concReq > 500) return "Max concurrent positions must be a whole number from 1 to 500.";
+    if (symCapReq !== null) {
+      if (!Number.isInteger(symCapReq) || symCapReq < 1 || symCapReq > 500) {
+        return "Max positions per asset must be a whole number from 1 to 500.";
+      }
+      if (symCapReq > concReq) {
+        return "Max positions per asset cannot exceed max concurrent positions.";
+      }
+    }
+    if (walletState === "unavailable") {
+      return "Authoritative paper wallet is currently unavailable. Retry loading your wallet balance before deploying.";
+    }
+    if (walletState === "uninitialized") {
+      return `Your ${instrumentCurrency} paper wallet has not been funded yet. Add simulated ${instrumentCurrency} funds in Fleet before deploying.`;
+    }
     if (deployAvailable != null && Number.isFinite(capReq) && capReq > deployAvailable + 1e-6) {
-      return `Starting capital cannot exceed available capital ($${deployAvailable.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}). Open My Portfolio to raise your paper wallet.`;
+      return `Requested allocation (${capReq.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${instrumentCurrency}) exceeds available unallocated paper wallet (${deployAvailable.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${instrumentCurrency}). Reduce the allocation, add virtual funds, or return idle bot cash in Fleet.`;
     }
 
     const formData = new FormData();
-    formData.append("symbol", symbol);
+    formData.append("symbol", cleanSymbol);
     formData.append("confidence_threshold", String(confidenceThreshold));
     formData.append("img_size", String(imgSize));
     formData.append("timeframe", timeframe);
-    if (chartSpan) {
-      formData.append("chart_span_unit", chartSpan.unit);
-      formData.append("chart_span_count", String(chartSpan.count));
+    formData.append("chart_type", chartType);
+    formData.append("position_policy", positionPolicy);
+    formData.append("max_concurrent_positions", String(concReq));
+    formData.append("max_gross_exposure_pct", String(expReq));
+    if (symCapReq !== null) {
+      formData.append("max_positions_per_symbol", String(symCapReq));
     }
+    formData.append("acknowledge_policy_mismatch", acknowledgePolicyMismatch ? "true" : "false");
+    formData.append("chart_span_unit", chartSpan.unit);
+    formData.append("chart_span_count", String(chartSpan.count));
     formData.append("tp_pct", String(tp));
     formData.append("sl_pct", String(sl));
     formData.append("run_time", runTime.trim());
@@ -168,6 +661,8 @@ export default function Deploy({ pilot = false }: { pilot?: boolean } = {}) {
       formData.append("runtime_days", runtimeDays);
     }
     formData.append("starting_capital", startingCapital || "10000");
+    formData.append("idempotency_key", deployIdempotencyKey);
+    formData.append("wallet_currency", instrumentCurrency);
     formData.append("horizon_days", horizonDays || "5");
     formData.append("position_size_pct", positionSizePct || "10");
     formData.append("commission_pct", commissionPct || "0.1");
@@ -218,17 +713,22 @@ export default function Deploy({ pilot = false }: { pilot?: boolean } = {}) {
       chargeRunCredits("bot");
       setSuccessBot(created);
       setReviewing(false);
+      void refreshWallet();
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Deploy failed. Please try again.");
+      // Refresh authoritative wallet balance without resetting any of the user's configuration!
+      void refreshWallet();
     } finally {
       setIsSubmitting(false);
     }
   };
 
   const bar = TIMEFRAMES.find((t) => t.value === timeframe) ?? TIMEFRAMES[0];
-  const spanText = chartSpan ? `${chartSpan.count} ${chartSpan.unit}` : "6 months (default)";
+  const spanText = chartSpan
+    ? `${chartSpan.count} ${chartSpan.unit}${chartSpanSource === "manual" ? " (manual)" : ""}`
+    : "Not configured";
   const checks = compatibilityChecks(modelSource === "library" ? selectedModel : null, {
-    symbol,
+    symbol: symbol.trim().toUpperCase(),
     timeframe,
     imgSize,
     horizon: horizonDays,
@@ -237,7 +737,79 @@ export default function Deploy({ pilot = false }: { pilot?: boolean } = {}) {
   });
   const warnings = checks.filter((c) => c.state === "warn");
   const unrecorded = checks.length > 0 && checks.every((c) => c.state === "unknown");
-  const modelName = modelSource === "library" ? (selectedModel ? libraryLabel(selectedModel) : null) : modelFile?.name ?? null;
+
+  const researchProfile = useMemo(
+    () =>
+      modelSource === "library" && selectedModel
+        ? buildModelResearchProfile({
+            selectedModel,
+            reviewModel: selectedReviewModel,
+            datasets: reviewDatasets,
+            experimentNames: modelExperimentNames,
+            chartSpan,
+          })
+        : null,
+    [modelSource, selectedModel, selectedReviewModel, reviewDatasets, modelExperimentNames, chartSpan],
+  );
+
+  const evidenceSummary = useMemo(
+    () => summarizeEvaluationEvidence(modelSource, selectedModel, evidenceRows),
+    [modelSource, selectedModel, evidenceRows],
+  );
+
+  const capNum = parseFloat(String(startingCapital).replace(",", "."));
+  const sizeNum = parseFloat(String(positionSizePct).replace(",", "."));
+  const capitalValid = Number.isFinite(capNum) && capNum > 0 && Number.isFinite(sizeNum) && sizeNum > 0 && sizeNum <= 100;
+  const capitalWithinWallet = deployAvailable == null || !Number.isFinite(capNum) || capNum <= deployAvailable + 1e-6;
+
+  const readinessDimensions = useMemo(
+    () =>
+      assessDeploymentReadiness({
+        modelSource,
+        selectedModel,
+        reviewModel: selectedReviewModel,
+        modelFile,
+        chartSpan,
+        chartSpanSource,
+        chartType,
+        preflight,
+        checks,
+        evidence: evidenceSummary,
+        policyAssessment,
+        capabilities,
+        symbol,
+        timeframe,
+        imgSize,
+        capitalValid,
+        capitalWithinWallet,
+        acknowledgePolicyMismatch,
+      }),
+    [
+      modelSource,
+      selectedModel,
+      selectedReviewModel,
+      modelFile,
+      chartSpan,
+      chartSpanSource,
+      chartType,
+      preflight,
+      checks,
+      evidenceSummary,
+      policyAssessment,
+      capabilities,
+      symbol,
+      timeframe,
+      imgSize,
+      capitalValid,
+      capitalWithinWallet,
+      acknowledgePolicyMismatch,
+    ],
+  );
+
+  const modelName =
+    modelSource === "library"
+      ? researchProfile?.title ?? (selectedModel ? libraryLabel(selectedModel) : null)
+      : modelFile?.name ?? null;
 
   useEffect(() => {
     if (!pilot && reviewing) reviewRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -250,22 +822,22 @@ export default function Deploy({ pilot = false }: { pilot?: boolean } = {}) {
 
   const summary: [string, string][] = [
     ["Model", modelName ?? "—"],
-    ["Evidence", !advice ? "—" : advice.status === "none" ? "No backtest of this model" : advice.status === "exploratory" ? "Exploratory backtests only, no independent test" : "Independent backtest on record"],
-    ["Asset", `${symbol} · ${bar.label} bars · chart window ${spanText} · ${imgSize}px`],
+    ["Evidence", evidenceSummary.label],
+    ["Asset", `${symbol || "—"} · ${bar.label} bars · chart window ${spanText} · ${imgSize}px`],
     [
       "Signal",
       `BUY when P(up) ≥ ${confidenceThreshold.toFixed(2)}${
         appliedSource && appliedThreshold != null
           ? changeNote
-            ? ` · changed from ${appliedThreshold.toFixed(2)} in backtest ${appliedSource.id.slice(-6)}`
-            : ` · from backtest ${appliedSource.id.slice(-6)}`
+            ? ` · changed from ${appliedThreshold.toFixed(2)} in selected backtest`
+            : ` · matches selected backtest`
           : " · not taken from a backtest"
       }`,
     ],
     ["Schedule", `Every day at ${runTime} ${timezone.replace(/_/g, " ")}, on the latest completed ${bar.bar}`],
     ["Entry", `Next bar's open + ${slippagePct || 0}% slippage`],
     ["Exits", `TP +${tpPct}% · SL −${slPct}% (stop checked first) · or close of bar ${horizonDays}`],
-    ["Size", `${positionSizePct}% of cash per trade · one position at a time · long only`],
+    ["Size", `${positionSizePct}% of prev-close equity per lot · ${positionPolicy === "multiple_positions_per_symbol" ? `multiple positions (max ${maxConcurrentPositions}, exposure ≤ ${maxGrossExposurePct}%)` : "single position per asset"} · long only`],
     ["Costs", `${commissionPct}% commission per side`],
     ["Capital", `$${Number(startingCapital || 0).toLocaleString()} simulated`],
     ["Runtime", runUntilPaused || !runtimeDays ? "Until paused or stopped" : `${runtimeDays} days`],
@@ -277,6 +849,7 @@ export default function Deploy({ pilot = false }: { pilot?: boolean } = {}) {
       <DeployPilotForm
         wantedRun={wantedRun}
         wantedModel={wantedModel}
+        experimentFolderId={experimentFolderId}
         modelSource={modelSource}
         setModelSource={setModelSource}
         library={library}
@@ -284,6 +857,25 @@ export default function Deploy({ pilot = false }: { pilot?: boolean } = {}) {
         selectedKey={selectedKey}
         setSelectedKey={setSelectedKey}
         selectedModel={selectedModel}
+        researchProfile={researchProfile}
+        evidenceSummary={evidenceSummary}
+        evidenceRows={evidenceRows}
+        selectedEvidenceRow={selectedEvidenceRow}
+        policyAssessment={policyAssessment}
+        readinessDimensions={readinessDimensions}
+        capabilities={capabilities}
+        preflight={preflight}
+        checkingInstrument={checkingInstrument}
+        onVerifyInstrument={verifyInstrument}
+        chartType={chartType}
+        setChartType={setChartType}
+        chartSpanUnit={chartSpanUnit}
+        setChartSpanUnit={setChartSpanUnit}
+        chartSpanCount={chartSpanCount}
+        setChartSpanCount={setChartSpanCount}
+        chartSpanSource={chartSpanSource}
+        acknowledgePolicyMismatch={acknowledgePolicyMismatch}
+        setAcknowledgePolicyMismatch={setAcknowledgePolicyMismatch}
         backtests={backtests}
         backtestId={backtestId}
         setBacktestId={setBacktestId}
@@ -310,11 +902,26 @@ export default function Deploy({ pilot = false }: { pilot?: boolean } = {}) {
         setStartingCapital={setStartingCapital}
         positionSizePct={positionSizePct}
         setPositionSizePct={setPositionSizePct}
+        positionPolicy={positionPolicy}
+        setPositionPolicy={setPositionPolicy}
+        maxConcurrentPositions={maxConcurrentPositions}
+        setMaxConcurrentPositions={setMaxConcurrentPositions}
+        maxGrossExposurePct={maxGrossExposurePct}
+        setMaxGrossExposurePct={setMaxGrossExposurePct}
+        maxPositionsPerSymbol={maxPositionsPerSymbol}
+        setMaxPositionsPerSymbol={setMaxPositionsPerSymbol}
+        policyCompat={policyCompat}
+        policyCompatError={policyCompatError}
+        onRetryPolicyCompat={() => setPolicyCompatNonce((n) => n + 1)}
+        onAdoptBacktestParams={adoptBacktestParams}
         commissionPct={commissionPct}
         setCommissionPct={setCommissionPct}
         slippagePct={slippagePct}
         setSlippagePct={setSlippagePct}
         deployAvailable={deployAvailable}
+        walletState={walletState}
+        walletCurrency={instrumentCurrency}
+        onRefreshWallet={() => void refreshWallet()}
         runTime={runTime}
         setRunTime={setRunTime}
         timezone={timezone}

@@ -11,6 +11,14 @@ export const fmtMoney = (v: unknown, digits = 0): string =>
 
 export const fmtSignedPct = (v: unknown, digits = 1): string => (isFiniteNum(v) ? `${v > 0 ? "+" : v < 0 ? "−" : ""}${Math.abs(v * 100).toFixed(digits)}%` : MISSING);
 
+/** Peak-to-trough drawdown formatted consistently as a non-positive decline (e.g. "−6.3%", or "0.0%" when zero). */
+export const fmtDrawdown = (v: unknown, digits = 1): string => {
+  if (!isFiniteNum(v)) return MISSING;
+  const mag = Math.abs(v);
+  if (mag < 1e-12) return `${(0).toFixed(digits)}%`;
+  return `−${(mag * 100).toFixed(digits)}%`;
+};
+
 export const fmtDay = (iso: unknown): string => (typeof iso === "string" && iso ? iso.slice(0, 10) : MISSING);
 
 /** "Mar 2025" style ticks for daily date axes. */

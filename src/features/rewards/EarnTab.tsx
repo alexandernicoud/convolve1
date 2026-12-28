@@ -4,6 +4,7 @@ import { Check, Copy, Send } from "lucide-react";
 import { AsyncBoundary, SkeletonPanel } from "@/components/skeleton/Skeleton";
 import { useCreditsStore } from "@/state/creditsStore";
 import { Button, Card, Input, Notice, Stat, formatDate } from "@/features/account/ui";
+import { isClosedBeta } from "@/features/beta/model";
 import { createReferralCode, submitCitation, useRewards } from "./api";
 import {
   ambassadorRewardText,
@@ -47,7 +48,9 @@ function SectionHead({ title, text }: { title: string; text: string }) {
 export function EarnTab() {
   const rewards = useRewards();
   const refreshCredits = useCreditsStore((s) => s.refresh);
-  const freeBeta = !!useCreditsStore((s) => s.beta)?.free_beta;
+  const beta = useCreditsStore((s) => s.beta);
+  const checkoutOff = beta?.checkout_enabled !== true;
+  const closedBeta = isClosedBeta(beta);
   const reload = () => {
     rewards.reload();
     void refreshCredits();
@@ -62,24 +65,26 @@ export function EarnTab() {
                 ? `You joined through an ambassador's invite and received ${r.referred.credits} bonus credits.`
                 : r.referred.status === "reversed"
                   ? "You joined through an ambassador's invite. The bonus was withdrawn because the qualifying payment was refunded or disputed."
-                  : pendingInviteText(friendRewardText(r.referred.rewards), freeBeta)}
+                  : pendingInviteText(friendRewardText(r.referred.rewards), checkoutOff)}
             </Notice>
           )}
           <SectionHead
-            title={freeBeta ? "Earn now, during the beta" : "Earn credits"}
+            title={closedBeta ? "Earn now, during closed beta" : "Earn credits"}
             text="These bonuses are added to your balance as soon as they are completed or approved."
           />
           <Questionnaire r={r} />
           <Citation r={r} onChanged={reload} />
           <SectionHead
-            title={freeBeta ? "After the beta: paid-plan rewards" : "Invite people"}
+            title={checkoutOff ? "Paid-plan rewards" : "Invite people"}
             text={
-              freeBeta
-                ? "Ambassador rewards are paid when an invited friend's first paid plan payment goes through. Paid plans are not available during the public beta, so these rewards cannot be earned yet. Friends who sign up with your code stay linked to your invite."
+              checkoutOff
+                ? closedBeta
+                  ? "Ambassador rewards are paid when an invited friend's first paid plan payment goes through. Closed beta mode disables paid checkout, so these rewards cannot be earned yet. Friends who sign up with your code stay linked to your invite."
+                  : "Ambassador rewards are paid when an invited friend's first paid plan payment goes through. Paid checkout is not available yet, so these rewards cannot be earned yet. Friends who sign up with your code stay linked to your invite."
                 : "Rewards are paid when an invited friend's first paid plan payment goes through."
             }
           />
-          <Ambassador r={r} onChanged={reload} freeBeta={freeBeta} />
+          <Ambassador r={r} onChanged={reload} checkoutOff={checkoutOff} />
           <p className="text-xs leading-relaxed text-white/40">
             Bonus credits are promotional: they have no cash value, cannot be transferred and are never refunded. See the{" "}
             <Link to="/terms" className="underline underline-offset-2 hover:text-white">
@@ -148,7 +153,7 @@ function Citation({ r, onChanged }: { r: RewardsStatus; onChanged: () => void })
       action={<Bonus>+{c.credits} credits</Bonus>}
     >
       <ul className="mb-5 list-disc space-y-1 pl-5 text-xs leading-relaxed text-white/50">
-        <li>The reference must be genuine, public and name Convolve (we-convolve.com), on a page or document you published or co-authored.</li>
+        <li>The reference must be genuine, public and name Convolve (tradeconvolve.com), on a page or document you published or co-authored.</li>
         <li>A screenshot alone, a private message, or a page made only to claim the bonus does not qualify.</li>
         <li>One approved citation per account. If a submission is not approved, we tell you why and you can send another.</li>
       </ul>
@@ -203,7 +208,7 @@ function Citation({ r, onChanged }: { r: RewardsStatus; onChanged: () => void })
   );
 }
 
-function Ambassador({ r, onChanged, freeBeta }: { r: RewardsStatus; onChanged: () => void; freeBeta: boolean }) {
+function Ambassador({ r, onChanged, checkoutOff }: { r: RewardsStatus; onChanged: () => void; checkoutOff: boolean }) {
   const a = r.ambassador;
   const tier = a.reward_tier ?? "Research";
   const [code, setCode] = useState<string | null>(a.code);
@@ -235,7 +240,7 @@ function Ambassador({ r, onChanged, freeBeta }: { r: RewardsStatus; onChanged: (
 
   const send = async () => {
     if (!code) return;
-    const text = inviteMessage(code, link, maxFriendCredits(a.rewards, a.referee_credits), freeBeta);
+    const text = inviteMessage(code, link, maxFriendCredits(a.rewards, a.referee_credits), checkoutOff);
     if (typeof navigator.share === "function") {
       try {
         await navigator.share({ title: "Join me on Convolve", text, url: link });
@@ -251,7 +256,7 @@ function Ambassador({ r, onChanged, freeBeta }: { r: RewardsStatus; onChanged: (
     <Card
       title="Become an ambassador"
       description={`Invite people to Convolve. You get ${ambassadorRewardText(a.rewards)}. Your friend gets ${friendRewardText(a.rewards)}.`}
-      action={<Bonus>{freeBeta ? "After the beta · " : ""}Up to {a.max_rewards_per_year} free months of {tier} a year</Bonus>}
+      action={<Bonus>{checkoutOff ? "After paid checkout · " : ""}Up to {a.max_rewards_per_year} free months of {tier} a year</Bonus>}
     >
       <ol className="grid gap-3 text-sm text-white/65 sm:grid-cols-3">
         {[

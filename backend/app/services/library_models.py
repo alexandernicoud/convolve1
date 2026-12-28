@@ -263,3 +263,29 @@ def backtest_references_model(
     if training_run_id:
         return cfg.get("trainer_run_id") == training_run_id or f"/{training_run_id}/" in model_path
     return cfg.get("model_id") == model_id or os.path.basename(model_path) == f"{model_id}.keras"
+
+
+def backtest_execution_policy(
+    owner_id: Optional[str],
+    backtest_run_id: str,
+) -> Optional[str]:
+    """Return the recorded position_policy of an owned backtest run, or None if not recorded."""
+    rid = validate_id(backtest_run_id, kind="run")
+    if AUTH_REQUIRED:
+        assert_run_owner(rid, str(owner_id))
+    bdir = find_backtest_dir(rid, owner_id)
+    if bdir is None:
+        return None
+    try:
+        info = json.loads((bdir / "run_info.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(info, dict):
+        return None
+    cfg = info.get("config") if isinstance(info.get("config"), dict) else {}
+    raw = cfg.get("position_policy")
+    if not raw and isinstance(info.get("summary"), dict):
+        raw = info["summary"].get("position_policy")
+    if isinstance(raw, str) and raw.strip():
+        return raw.strip()
+    return None

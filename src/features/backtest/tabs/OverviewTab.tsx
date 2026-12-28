@@ -6,7 +6,8 @@ import { fmtInt, fmtPct, isFiniteNum, niceScale, paddedDomain } from "@/lib/viz/
 import { CHART_ACCENT, SERIES, VIZ } from "@/lib/viz/tokens";
 import { labelMethodName, outcomeConventionName } from "@/features/research/conventions";
 import { useWorkspace } from "../BacktestWorkspace";
-import { AuditList, Banner, fmtDay, fmtMoney, fmtSignedPct, metricValue, MetricStat, monthTick } from "../ui";
+import { resolveRecordedPositionPolicy } from "../positionPolicy";
+import { AuditList, Banner, fmtDay, fmtDrawdown, fmtMoney, fmtSignedPct, metricValue, MetricStat, monthTick } from "../ui";
 
 export const BENCH_STYLE: Record<string, { color: string; dash?: string }> = {
   spy: SERIES.secondary,
@@ -41,6 +42,7 @@ export default function OverviewTab() {
   const ret = metricValue(tm.total_return);
   const spy = metricValue(bm.spy?.total_return);
   const em = metricValue(bm.exposure_matched?.total_return);
+  const diag = summary.diagnostics;
 
   return (
     <div className="space-y-5">
@@ -79,7 +81,7 @@ export default function OverviewTab() {
         </p>
         <div className="mt-4 grid grid-cols-2 gap-x-8 gap-y-4 sm:grid-cols-3 xl:grid-cols-6">
           <MetricStat label="Net return" metric={tm.total_return} format={(v) => fmtSignedPct(v)} sub={`${fmtMoney(metricValue(tm.net_pnl))} on ${fmtMoney(capital)}`} />
-          <MetricStat label="Max drawdown" metric={tm.max_drawdown} format={(v) => fmtPct(v)} sub="Peak to trough, marked daily" />
+          <MetricStat label="Max drawdown" metric={tm.max_drawdown} format={(v) => fmtDrawdown(v)} sub="Peak to trough, marked daily" />
           <MetricStat label="Trades executed" metric={{ value: tm.executed_trades }} format={fmtInt} sub={`of ${fmtInt(diag.candidates)} signals`} />
           <MetricStat
             label="Net win rate"
@@ -132,6 +134,11 @@ export function RecordPanels() {
   const { summary } = useWorkspace();
   const diag = summary.diagnostics;
   const acc = diag.accounting ?? {};
+  const policy = resolveRecordedPositionPolicy(summary);
+  const skippedTotal =
+    typeof diag.skipped_total === "number"
+      ? diag.skipped_total
+      : Object.values(diag.skipped_by_reason ?? {}).reduce((a: number, b) => a + Number(b), 0);
   return (
     <div className="space-y-5">
       <div className="grid gap-5 xl:grid-cols-2">
@@ -140,9 +147,17 @@ export function RecordPanels() {
             <KV
               cols={1}
               rows={[
+                [
+                  "Position policy",
+                  policy.source === "legacy_default" ? `${policy.label} (legacy default)` : policy.label,
+                  policy.note,
+                ],
                 ["Execution", "Next bar's open; exits on stored bars", summary.methodology.execution],
                 ["Threshold", `${summary.threshold.value.toFixed(2)} · ${summary.threshold.source === "validation_locked" ? "selected on validation data, then locked" : "fixed by the user"}`, summary.threshold.note],
-                ["Sizing", `${fmtPct(Number(summary.config.position_size_pct) / 100, 1)} of equity per trade · max ${summary.config.max_concurrent_positions} open · exposure cap ${fmtPct(Number(summary.config.max_exposure_pct) / 100, 0)}`],
+                [
+                  "Sizing",
+                  `${fmtPct(Number(summary.config.position_size_pct) / 100, 1)} of equity per lot · max ${summary.config.max_concurrent_positions} open lots · exposure cap ${fmtPct(Number(summary.config.max_exposure_pct) / 100, 0)}${policy.maxPositionsPerSymbol != null ? ` · ${policy.maxPositionsPerSymbol}/asset cap` : ""}`,
+                ],
                 ["Costs", `Commission ${summary.config.commission_pct}% and slippage ${summary.config.slippage_pct}% per side`, String(summary.config.cost_convention ?? "")],
                 ["Labels", labelMethodName(summary.dataset.label_method), `Method id: ${summary.dataset.label_method ?? "—"}`],
                 ["Trade outcome", outcomeConventionName(summary.methodology.outcome_convention), `Convention id: ${summary.methodology.outcome_convention ?? "—"}`],
@@ -172,30 +187,46 @@ export function RecordPanels() {
         </Panel>
       </div>
 
-      <Panel title="Data quality and accounting">
+      <Panel title="Execution summary and accounting">
         <div className="pl-4">
           <KV
             cols={3}
             rows={[
-              ["Same-bar stop and target", fmtInt(diag.ambiguous_same_bar_tp_sl), "Both levels inside one bar; resolved as the stop (conservative)."],
-              ["Gaps through stop", fmtInt(diag.gap_through_stop), "Filled at the open, below the stop."],
-              ["Gaps through target", fmtInt(diag.gap_through_target), "Filled at the target level, not the better open."],
-              ["Stale marks", fmtInt(diag.stale_marks), "Days a position was valued at its last known close."],
-              ["Irregular bar gaps", fmtInt(diag.irregular_bar_gaps)],
-              ["Signals skipped", fmtInt(Object.values(diag.skipped_by_reason ?? {}).reduce((a: number, b) => a + Number(b), 0))],
+              ["Positive signals", fmtInt(diag.positive_signals ?? diag.candidates), "Predictions at or above the locked threshold."],
+              ["Executed lots", fmtInt(diag.executed), `${fmtInt(diag.open_at_end ?? 0)} still open at end of test window.`],
+              ["Signals skipped", fmtInt(skippedTotal)],
+              ["Peak simultaneous lots", isFiniteNum(diag.peak_concurrent_positions) ? fmtInt(diag.peak_concurrent_positions) : "Not recorded"],
+              ["Peak lots in one asset", isFiniteNum(diag.peak_positions_per_symbol) ? fmtInt(diag.peak_positions_per_symbol) : "Not recorded"],
+              ["Avg concurrent lots", isFiniteNum(diag.avg_concurrent_positions) ? Number(diag.avg_concurrent_positions).toFixed(2) : "Not recorded"],
+              ["Peak exposure (EOD)", isFiniteNum(diag.peak_gross_exposure_eod) ? fmtPct(Number(diag.peak_gross_exposure_eod)) : "Not recorded", "Measured at end-of-bar daily closes, not continuously intraday."],
               ["Equity = cash + positions", acc.identity_equity_eq_cash_plus_positions ? "Holds every day" : "Violated", `Max error ${acc.identity_max_abs_error}`],
-              ["Daily P&L reconciles", acc.daily_reconciliation_ok ? "Yes" : "No", `Max error ${acc.daily_reconciliation_max_abs_error}`],
               ["Trade P&L = equity change", acc.pnl_reconciliation_ok ? "Yes" : "No", `Error ${acc.pnl_reconciliation_abs_error}`],
             ]}
           />
-          {Object.keys(diag.skipped_by_reason ?? {}).length ? (
-            <p className="mt-3 text-[12.5px] text-white/50">
-              Skipped by reason:{" "}
-              {Object.entries(diag.skipped_by_reason)
-                .map(([k, v]) => `${k.replace(/_/g, " ")} ${v}`)
-                .join(" · ")}
-            </p>
-          ) : null}
+          <details className="mt-3 text-[12.5px] text-white/55">
+            <summary className="cursor-pointer text-white/65 hover:text-white">Detailed execution diagnostics</summary>
+            <div className="mt-3 space-y-3">
+              <KV
+                cols={3}
+                rows={[
+                  ["Same-bar stop and target", fmtInt(diag.ambiguous_same_bar_tp_sl), "Both levels inside one bar; resolved as the stop (conservative)."],
+                  ["Gaps through stop", fmtInt(diag.gap_through_stop), "Filled at the open, below the stop."],
+                  ["Gaps through target", fmtInt(diag.gap_through_target), "Filled at the target level, not the better open."],
+                  ["Stale marks", fmtInt(diag.stale_marks), "Days a position was valued at its last known close."],
+                  ["Irregular bar gaps", fmtInt(diag.irregular_bar_gaps)],
+                  ["Daily P&L reconciles", acc.daily_reconciliation_ok ? "Yes" : "No", `Max error ${acc.daily_reconciliation_max_abs_error}`],
+                ]}
+              />
+              {Object.keys(diag.skipped_by_reason ?? {}).length ? (
+                <p className="text-[12.5px] text-white/55">
+                  Skipped by reason:{" "}
+                  {Object.entries(diag.skipped_by_reason)
+                    .map(([k, v]) => `${k.replace(/_/g, " ")} ${v}`)
+                    .join(" · ")}
+                </p>
+              ) : null}
+            </div>
+          </details>
         </div>
       </Panel>
     </div>
@@ -228,7 +259,7 @@ function BenchmarkTable() {
             <tr key={r.key} className="border-t border-white/[0.06]" title={r.note}>
               <td className={cx("py-1.5 pr-3 font-sans", r.key === "strategy" ? "text-white" : "text-white/65")}>{r.label}</td>
               <td className="py-1.5 pr-3 text-right text-white/85">{cell(r.total_return, (v) => fmtSignedPct(v))}</td>
-              <td className="py-1.5 pr-3 text-right text-white/85">{cell(r.max_drawdown, (v) => fmtPct(v))}</td>
+              <td className="py-1.5 pr-3 text-right text-white/85">{cell(r.max_drawdown, (v) => fmtDrawdown(v))}</td>
               <td className="py-1.5 text-right text-white/85">{cell(r.sharpe, (v) => v.toFixed(2))}</td>
             </tr>
           ))}

@@ -115,6 +115,8 @@ export type ResultsCtxValue = RunData & {
   hIndex: number;
   setHIndex: (i: number) => void;
   cell: { si: number; ti: number } | null;
+  /** True only after the user chooses a cell. The initial best cell is not a selection. */
+  cellExplicit: boolean;
   setCell: (c: { si: number; ti: number }) => void;
   bestIdx: CellIdx | null;
   /** Select a grid cell everywhere; optionally switch to the heatmap. */
@@ -122,6 +124,8 @@ export type ResultsCtxValue = RunData & {
   goTab: (t: TabId) => void;
   /** Pilot workspace. Classic callers leave this unset. */
   pilot?: boolean;
+  /** Experiment destination recovered from URL / session (T0-C3B-R). */
+  experimentFolderId?: string | null;
 };
 
 export const ResultsCtx = createContext<ResultsCtxValue | null>(null);

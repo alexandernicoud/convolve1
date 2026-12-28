@@ -62,11 +62,20 @@ def timeframe_of(bot) -> str:
     return tf if tf in TIMEFRAMES else DEFAULT_TIMEFRAME
 
 
-def chart_span_of(bot) -> tuple[str, int]:
+def explicit_chart_span(bot) -> Optional[tuple[str, int]]:
+    """Return the bot's recorded chart span or None when missing (no silent 6-month fallback)."""
     unit = getattr(bot, "chart_span_unit", None)
     count = getattr(bot, "chart_span_count", None)
     if unit in CHART_SPAN_UNITS and count and int(count) > 0:
         return unit, int(count)
+    return None
+
+
+def chart_span_of(bot) -> tuple[str, int]:
+    """Legacy accessor retained for display/reporting; execution must use ``explicit_chart_span``."""
+    explicit = explicit_chart_span(bot)
+    if explicit is not None:
+        return explicit
     return DEFAULT_CHART_SPAN
 
 

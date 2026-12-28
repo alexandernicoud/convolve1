@@ -33,13 +33,13 @@ function Pair({
       <div className="grid grid-cols-2 gap-2">
         <div className="min-w-0">
           <p className="mb-1 text-[11.5px] text-white/40">Original image</p>
-          <div className="mx-auto w-full max-w-[min(100%,220px)] overflow-hidden rounded-[10px] border border-white/[0.1] bg-black lg:max-w-[min(100%,240px)]">
+          <div className="mx-auto w-full max-w-[min(100%,220px)] overflow-hidden rounded-[10px] border border-white/[0.1] bg-black max-[480px]:max-w-[96px] lg:max-w-[min(100%,240px)]">
             <img src={asset(input)} alt={inputAlt} className="aspect-square w-full object-contain" draggable={false} />
           </div>
         </div>
         <div className="min-w-0">
           <p className="mb-1 text-[11.5px] text-white/40">Model interpretation</p>
-          <div className="relative mx-auto aspect-square w-full max-w-[min(100%,220px)] overflow-hidden rounded-[10px] border border-white/[0.1] bg-black lg:max-w-[min(100%,240px)]">
+          <div className="relative mx-auto aspect-square w-full max-w-[min(100%,220px)] overflow-hidden rounded-[10px] border border-white/[0.1] bg-black max-[480px]:max-w-[96px] lg:max-w-[min(100%,240px)]">
             <img src={asset(input)} alt="" className="absolute inset-0 h-full w-full object-contain" draggable={false} />
             {overlay}
           </div>
@@ -56,18 +56,18 @@ function Pair({
 function TechnologyBody({ blend }: { blend: MotionValue<number> | number }) {
   return (
     <div className="flex flex-col">
-      <ChapterTitle line1="Image recognition." line2="Applied to financial markets" />
-      <div className="mt-4 grid gap-4 lg:grid-cols-2 lg:gap-10">
-        <p className="text-[18px] font-light leading-[1.35] tracking-[-0.02em] text-white lg:text-[20px]">
+      <ChapterTitle line1="Image recognition." line2="Applied to financial markets" className="max-lg:!text-[1.35rem]" />
+      <div className="mt-2 grid gap-2 lg:mt-4 lg:grid-cols-2 lg:gap-10">
+        <p className="text-[15px] font-light leading-[1.3] tracking-[-0.02em] text-white lg:text-[20px] lg:leading-[1.35]">
           The same family of computer-vision techniques used in medical AI research. Applied to trading.
         </p>
-        <p className="text-[14.5px] leading-relaxed text-white/50 lg:text-[15px]">
+        <p className="text-[13px] leading-snug text-white/50 lg:text-[15px] lg:leading-relaxed">
           Convolve applies convolutional neural networks to financial chart images. That shared technique family does not imply clinical-grade
           reliability for trading predictions.
         </p>
       </div>
 
-      <div className="relative mt-5 grid gap-4 lg:mt-6 lg:grid-cols-2 lg:gap-6">
+      <div className="relative mt-3 grid gap-3 lg:mt-6 lg:grid-cols-2 lg:gap-6">
         <Pair
           label="Medical AI"
           input={domain.mri.input}
@@ -94,7 +94,7 @@ function TechnologyBody({ blend }: { blend: MotionValue<number> | number }) {
         />
       </div>
 
-      <div className="mt-5 grid gap-4 border-t border-white/[0.08] pt-4 lg:grid-cols-12 lg:items-start lg:gap-6">
+      <div className="mt-3 grid gap-3 border-t border-white/[0.08] pt-3 lg:mt-5 lg:grid-cols-12 lg:items-start lg:gap-6 lg:pt-4">
         <div className="lg:col-span-5">
           <Link
             to="/about"
@@ -110,11 +110,11 @@ function TechnologyBody({ blend }: { blend: MotionValue<number> | number }) {
         </div>
         <div className="max-w-md lg:col-span-7 lg:justify-self-end">
           <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-white/40">Convolve Research</p>
-          <p className="mt-1 text-[13.5px] leading-relaxed text-white/50">
+          <p className="mt-1 text-[12px] leading-snug text-white/50 lg:text-[13.5px] lg:leading-relaxed">
             Convolve Research investigates how visual machine learning can support financial decision-making through controlled
             experiments and transparent evaluation.
           </p>
-          <p className="mt-1.5 text-[11px] leading-relaxed text-white/30">{domain.mri.copyright}</p>
+          <p className="mt-1 text-[10.5px] leading-snug text-white/30 lg:mt-1.5 lg:text-[11px] lg:leading-relaxed">{domain.mri.copyright}</p>
         </div>
       </div>
     </div>
@@ -124,7 +124,7 @@ function TechnologyBody({ blend }: { blend: MotionValue<number> | number }) {
 function TechnologyPinnedBody({ p }: { p: MotionValue<number> }) {
   const blend = useTransform(p, [0.12, 0.55], [0, 1]);
   return (
-    <Container className="flex h-full min-h-0 flex-col justify-center py-6 lg:py-7">
+    <Container className="flex h-full min-h-0 flex-col justify-start overflow-hidden py-3 lg:justify-center lg:overflow-visible lg:py-7">
       <TechnologyBody blend={blend} />
     </Container>
   );

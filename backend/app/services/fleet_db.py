@@ -127,8 +127,16 @@ def load_fleet_inputs(db: Session, owner_id: str, now: datetime) -> Tuple[List[B
         before = (
             db.query(func.max(run_time)).filter(BotRun.bot_id == b.id, run_time < a_start).scalar()
         )
-        ccy, src = infer_currency(b.symbol)
+        if getattr(b, "currency", None):
+            ccy, src = str(b.currency).upper(), "authoritative_bot_currency"
+        else:
+            ccy, src = infer_currency(b.symbol)
         status = derive_bot_status(b, now_utc=now, latest_run=latest)
+        net_contrib = (
+            float(b.starting_capital or 0.0)
+            + float(getattr(b, "additional_capital_contributed", None) or 0.0)
+            - float(getattr(b, "capital_returned", None) or 0.0)
+        )
         out.append(
             BotIn(
                 id=b.id,
@@ -137,7 +145,7 @@ def load_fleet_inputs(db: Session, owner_id: str, now: datetime) -> Tuple[List[B
                 lifecycle=b.lifecycle_state or "active",
                 status=status,
                 created_at=as_utc(b.created_at) or now,
-                starting_capital=float(b.starting_capital or 0.0),
+                starting_capital=max(0.0, net_contrib),
                 commission_pct=float(b.commission_pct or 0.0),
                 slippage_pct=float(b.slippage_pct or 0.0),
                 snaps=snaps[b.id],

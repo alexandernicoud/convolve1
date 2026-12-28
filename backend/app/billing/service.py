@@ -85,8 +85,19 @@ def _lock_account(db: Session, uid: uuid.UUID) -> None:
 
 
 def _require_enabled() -> None:
+    from app.services.operating_mode import checkout_allowed, current_effective
+
     if not enabled():
         raise BillingUnavailable("Paid plans are not available yet.")
+    if not checkout_allowed():
+        state = current_effective()
+        if state.closed_beta:
+            raise BillingUnavailable("Paid checkout is disabled while closed beta mode is on.")
+        if state.pause_new_purchases:
+            raise BillingUnavailable("New purchases are temporarily paused.")
+        missing = state.payment_readiness.get("missing") or []
+        detail = missing[0]["message"] if missing else "Payment infrastructure is not ready."
+        raise BillingUnavailable(detail)
 
 
 def _check_country(country: Optional[str]) -> str:

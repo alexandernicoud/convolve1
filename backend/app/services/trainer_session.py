@@ -23,17 +23,75 @@ HISTORY_KEYS = (
     "auc",
     "pr_auc",
     "balanced_accuracy",
+    "precision",
+    "recall",
+    "f1",
+    "tp",
+    "tn",
+    "fp",
+    "fn",
+    "positive_predictions",
+    "positive_rate",
     "val_auc",
     "val_pr_auc",
     "val_balanced_accuracy",
     "val_precision",
     "val_recall",
     "val_f1",
+    "val_tp",
+    "val_tn",
+    "val_fp",
+    "val_fn",
+    "val_positive_predictions",
+    "val_positive_rate",
     "learning_rate",
+    # Economic metrics (Phases 3–4); absent on ordinary ML runs.
+    "val_asv",
+    "val_asv_gross",
+    "val_signal_return_gross",
+    "val_signal_return_net",
+    "val_signal_costs",
+    "val_positive_signals",
+    "val_econ_positive_signals",
+    "val_econ_negative_signals",
+    "val_econ_breakeven_signals",
+    "val_signal_tp",
+    "val_signal_sl",
+    "val_signal_timeout",
+    "val_asf",
+    "val_nse",
+    "val_incremental_asv",
+    "val_vtr",
+    "val_vtr_total_return",
+    "val_vtr_initial_equity",
+    "val_vtr_final_equity",
+    "val_vtr_executed_trades",
+    "val_vtr_winning_trades",
+    "val_vtr_losing_trades",
+    "val_vtr_breakeven_trades",
+    "val_vtr_expired_trades",
+    "val_vtr_avg_trade_return",
+    "val_vtr_profit_factor",
+    "val_vtr_max_drawdown",
+    "val_vtr_sharpe",
+    "val_vtr_avg_exposure",
+    "val_vtr_signals_generated",
+    "val_vtr_signals_skipped",
+    "val_incremental_vtr",
 )
 VAL_KEYS = tuple(k for k in HISTORY_KEYS if k.startswith("val_"))
 # Recorded with each saved run; protocol 1 runs selected on val_loss.
-SELECTION_MODES = {"val_loss": "min"}
+SELECTION_MODES = {
+    "val_loss": "min",
+    "val_accuracy": "max",
+    "val_balanced_accuracy": "max",
+    "val_precision": "max",
+    "val_f1": "max",
+    "val_auc": "max",
+    "val_pr_auc": "max",
+    "val_asv": "max",
+    "val_vtr": "max",
+}
 HISTORY_LIMIT = 2000
 
 # UI stage per trainer phase. Only phases the runner actually emits are listed.
@@ -370,9 +428,50 @@ def build_session(
             options = resolve(cfg)
         except (OptionsError, ValueError, TypeError):
             options = None
-    selection = stopping.get("monitor") or (options or {}).get("selection_metric") or cfg.get("selection_metric") or "val_loss"
-    mode = stopping.get("mode") or ("min" if selection == "val_loss" else "max")
-    best = best_epoch(history, selection, mode)
+    checkpoint_selection = summary.get("checkpoint_selection") if isinstance(summary.get("checkpoint_selection"), dict) else None
+    # Prefer the persisted selection metric (not the early-stopping monitor).
+    selection = (
+        (checkpoint_selection or {}).get("metric")
+        or stopping.get("selection_metric")
+        or (options or {}).get("selection_metric")
+        or cfg.get("selection_metric")
+        or summary.get("best_epoch_monitor")
+        or "val_loss"
+    )
+    explicit_methodology = (
+        summary.get("training_methodology")
+        or (options or {}).get("training_methodology")
+        or cfg.get("training_methodology")
+        or cfg.get("methodology")
+    )
+    if explicit_methodology in ("ml", "economic"):
+        training_methodology = explicit_methodology
+    elif selection in ("val_asv", "val_vtr"):
+        training_methodology = "economic"
+    else:
+        training_methodology = "ml"
+    mode = (
+        (checkpoint_selection or {}).get("direction")
+        or stopping.get("selection_direction")
+        or (options or {}).get("selection_direction")
+        or SELECTION_MODES.get(selection)
+        or ("min" if selection == "val_loss" else "max")
+    )
+    if checkpoint_selection and checkpoint_selection.get("status") == "selected" and checkpoint_selection.get("epoch"):
+        best = int(checkpoint_selection["epoch"])
+    elif (
+        summary.get("saved_weights_are_fallback")
+        or (checkpoint_selection or {}).get("status") == "no_eligible_checkpoint"
+        or (checkpoint_selection or {}).get("fallback_weights")
+    ):
+        # Recovery artifact only — do not present last-epoch weights as the selected best checkpoint.
+        best = None
+    elif summary.get("best_epoch") is not None:
+        best = int(summary["best_epoch"])
+    elif summary.get("saved_weights_epoch"):
+        best = int(summary["saved_weights_epoch"])
+    else:
+        best = best_epoch(history, selection, mode)
     by_epoch = {r["epoch"]: r for r in history}
     durations = epoch_durations(history, _num(state.get("data_ready_at")))
 
@@ -391,10 +490,11 @@ def build_session(
         architecture["optimizer"] = options.get("optimizer")
         architecture["lr_schedule"] = options.get("lr_schedule")
         architecture["regularization"] = options.get("regularization")
+        es_opts = options.get("early_stopping") or {}
         architecture["early_stopping"] = {
-            **(options.get("early_stopping") or {}),
-            "monitor": selection,
-            "restore_best_weights": True,
+            **es_opts,
+            "monitor": es_opts.get("monitor") or selection,
+            "restore_best_weights": False,
         }
         if model_block and model_block.get("parameters") is not None:
             architecture["total_params"] = model_block["parameters"]
@@ -408,9 +508,18 @@ def build_session(
         "config": config,
         "architecture": architecture,
         "trainer_protocol": config["trainer_protocol"],
+        "training_methodology": training_methodology,
         "options": options,
         "experiment": cfg.get("experiment") if isinstance(cfg.get("experiment"), dict) else None,
         "selection_metric": {"name": selection, "mode": mode},
+        "checkpoint_selection": checkpoint_selection,
+        "research": (
+            summary.get("research")
+            if isinstance(summary.get("research"), dict)
+            else ((options or {}).get("research") if isinstance((options or {}).get("research"), dict) else None)
+        ),
+        "prediction_threshold": (options or {}).get("prediction_threshold")
+        or (stopping or {}).get("prediction_threshold"),
         "train_samples": summary.get("train_samples", state.get("train_samples")),
         "val_samples": val_samples,
         "test_samples": summary.get("test_samples", state.get("test_samples")),
@@ -452,9 +561,14 @@ def build_session(
                 "saved_weights_metrics",
                 "summary_version",
                 "completed_at",
+                "training_methodology",
+                "asv",
+                "vtr",
+                "research",
             )
             if summary.get(k) is not None
         }
+        session["summary"]["training_methodology"] = training_methodology
         if not summary.get("summary_version"):
             # v1 summaries: Keras 3 restores best val_loss weights at train end, so the saved
             # model corresponds to the best epoch measured from history (if validation existed).

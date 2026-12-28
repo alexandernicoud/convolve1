@@ -8,4 +8,4 @@ Disallow: /auth/
 Disallow: /login
 Disallow: /credits
 
-Sitemap: https://www.we-convolve.com/sitemap.xml
+Sitemap: https://www.tradeconvolve.com/sitemap.xml

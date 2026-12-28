@@ -26,7 +26,14 @@ const FALLBACK_STOCKS: FirstModelInstrument[] = [
   { ticker: "COST", name: "Costco", logo: "/marketing/logos/costco.svg", maxYears: 40, ready: false, yearsReady: [] },
 ];
 
-export function FirstModelSection({ compact = true }: { compact?: boolean }) {
+export function FirstModelSection({
+  compact = true,
+  pane = "all",
+}: {
+  compact?: boolean;
+  /** Phone lock: choose the stock, then review the chart. Desktop keeps both. */
+  pane?: "all" | "choose" | "review";
+}) {
   const { session } = useAuth();
   const navigate = useNavigate();
   const [stocks, setStocks] = useState<FirstModelInstrument[]>(FALLBACK_STOCKS);
@@ -87,25 +94,25 @@ export function FirstModelSection({ compact = true }: { compact?: boolean }) {
     <section
       id="first-model"
       className={cn(
-        "relative isolate scroll-mt-20 overflow-hidden",
-        compact ? "flex h-full max-h-[calc(100svh-5rem)] flex-col" : "h-[calc(100svh-5rem)]"
+        "relative isolate scroll-mt-20",
+        compact ? "flex h-full max-h-[calc(100svh-5rem)] min-h-0 flex-col overflow-hidden" : ""
       )}
     >
       <Container
         className={cn(
-          "relative flex h-full max-h-[calc(100svh-5rem)] flex-col justify-between",
+          "relative flex flex-col lg:justify-between",
           compact
-            ? "py-5 lg:py-6 [@media(min-height:900px)]:py-9 [@media(min-height:900px)]:lg:py-10"
+            ? "h-full max-h-[calc(100svh-5rem)] justify-between py-3 lg:py-6 [@media(min-height:900px)]:lg:py-9"
             : CHAPTER.shellPad,
           "min-h-0"
         )}
       >
         <div className="shrink-0">
           <Reveal>
-            <ChapterTitle line1="Your first model." line2="About as hard as setting an alarm" />
+            <ChapterTitle className="max-lg:text-[clamp(1.7rem,7vw,2.2rem)]" line1="Your first model." line2="About as hard as setting an alarm" />
           </Reveal>
           <Reveal delay={0.06}>
-            <p className={cn(CHAPTER.intro, compact && "mt-3 lg:mt-4")}>
+            <p className={cn(CHAPTER.intro, "max-lg:mt-2 max-lg:text-[15px] max-lg:leading-snug", compact && "lg:mt-4")}>
               Pick a stock. Choose how much history your AI should learn from. We&apos;ll take care of the rest.
             </p>
           </Reveal>
@@ -113,20 +120,21 @@ export function FirstModelSection({ compact = true }: { compact?: boolean }) {
 
         <div
           className={cn(
-            "grid min-h-0 flex-1 grid-cols-1 items-stretch gap-8 lg:grid-cols-12 lg:gap-8 xl:gap-10",
-            compact ? "mt-5 lg:mt-6 [@media(min-height:900px)]:mt-8 [@media(min-height:900px)]:lg:mt-10" : CHAPTER.stageGap
+            "grid grid-cols-1 items-stretch gap-4 lg:min-h-0 lg:flex-1 lg:grid-cols-12 lg:gap-8 xl:gap-10",
+            compact ? "mt-4 min-h-0 flex-1 lg:mt-6 [@media(min-height:900px)]:mt-8 [@media(min-height:900px)]:lg:mt-10" : CHAPTER.stageGap,
+            pane === "review" && "max-lg:flex max-lg:flex-col"
           )}
         >
           {/* Left ~35% — defines shared vertical bounds for the chart */}
           <div
             className={cn(
-              "flex min-h-0 flex-col justify-between lg:col-span-4 xl:col-span-4",
-              compact ? "gap-5 [@media(min-height:900px)]:gap-8" : "gap-8"
+              "contents lg:col-span-4 lg:flex lg:min-h-0 lg:flex-col lg:justify-between xl:col-span-4",
+              compact ? "lg:gap-5 [@media(min-height:900px)]:lg:gap-8" : "lg:gap-8"
             )}
           >
-            <div>
+            <div className={cn("order-1 lg:order-none", pane === "review" && "max-lg:hidden")}>
               <p className="font-mono text-[10.5px] uppercase tracking-[0.2em] text-white/40">Stock</p>
-              <div className="mt-3 grid grid-cols-5 gap-2">
+              <div className="mt-3 grid grid-cols-5 gap-1.5 sm:gap-2">
                 {stocks.map((s) => {
                   const on = s.ticker === ticker;
                   return (
@@ -137,7 +145,7 @@ export function FirstModelSection({ compact = true }: { compact?: boolean }) {
                       aria-pressed={on}
                       title={s.name}
                       className={cn(
-                        "flex flex-col items-center gap-1.5 rounded-2xl border px-1 py-2.5 transition-colors outline-none",
+                        "flex min-h-11 flex-col items-center justify-center gap-1 rounded-2xl border px-0.5 py-2 transition-colors outline-none",
                         "focus-visible:ring-2 focus-visible:ring-[color:var(--convolve-focus-ring)] focus-visible:ring-offset-2 focus-visible:ring-offset-black",
                         on
                           ? "border-[#a6ecc8]/45 bg-[#a6ecc8]/[0.08]"
@@ -158,16 +166,16 @@ export function FirstModelSection({ compact = true }: { compact?: boolean }) {
                           draggable={false}
                         />
                       </span>
-                      <span className={cn("text-[10px] font-medium", on ? "text-white" : "text-white/60")}>{s.ticker}</span>
+                      <span className={cn("text-[11px] font-medium leading-none", on ? "text-white" : "text-white/70")}>{s.ticker}</span>
                     </button>
                   );
                 })}
               </div>
 
-              <div className={cn(compact ? "mt-5 [@media(min-height:900px)]:mt-8" : "mt-8")}>
+              <div className={cn(compact ? "mt-3 lg:mt-5 [@media(min-height:900px)]:lg:mt-8" : "mt-8")}>
                 <div className="flex items-end justify-between gap-4">
                   <p className="font-mono text-[10.5px] uppercase tracking-[0.2em] text-white/40">History</p>
-                  <p className="font-extralight tracking-[-0.04em] text-white" style={{ fontSize: "clamp(2.25rem, 3.6vw, 3.25rem)" }}>
+                  <p className="font-extralight tracking-[-0.04em] text-white max-lg:text-[1.75rem] lg:text-[clamp(2.25rem,3.6vw,3.25rem)]">
                     {years}
                     <span className="ml-1 text-[0.45em] font-light text-white/40">years</span>
                   </p>
@@ -178,7 +186,7 @@ export function FirstModelSection({ compact = true }: { compact?: boolean }) {
                   max={Math.max(1, stock.maxYears)}
                   value={Math.min(years, stock.maxYears)}
                   onChange={(e) => setYears(Number(e.target.value))}
-                  className="mt-3 w-full accent-[#a6ecc8]"
+                  className="mt-2 h-11 w-full accent-[#a6ecc8]"
                   aria-label="Years of history"
                 />
                 <div className="mt-1.5 flex justify-between font-mono text-[10px] uppercase tracking-[0.14em] text-white/30">
@@ -190,13 +198,18 @@ export function FirstModelSection({ compact = true }: { compact?: boolean }) {
               </div>
             </div>
 
-            <div>
+            {pane === "review" ? (
+              <p className="order-1 font-mono text-[12px] uppercase tracking-[0.16em] text-white/55 lg:hidden">
+                {stock.ticker} · {years} years
+              </p>
+            ) : null}
+            <div className={cn("order-3 lg:order-none", pane === "choose" && "max-lg:hidden")}>
               <button
                 type="button"
                 disabled={!canTrain}
                 onClick={onTrain}
                 className={cn(
-                  "group convolve-magnetic relative accent-btn convolve-press inline-flex h-[54px] min-w-[14rem] items-center justify-center gap-2.5 overflow-hidden rounded-full px-10 text-[15px] font-medium tracking-[-0.01em]",
+                  "group convolve-magnetic relative accent-btn convolve-press inline-flex h-[54px] w-full min-w-0 items-center justify-center gap-2.5 overflow-hidden rounded-full px-8 text-[15px] font-medium tracking-[-0.01em] sm:w-auto sm:min-w-[14rem] sm:px-10",
                   "focus:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--convolve-focus-ring)] focus-visible:ring-offset-2 focus-visible:ring-offset-black",
                   !canTrain && "cursor-not-allowed opacity-40"
                 )}
@@ -215,9 +228,9 @@ export function FirstModelSection({ compact = true }: { compact?: boolean }) {
                 )}
               </button>
               {!stock.ready ? (
-                <p className="mt-3 text-[13px] text-white/35">This instrument is not available for training yet.</p>
+                <p className="mt-1.5 text-[13px] text-white/55">This instrument is not available for training yet.</p>
               ) : !yearReady ? (
-                <p className="mt-3 text-[13px] text-white/35">
+                <p className="mt-1.5 text-[13px] text-white/55">
                   {years} years is not prepared for {stock.name} yet. Choose a ready history span.
                 </p>
               ) : null}
@@ -225,7 +238,13 @@ export function FirstModelSection({ compact = true }: { compact?: boolean }) {
           </div>
 
           {/* Right ~65% — same grid row, stretched to match configurator bounds */}
-          <div className="min-h-0 lg:col-span-8 xl:col-span-8">
+          <div
+            className={cn(
+              "order-2 w-full shrink-0 lg:order-none lg:col-span-8 lg:h-full lg:min-h-0 xl:col-span-8",
+              pane === "choose" && "max-lg:hidden",
+              pane === "review" ? "min-h-[220px] flex-1" : compact ? "h-[168px]" : "h-[min(72vw,440px)] min-h-[300px]"
+            )}
+          >
             <FirstModelChart ticker={ticker} years={years} name={stock.name} />
           </div>
         </div>

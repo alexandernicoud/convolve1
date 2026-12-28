@@ -42,9 +42,9 @@ by 3.15, so the API, trainer job and bots job must never run different digests.
 | Supabase Auth | Site URL and redirect URLs for `/auth/callback` and `/reset-password` on the production frontend origin |
 | Secret Manager | `secretmanager.googleapis.com` (enabled); one `DATABASE_URL` secret (pooler URL), plus `SUPABASE_JWT_SECRET` if HS256 verification is used |
 | Model bucket | `$BUCKET`; durable artifacts under `users/{uid}/...` and `keras/{uid}/...`, staged uploads under `uploads/{uid}/{upload_id}/` |
-| API service | Env: `APP_PROFILE=cloud`, `BOT_INPROCESS_SCHEDULER=false` (the default under `cloud`), `BOT_JOB_NAME=convolve-run-due-bots`, `MODEL_BUCKET`, `DATABASE_URL` (secret), `AUTH_REQUIRED`, `SUPABASE_URL`, `SUPABASE_JWT_SECRET` (secret, optional with JWKS), `CORS_ORIGINS`, `TRAINER_EXECUTION=cloud_run_job`, `TRAINER_JOB_NAME`, `TRAINER_JOB_PROJECT`, `TRAINER_JOB_REGION`, `LIVE_DEPLOY_ENABLED`, `SCHEDULED_BOTS_ENABLED`, `CREDITS_MODE` (leave unset = `off`) |
+| API service | Env: `APP_PROFILE=cloud`, `BOT_INPROCESS_SCHEDULER=false` (the default under `cloud`), `BOT_JOB_NAME=convolve-run-due-bots`, `MODEL_BUCKET`, `DATABASE_URL` (secret), `AUTH_REQUIRED` (must be `true` or unset; an explicit `false` refuses HTTP startup), `SUPABASE_URL`, `SUPABASE_JWT_SECRET` (secret, optional with JWKS), `CORS_ORIGINS`, `TRAINER_EXECUTION=cloud_run_job`, `TRAINER_JOB_NAME`, `TRAINER_JOB_PROJECT`, `TRAINER_JOB_REGION`, `LIVE_DEPLOY_ENABLED`, `SCHEDULED_BOTS_ENABLED`, `CREDITS_MODE` (leave unset = `off`) |
 | Trainer job | `trainer-job.yaml`; started by the API with `CONVOLVE_RUN_ID` as the only override |
-| Bots job | `bots-job.yaml`; same image and `DATABASE_URL`/`MODEL_BUCKET` as the API; `AUTH_REQUIRED` must match the API |
+| Bots job | `bots-job.yaml`; same image and `DATABASE_URL`/`MODEL_BUCKET` as the API; `AUTH_REQUIRED` must match the API. A missing or blank `AUTH_REQUIRED` now fails closed (authentication stays on). Do not remove the explicit `true` from the serving API or the bots job. |
 | Cloud Scheduler | `convolve-daily-run`, every 15 min, calls the Cloud Run Admin API `jobs:run` with an OAuth token |
 | Frontend (Vercel) | Build env `VITE_API_BASE_URL`, `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY` |
 
@@ -111,10 +111,16 @@ migration is idempotent with the already applied standalone lockdown.
    gcloud storage buckets update gs://$BUCKET --lifecycle-file=deploy/upload-lifecycle.json
    gcloud storage buckets describe gs://$BUCKET --format="yaml(cors_config,lifecycle_config)"
    ```
-   `upload-cors.json` lists `https://www.we-convolve.com` and `https://we-convolve.com`;
+   `upload-cors.json` lists `https://www.tradeconvolve.com` and `https://tradeconvolve.com` (plus transitional `we-convolve.com` origins during domain migration);
    add any other production frontend origin before applying.
 6. **Trainer job.** Fill in `trainer-job.yaml`, `gcloud run jobs replace` it, then run one
    execution with `--args=-m,app.jobs.train_worker,--check`. Every line must be `OK`.
+
+The numbered API step below is the historical cutover. Do not deploy the serving API with
+`AUTH_REQUIRED=false`. The current HTTP process refuses to start in that configuration.
+Trainer, research, and bots workers still do not take a browser token; they use the owner
+recorded on the run or bot row. See `docs/security/backend-ownership.md`.
+
 7. **API.** Deploy the same digest to `convolve-backend-pipeline` with `AUTH_REQUIRED=false`
    first, `TRAINER_EXECUTION=cloud_run_job`, and the API service account. Smoke test with
    the existing frontend.
@@ -233,8 +239,10 @@ Whoever runs the update needs `roles/iam.serviceAccountUser` on `convolve-schedu
 ### Bot runner compatibility
 
 - With `AUTH_REQUIRED=false` the bots job only runs active bots whose `user_id` equals
-  `USER_ID` or is NULL; with `AUTH_REQUIRED=true` it runs all active bots. If the API and
-  the bots job disagree, bots are silently skipped, so switch both together.
+  `USER_ID` or is NULL; with `AUTH_REQUIRED=true` it runs all active bots. The bots job
+  does not require a user token. The HTTP API does not start when `APP_PROFILE=cloud` and
+  `AUTH_REQUIRED` is explicitly false, so that flag is not a supported production setting.
+  If the API and the bots job disagree, bots are silently skipped, so switch both together.
 - Bots created by the new API store models as `gcs://$BUCKET/keras/{uid}/{bot}.keras`.
   The current production bots image cannot read those paths or Keras 3.15 models; update
   the bots job image in the same rollout as the API.
@@ -251,6 +259,17 @@ Whoever runs the update needs `roles/iam.serviceAccountUser` on `convolve-schedu
 | Production Data API lockdown | Applied and verified; anon/authenticated get `42501`; API behaviour unchanged |
 | Cloud Run Job to production Supabase (`train_worker --check`, temporary job, read-only) | Pooler reachable over TLS, read-only session as `postgres` on 17.6, RLS compatible, tables closed to browser roles. Expected failures: schema revision `289c17a09fbb`, worker tables missing, no bucket access. 12 s billed task time, 55 s end to end |
 | Staging end to end (Cloud SQL, staging bucket) | 117.7 MiB dataset direct upload in 14.7 s plus 4.0 s finalize; 127.9 MiB model upload and download (download streamed in 23.3 s, loads in Keras 3.15.1); training run done in 53 s; cancel and failure paths; cross-user isolation returns 404; oversize init returns 413; scheduled bot batch succeeded |
+
+## Unsafe authentication rollback
+
+Do not send traffic back to these Cloud Run revisions of `convolve-backend-pipeline`:
+
+| Revisions | Why they are unsafe |
+|---|---|
+| `00001`–`00008` | `AUTH_REQUIRED` is omitted. The image they run treated a missing value as authentication off when `APP_PROFILE=cloud`. |
+| `00009` | `AUTH_REQUIRED` is explicitly `false`. |
+
+They currently receive no traffic. The serving revision `convolve-backend-pipeline-00024-dvw` has `AUTH_REQUIRED=true` and 100% of traffic. Revisions `00010`–`00024` also set `AUTH_REQUIRED=true`. Rolling back to `00001`–`00009` would serve an API that does not enforce account ownership.
 
 ## Known limitations and risks
 

@@ -27,6 +27,10 @@ export type GuidedDialog = {
   actions: ReactNode;
   /** Must clear this dialog. The shell calls it when the dialog is dismissed. */
   onDismiss: () => void;
+  contentClassName?: string;
+  descriptionClassName?: string;
+  footerClassName?: string;
+  bodyClassName?: string;
 };
 
 export type GuidedPublication = {
@@ -126,7 +130,7 @@ export function GuidedHeaderSlots() {
         </div>
       ) : null}
       {prompt ? (
-        <div data-guided-slot="prompt" className="mb-2 max-h-16 shrink-0 overflow-y-auto">
+        <div data-guided-slot="prompt" className="mb-2 shrink-0">
           {prompt}
         </div>
       ) : null}
@@ -147,18 +151,15 @@ export function GuidedNextAction() {
 }
 
 function GuidedDialogHost({ dialog }: { dialog: GuidedDialog }) {
-  useEffect(() => {
-    useAssistance.getState().setOpen(false);
-  }, [dialog]);
   return (
     <Dialog open onOpenChange={(open) => { if (!open) dialog.onDismiss(); }}>
-      <DialogContent data-guided-slot="dialog">
+      <DialogContent data-guided-slot="dialog" className={dialog.contentClassName}>
         <DialogHeader>
           <DialogTitle>{dialog.title}</DialogTitle>
-          {dialog.description ? <DialogDescription>{dialog.description}</DialogDescription> : null}
+          {dialog.description ? <DialogDescription className={dialog.descriptionClassName}>{dialog.description}</DialogDescription> : null}
         </DialogHeader>
-        {dialog.body}
-        <DialogFooter className="[&_a]:min-h-11 [&_button]:min-h-11">{dialog.actions}</DialogFooter>
+        {dialog.bodyClassName ? <div className={dialog.bodyClassName}>{dialog.body}</div> : dialog.body}
+        <DialogFooter className={`[&_a]:min-h-11 [&_button]:min-h-11 ${dialog.footerClassName ?? ""}`}>{dialog.actions}</DialogFooter>
       </DialogContent>
     </Dialog>
   );

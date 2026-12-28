@@ -1,6 +1,7 @@
 import { Navigate, useLocation } from "react-router-dom";
 import { useAuth } from "@/context/AuthContext";
 import { parseOAuthCallbackError, urlHasAuthCallbackParams } from "@/lib/authRedirect";
+import { WorkspaceRouteFallback } from "@/components/skeleton/Skeleton";
 import { TermsGate } from "./TermsConsent";
 
 export function isProtectedAppPath(pathname: string): boolean {
@@ -34,11 +35,7 @@ export function ProtectedRoute({ children }: { children: React.ReactNode }) {
         />
       );
     }
-    return (
-      <div className="flex min-h-[50vh] items-center justify-center bg-black text-sm text-white/50">
-        Loading…
-      </div>
-    );
+    return <WorkspaceRouteFallback label="Checking session" />;
   }
 
   if (!configured) {

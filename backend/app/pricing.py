@@ -35,7 +35,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import date
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
-PRICING_VERSION = "2026-10-24.1"
+PRICING_VERSION = "2026-12-28.1"
 
 # A run at or above this price asks for explicit confirmation in the UI.
 CONFIRM_ABOVE = 25
@@ -45,7 +45,7 @@ BOUNDS: Dict[str, Tuple[int, int]] = {
     "trainer": (2, 300),
     "analysis": (2, 2),
     "backtester": (1, 40),
-    "testdata": (2, 120),
+    "testdata": (1, 150),
     "labeling-optimizer": (1, 150),
 }
 
@@ -62,10 +62,13 @@ TOOL_LABELS: Dict[str, str] = {
 GENERATOR_IMAGES_PER_CREDIT = 400
 TRAINER_IMAGE_EPOCHS_PER_CREDIT = 4000
 BACKTEST_PREDICTIONS_PER_CREDIT = 1000
-TESTDATA_CHARTS_PER_CREDIT = 25
+TESTDATA_CHARTS_PER_CREDIT = 400
 OPTIMIZER_EVALUATIONS_PER_CREDIT = 8_000_000
 
-# The optimizer script searches a fixed grid; only the history length is configurable.
+# The quote still assumes this grid. Configurable searches are rejected above this cell
+# count, so the price does not scale with a larger requested grid. Changing this number
+# changes prices: bump PRICING_VERSION and record why. Do not do that as part of making
+# the grid configurable.
 OPTIMIZER_GRID = 25 * 25 * 200
 
 TRAINER_STANDARD = {"image_height": 224, "image_width": 224, "epochs": 30, "val_split": 0.2}
@@ -213,22 +216,40 @@ def _backtester(p: Mapping[str, Any]) -> Quote:
 
 
 def _testdata(p: Mapping[str, Any]) -> Quote:
-    # One chart per bar in the test window, per symbol (the generator's --x argument).
-    bars = max(1, _int(p.get("period_length_units"), 30))
-    n_symbols = symbol_count(p.get("symbols"))
-    charts = bars * n_symbols
+    # Price expected eligible trading observations, not calendar-day --x steps.
+    from app.services.testdata_estimate import estimate_testdata
+
+    estimate = estimate_testdata(p)
+    charts = max(1, int(estimate["charts"]))
+    n_symbols = int(estimate["symbols"])
     dim = max(32, _int(p.get("img_dim"), 224))
-    return _finish(
-        "testdata", 2, charts * _pixels(dim, dim), TESTDATA_CHARTS_PER_CREDIT,
-        f"2 + ceil(charts x image-size factor / {TESTDATA_CHARTS_PER_CREDIT})",
+    quote = _finish(
+        "testdata", 1, charts * _pixels(dim, dim), TESTDATA_CHARTS_PER_CREDIT,
+        f"1 + ceil(estimated eligible charts x image-size factor / {TESTDATA_CHARTS_PER_CREDIT})",
         [
-            {"label": "Bars in test window", "value": bars},
+            {"label": "Estimated eligible charts", "value": charts},
             {"label": "Assets", "value": n_symbols},
-            {"label": "Charts (up to)", "value": charts},
+            {"label": "Timeframe", "value": estimate["timeframe"]},
+            {"label": "Lookback", "value": f"{estimate['lookback_days']} days"},
+            {"label": "Horizon", "value": f"{estimate['horizon_bars']} bars"},
             {"label": "Image size", "value": f"{dim} px"},
+            {"label": "Estimate", "value": "Not an exact generated count"},
         ],
-        {"bars": bars, "symbols": n_symbols, "charts": charts, "img_dim": dim},
+        {
+            "bars": charts,
+            "symbols": n_symbols,
+            "charts": charts,
+            "estimated_images": charts,
+            "img_dim": dim,
+            "timeframe": estimate["timeframe"],
+            "window_start": estimate["window_start"],
+            "window_end": estimate["window_end"],
+            "horizon_bars": estimate["horizon_bars"],
+            "estimate_methods": estimate["methods"],
+        },
+        kind="estimated",
     )
+    return quote
 
 
 def _optimizer(p: Mapping[str, Any]) -> Quote:
@@ -266,6 +287,23 @@ def quote(tool: str, params: Optional[Mapping[str, Any]] = None) -> Quote:
     if pricer is None:
         return Quote(tool=tool, credits=0, kind="fixed", label=tool, formula="No credit charge")
     return pricer(params or {})
+
+
+def testdata_credits_for_charts(charts: int, img_dim: int = 224) -> int:
+    """Credit price of a realised testdata chart count, using the generator image coefficient."""
+    dim = max(32, int(img_dim or 224))
+    n = max(0, int(charts))
+    if n <= 0:
+        return 0
+    return _finish(
+        "testdata",
+        1,
+        n * _pixels(dim, dim),
+        TESTDATA_CHARTS_PER_CREDIT,
+        "realised testdata charts",
+        [],
+        {"charts": n, "img_dim": dim},
+    ).credits
 
 
 def default_cost(tool: str) -> int:

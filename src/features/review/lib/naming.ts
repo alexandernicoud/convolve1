@@ -1,6 +1,10 @@
 /**
- * Human-readable, metadata-derived names. Internal ids are never replaced, only
- * shown as secondary identifiers. User-defined display names always win.
+ * Human-readable, metadata-derived names for research artifacts.
+ *
+ * Display-name priority: user-defined display_name → meaningful given/auto name →
+ * metadata-derived title → neutral fallback. Internal ids are never the primary
+ * title when meaningful metadata exists; they remain secondary identifiers only.
+ * Instrument pickers must use these helpers (see `src/features/research/`).
  */
 import type { DatasetListItem, InternalModel, ReviewDataset, ReviewModel, ReviewRun } from "@/lib/api";
 import { fracLabel, shortId } from "./format";
@@ -20,10 +24,13 @@ const OPAQUE_PATTERNS = [
   /^model_\d{8}_\d{6}_[0-9a-f]+(\.keras)?$/i,
   /^dataset_\d{8}_\d{6}_[0-9a-f]+$/i,
   /^\d{8}_\d{6}_[0-9a-f]+$/i,
+  /^lab_\d{8}_\d{6}_[0-9a-f]+$/i,
   /^training-dataset-.+\.zip$/i,
   /^generator run /i,
   /^generated:/i,
   /^\d+\s*imgs?$/i,
+  /^(test|val|testset)_[a-z0-9._\-^]+_\d{4}-\d{2}-\d{2}$/i,
+  /^testset_[0-9a-f]{6,}$/i,
 ];
 
 export function isOpaqueName(name?: string | null): boolean {
@@ -84,8 +91,9 @@ export function modelName(m: ReviewModel): AssetName {
 }
 
 export function datasetName(d: ReviewDataset): AssetName {
-  const userGiven = d.auto_name ?? (d.display_name ? null : d.name) ?? null;
-  const given = userGiven && !isOpaqueName(userGiven) && userGiven !== d.dataset_id ? userGiven : null;
+  const display = d.display_name?.trim() || null;
+  const userGiven = d.auto_name ?? (display ? null : d.name) ?? null;
+  const given = userGiven && !isOpaqueName(userGiven) && userGiven !== d.dataset_id ? userGiven.trim() : null;
   const meta = compose([
     formatSymbols(d.symbols),
     d.timeframe ? d.timeframe.toUpperCase() : null,
@@ -93,12 +101,11 @@ export function datasetName(d: ReviewDataset): AssetName {
   ]);
   const kind = d.kind === "test" ? "Test set" : d.kind === "training" ? "Training set" : "Dataset";
   const form = d.representation === "archive" ? "archive" : null;
-  const derived = given
-    ? compose([given, meta && !given.includes(meta) ? meta : null])
-    : meta
-      ? compose([meta, form ? `${kind} ${form}` : kind])
-      : compose([kind, form, shortId(d.dataset_id || d.generator_run_id || d.id)]);
-  return { title: d.display_name || derived, derived, opaque: !given && !meta };
+  const derived = meta
+    ? compose([meta, form ? `${kind} ${form}` : kind])
+    : compose([kind, form, shortId(d.dataset_id || d.generator_run_id || d.id)]);
+  const title = display || given || derived;
+  return { title, derived, opaque: !display && !given && !meta };
 }
 
 function str(v: unknown): string | null {
@@ -111,9 +118,11 @@ export function runName(r: ReviewRun, modelTitles?: Map<string, string>): AssetN
   let ctx: string | null = null;
   if (r.tool === "backtester") {
     const model = r.links?.trainer_run_id || r.links?.model_id;
+    const modelTitle = model ? modelTitles?.get(model) ?? `model ${shortId(model)}` : null;
+    const symbol = r.backtest?.symbol ?? null;
     ctx = compose([
-      r.backtest?.symbol ?? null,
-      model ? modelTitles?.get(model) ?? `model ${shortId(model)}` : null,
+      symbol && modelTitle && modelTitle.toUpperCase().includes(String(symbol).toUpperCase()) ? null : symbol,
+      modelTitle,
     ]);
   } else if (r.tool === "labeling-optimizer") {
     const c = r.optimizer?.config || {};

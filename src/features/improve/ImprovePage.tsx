@@ -1,17 +1,34 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { AlertTriangle, ArrowRight, ChevronDown, FlaskConical, Loader2 } from "lucide-react";
 import {
   improveApi,
   internalModelsApi,
+  reviewApi,
   trainerApi,
   type ImproveExperiment,
   type ImproveSession,
   type InternalModel,
+  type ReviewModel,
   type TrainerArchitecture,
   type TrainingSession,
 } from "@/lib/api";
-import { confirmRun, chargeRunCredits } from "@/state/creditsStore";
+import {
+  confirmRun,
+  chargeRunCredits,
+  resolveRunStartAccepted,
+  resolveRunStartConflict,
+  resolveRunStartRejected,
+} from "@/state/creditsStore";
+import {
+  duplicateSubmissionRunId,
+  isDuplicateSubmission,
+  isOperationPayloadMismatch,
+  operationConflictFromError,
+  OperationConflictNotice,
+  type OperationConflictState,
+} from "@/features/reliability";
+import { ApiError } from "@/lib/api";
 import { useRunsStore } from "@/state/runsStore";
 import { btn, btnPrimary, btnSm, Caveat, cx, EmptyState, StatusPill, surface } from "@/features/review/components/primitives";
 import { findingBadge, type Finding } from "@/features/research/findings";
@@ -26,9 +43,20 @@ import { ConfigureExperiment } from "./ConfigureExperiment";
 import { useImproveNav } from "./improveNav";
 import { OptionCard, WarningNote } from "@/features/workspace/fields";
 import { BalancedRows, ComparisonMeter, ReferenceScale, workspaceSurface } from "@/features/workspace";
+import {
+  ExperimentContextBar,
+  parseExperimentId,
+  rememberRunExperimentOrigin,
+} from "@/features/research/laboratory";
 import { ImproveAssist } from "./pilot/improveAssistance";
+import { useConfigurationGuidance } from "@/features/workflow/guidance/controller";
+import { FixtureMonitor, terminalPreviewActive, usePreviewOffer, useTerminalPreview } from "@/features/workflow/guidance/preview";
+import { recordedFacts } from "@/features/workflow/guidance/terminal";
+import { computationWatch, improveWaiting } from "@/features/workflow/guidance/topics";
 import { useWorkflowPage } from "@/features/workflow/provider";
 import { WorkflowCue } from "@/features/workflow/navigator";
+import { ExperimentAssign } from "@/features/review/components/ExperimentAssign";
+import { experimentMemberModels, pickBySelectionPriority } from "@/features/research";
 
 const ORIGIN_LABEL: Record<string, string> = {
   backtest: "a backtest",
@@ -55,6 +83,7 @@ export default function ImprovePage({ pilot = false }: { pilot?: boolean }) {
   const model = parseModel(sp.get("model"));
   const preset = sp.get("preset");
   const asAnchor = sp.get("anchor") === "self";
+  const [overviewModels, setOverviewModels] = useState<ReviewModel[]>([]);
   const runId = model.kind === "trained" ? model.id : null;
   useWorkflowPage({
     instrument: "improve",
@@ -78,7 +107,11 @@ export default function ImprovePage({ pilot = false }: { pilot?: boolean }) {
   const [library, setLibrary] = useState<InternalModel[]>([]);
   const [launching, setLaunching] = useState(false);
   const [launchError, setLaunchError] = useState<string | null>(null);
+  const [operationConflict, setOperationConflict] = useState<{ variant: Variant; conflict: OperationConflictState } | null>(null);
   const [config, setConfig] = useState<Variant | null>(null);
+  const [experimentFolderId, setExperimentFolderId] = useState(
+    () => parseExperimentId(sp.get("experiment")) || parseExperimentId(sp.get("experiment_folder_id")) || "",
+  );
   const [tab, setTab] = useState<Tab | null>(null);
   const experimentsRef = useRef<HTMLElement>(null);
   const exploreRef = useRef<HTMLElement>(null);
@@ -86,7 +119,50 @@ export default function ImprovePage({ pilot = false }: { pilot?: boolean }) {
   useEffect(() => {
     trainerApi.getCatalog().then((c) => setArchs(c.architectures ?? [])).catch(() => setArchs([]));
     internalModelsApi.list().then(({ models }) => setLibrary(models)).catch(() => setLibrary([]));
+    reviewApi.getOverview().then((record) => setOverviewModels(record.models ?? [])).catch(() => setOverviewModels([]));
   }, []);
+
+  useEffect(() => {
+    const exp = parseExperimentId(sp.get("experiment")) || parseExperimentId(sp.get("experiment_folder_id"));
+    if (exp) setExperimentFolderId((prev) => prev || exp);
+  }, [sp]);
+
+  useEffect(() => {
+    if (model.kind) return;
+    const raw = sp.get("modelRunId") || sp.get("modelId") || sp.get("trainer_run");
+    if (raw) {
+      if (library.length === 0) return;
+      const matched = library.find((m) => m.model_id === raw || m.training_run_id === raw);
+      if (matched?.kind === "uploaded") {
+        setSp((cur) => {
+          const n = new URLSearchParams(cur);
+          n.set("model", `uploaded:${matched.model_id}`);
+          return n;
+        }, { replace: true });
+        return;
+      }
+      const trainedId = matched?.training_run_id || raw;
+      setSp((cur) => {
+        const n = new URLSearchParams(cur);
+        n.set("model", `trained:${trainedId}`);
+        return n;
+      }, { replace: true });
+      return;
+    }
+    if (!experimentFolderId || library.length === 0) return;
+    const experiment = experimentMemberModels(library, overviewModels, experimentFolderId).filter(
+      (m) => m.kind === "trained" && m.training_run_id && m.lifecycle !== "candidate",
+    );
+    const pick = pickBySelectionPriority({ experiment, library: [] });
+    if (pick?.item.training_run_id) {
+      setSp((cur) => {
+        if (cur.get("model") || cur.get("modelRunId") || cur.get("modelId")) return cur;
+        const n = new URLSearchParams(cur);
+        n.set("model", `trained:${pick.item.training_run_id}`);
+        return n;
+      }, { replace: true });
+    }
+  }, [model.kind, sp, library, experimentFolderId, overviewModels, setSp]);
 
   const refresh = useCallback(async () => {
     if (!runId) return;
@@ -152,19 +228,42 @@ export default function ImprovePage({ pilot = false }: { pilot?: boolean }) {
 
   const cost = (v: Variant) => pricingFor(v.request, session?.dataset?.image_count ?? null);
 
-  const launch = async (v: Variant) => {
+  const launch = async (v: Variant, forceFreshOperation = false) => {
     if (!anchorId || !baseline || launching) return;
     setLaunchError(null);
+    setOperationConflict(null);
+    const requestPayload = {
+      ...v.request,
+      experiment: experimentPayload(v, anchorId, from),
+      ...(experimentFolderId ? { experiment_folder_id: experimentFolderId } : {}),
+    };
     // The credit confirmation is its own modal; close the configuration first so it is not blocked.
     setConfig(null);
-    if (!(await confirmRun("trainer", cost(v)))) {
+    if (
+      !(await confirmRun("trainer", cost(v), {
+        payload: requestPayload as unknown as Record<string, unknown>,
+        forceFreshOperation,
+      }))
+    ) {
       setConfig(v);
       return;
     }
     setLaunching(true);
     try {
-      const res = await trainerApi.run({ ...v.request, experiment: experimentPayload(v, anchorId, from) });
+      const res = await trainerApi.run(requestPayload);
+      rememberRunExperimentOrigin(res.run_id, experimentFolderId);
+      resolveRunStartAccepted("trainer", res.run_id, train(res.run_id));
       chargeRunCredits("trainer");
+      if (res.experiment_assignment?.status === "failed" && typeof window !== "undefined") {
+        try {
+          window.sessionStorage.setItem(
+            `convolve:assignment:${res.run_id}`,
+            JSON.stringify(res.experiment_assignment),
+          );
+        } catch {
+          /* ignore */
+        }
+      }
       useRunsStore.getState().registerRun({
         id: res.run_id,
         tool: "trainer",
@@ -178,12 +277,137 @@ export default function ImprovePage({ pilot = false }: { pilot?: boolean }) {
       setTab("running");
       experimentsRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
     } catch (e) {
+      const dupId = duplicateSubmissionRunId(e);
+      if (isDuplicateSubmission(e) && dupId) {
+        rememberRunExperimentOrigin(dupId, experimentFolderId);
+        resolveRunStartAccepted("trainer", dupId, train(dupId));
+        chargeRunCredits("trainer");
+        useRunsStore.getState().registerRun({
+          id: dupId,
+          tool: "trainer",
+          status: "running",
+          progress: 0,
+          stage: "starting",
+          message: `Improve: reconnecting…`,
+          route: train(dupId),
+        });
+        await refresh();
+        setTab("running");
+        return;
+      }
+      if (isOperationPayloadMismatch(e)) {
+        const conflict = operationConflictFromError(e);
+        resolveRunStartConflict("trainer", conflict?.existingRunId);
+        if (conflict) setOperationConflict({ variant: v, conflict });
+        setLaunchError(null);
+        return;
+      }
+      if (e instanceof ApiError && e.status >= 400 && e.status < 500) {
+        resolveRunStartRejected("trainer");
+      }
       setLaunchError(e instanceof Error ? e.message : "Could not start the run");
       setConfig(v);
     } finally {
       setLaunching(false);
     }
   };
+
+  const liveExperiment = ws?.experiments.find((item) => item.group === "running" || item.group === "queued") ?? null;
+  const improveStatus = loadError && liveExperiment
+    ? "uncertain"
+    : !liveExperiment
+      ? null
+      : liveExperiment.group === "queued"
+        ? "queued"
+        : "running";
+  const improveChange = liveExperiment?.changed?.[0]
+    ? `${liveExperiment.changed[0].label}: ${String(liveExperiment.changed[0].from)} → ${String(liveExperiment.changed[0].to)}`
+    : null;
+  const location = useLocation();
+  const watchedImprove = useRef<string | null>(null);
+  if (liveExperiment) watchedImprove.current = liveExperiment.run_id;
+  const settled = watchedImprove.current
+    ? ws?.experiments.find((item) => item.run_id === watchedImprove.current && item.group !== "running" && item.group !== "queued") ?? null
+    : null;
+  const settledStatus: "failed" | "cancelled" | "interrupted" | "succeeded" | null = settled?.group === "failed" || settled?.status === "failed"
+    ? "failed"
+    : settled?.status === "cancelled"
+      ? "cancelled"
+      : settled?.status === "interrupted"
+        ? "interrupted"
+        : settled
+          ? "succeeded"
+          : null;
+  const change = settled?.changed?.[0]
+    ? `${settled.changed[0].label}: ${String(settled.changed[0].from)} → ${String(settled.changed[0].to)}`
+    : improveChange;
+  const auc = settled?.metrics?.roc_auc;
+  const terminal = settled && settledStatus
+    ? {
+        runId: settled.run_id,
+        instrument: "improve" as const,
+        status: settledStatus,
+        identity: change || settled.variant_key || "Improvement variant",
+        artifactReady: settledStatus === "succeeded",
+        facts: recordedFacts([
+          { label: "Change", value: change },
+          { label: "Validation ROC-AUC", value: typeof auc === "number" && Number.isFinite(auc) ? auc.toFixed(3) : null },
+          { label: "Recorded verdict", value: settled.verdict?.verdict && settled.verdict.verdict !== "pending" ? settled.verdict.verdict.split("_").join(" ") : null },
+        ]),
+        detail: settledStatus === "failed" ? null : settled.decision?.decision === "kept" ? "This variant was kept in a separate decision. This dialog does not promote it." : settled.decision?.decision === "discarded" ? "This variant was discarded in a separate decision." : "This variant has not been accepted or discarded.",
+        preview: terminalPreviewActive(location.search, "improve"),
+        primary: { label: "Compare research variants", href: runId ? `/tools/improve?model=${encodeURIComponent(`trained:${runId}`)}` : "/tools/improve", kind: "inspect" as const },
+        secondary: [],
+      }
+    : null;
+  const preview = usePreviewOffer("improve");
+  const terminalPreview = useTerminalPreview("improve");
+  useConfigurationGuidance((terminal ? null : terminalPreview) ?? (terminal ? null : preview) ?? {
+    active: Boolean(pilot && (improveStatus === "running" || improveStatus === "queued" || (!launching && !config && model.kind !== "uploaded" && !liveExperiment))),
+    items: pilot && liveExperiment && (improveStatus === "running" || improveStatus === "queued")
+      ? improveWaiting({
+          runId: liveExperiment.run_id,
+          label: liveExperiment.variant_key,
+          change: improveChange,
+        })
+      : !pilot || model.kind === "uploaded"
+        ? []
+        : !runId
+          ? [
+              {
+                id: "improve.model",
+                instrument: "improve",
+                contextKey: "none",
+                priority: 1,
+                purpose: "Improvement needs a recorded training run.",
+                headline: "Select a source model",
+                explanation: "A comparison needs a model trained in Convolve, with its dataset and settings recorded. Opening this page does not create a variant.",
+                primaryLabel: "Select a model",
+                primaryTarget: "improve-model",
+              },
+            ]
+          : session
+            ? [
+                {
+                  id: "improve.compare",
+                  instrument: "improve",
+                  contextKey: runId,
+                  priority: 4,
+                  purpose: "Variants stay on the recorded methodology.",
+                  headline: "Variants use the original methodology",
+                  explanation: "Each variant keeps the recorded settings of this model so the comparison is one change at a time. This page does not diagnose a weakness, and nothing is trained until you start a run.",
+                  primaryLabel: "Review the variants",
+                  primaryTarget: "explore",
+                },
+              ]
+            : [],
+    computation: pilot && liveExperiment && improveStatus
+      ? computationWatch(improveStatus, liveExperiment.run_id)
+      : pilot && settled && settledStatus
+        ? computationWatch(settledStatus, settled.run_id)
+        : null,
+    terminal,
+  });
 
   if (model.kind === "uploaded") {
     return (
@@ -201,9 +425,16 @@ export default function ImprovePage({ pilot = false }: { pilot?: boolean }) {
   if (!runId) {
     return (
       <>
+        {preview ? <FixtureMonitor /> : null}
         {pilot ? <ImproveAssist findings={[]} recommendation={null} /> : null}
         {pilot ? <WorkflowCue active>Select a trained model.</WorkflowCue> : null}
-        <ModelPicker pilot={pilot} onPick={(id) => setSp({ model: `trained:${id}` })} />
+        <div id="improve-model">
+          <ModelPicker
+            pilot={pilot}
+            experimentId={experimentFolderId || null}
+            onPick={(id) => setSp({ model: `trained:${id}` })}
+          />
+        </div>
       </>
     );
   }
@@ -224,6 +455,11 @@ export default function ImprovePage({ pilot = false }: { pilot?: boolean }) {
             <div className={cx(surface, "h-64 animate-pulse")} />
           </div>
         )}
+        {runId ? (
+          <div className="mb-3 flex justify-end">
+            <ExperimentAssign placement="header" kind="run" assetId={runId} />
+          </div>
+        ) : null}
         <p className={cx("flex items-center gap-2 text-[13px]", pilot ? "text-[#FAFAFA]/55" : "text-white/45")}>
           <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> Diagnosing the model
         </p>
@@ -266,6 +502,11 @@ export default function ImprovePage({ pilot = false }: { pilot?: boolean }) {
 
   return (
     <Shell className={pilot ? "cv-workspace" : undefined} intro={pilot ? <></> : undefined}>
+      {preview ? <FixtureMonitor /> : null}
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <ExperimentContextBar experimentFolderId={experimentFolderId || null} pilot={pilot} className="min-w-0 flex-1" />
+        {runId ? <ExperimentAssign placement="header" kind="run" assetId={runId} /> : null}
+      </div>
       {pilot ? <ImproveAssist modelName={originalName} findings={findings} recommendation={rec} variant={variantFor(rec.key)} /> : null}
       {redirectedFrom ? (
         <div className={cx(surface, "flex flex-wrap items-center justify-between gap-3 p-4 text-[13px] text-white/75")}>
@@ -407,11 +648,13 @@ export default function ImprovePage({ pilot = false }: { pilot?: boolean }) {
             )
           ) : current === "running" ? (
             pilot ? (
+              <div data-computation-progress>
               <BalancedRows min={320} max={2} gap={12}>
                 {lists.running.map((e) => (
                   <RunningCard key={e.run_id} e={e} pilot />
                 ))}
               </BalancedRows>
+              </div>
             ) : (
             <div className="grid gap-3 lg:grid-cols-2">
               {lists.running.map((e) => (
@@ -440,6 +683,7 @@ export default function ImprovePage({ pilot = false }: { pilot?: boolean }) {
                     e={e}
                     ws={ws}
                     pilot
+                    experimentFolderId={experimentFolderId || null}
                     busy={launching || blocked}
                     onDone={() => void refresh()}
                     onSeedOriginal={() => seedVariant && setConfig(seedVariant)}
@@ -457,6 +701,7 @@ export default function ImprovePage({ pilot = false }: { pilot?: boolean }) {
                     key={e.run_id}
                     e={e}
                     ws={ws}
+                    experimentFolderId={experimentFolderId || null}
                     busy={launching || blocked}
                     onDone={() => void refresh()}
                     onSeedOriginal={() => seedVariant && setConfig(seedVariant)}
@@ -581,7 +826,7 @@ export default function ImprovePage({ pilot = false }: { pilot?: boolean }) {
                   Original run: <span className="font-digits text-white/75">{anchorId}</span>
                 </div>
                 <div>
-                  Dataset: <span className="font-digits text-white/75">{session.dataset?.id ?? MISSING}</span>
+                  Dataset: <span className="text-white/75">{session.dataset?.name || session.dataset?.id || MISSING}</span>
                 </div>
                 <div>Session: <span className="font-digits text-white/75">{ws.session_id}</span></div>
                 <div>
@@ -618,6 +863,18 @@ export default function ImprovePage({ pilot = false }: { pilot?: boolean }) {
         </div>
       </details>
 
+      {operationConflict ? (
+        <OperationConflictNotice
+          conflict={operationConflict.conflict}
+          existingRunHref={
+            operationConflict.conflict.existingRunId ? train(operationConflict.conflict.existingRunId) : null
+          }
+          onRetryFresh={() => void launch(operationConflict.variant, true)}
+          onDismiss={() => setOperationConflict(null)}
+          busy={launching}
+        />
+      ) : null}
+
       <ConfigureExperiment
         variant={config}
         base={baseline.request}
@@ -630,6 +887,9 @@ export default function ImprovePage({ pilot = false }: { pilot?: boolean }) {
         launching={launching}
         error={launchError}
         pilot={pilot}
+        experimentFolderId={experimentFolderId}
+        onExperimentFolderId={setExperimentFolderId}
+        sourceRunId={anchorId}
         onClose={() => {
           setConfig(null);
           setLaunchError(null);

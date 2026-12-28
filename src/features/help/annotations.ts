@@ -98,7 +98,7 @@ const entries = [
     id: "credits-estimate",
     title: "Run price",
     body: "The credit price on the run button is calculated on the server from these settings. It updates as you change them.",
-    more: "Fixed prices do not change after you start. Credits are not charged while the beta runs with charging off.",
+    more: "Fixed prices do not change after you start. Admitted beta accounts deduct credits on submission and failed runs are refunded automatically.",
     href: "/help#credits",
   },
 

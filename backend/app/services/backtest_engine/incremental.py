@@ -132,7 +132,12 @@ def compute_incremental(
     out: Dict[str, Any] = {
         "version": INCREMENTAL_VERSION,
         "method": __doc__.strip(),
-        "same_as_cnn": "Same test samples, bars, TP/SL/horizon exits, sizing, limits and per-side costs.",
+        "position_policy": cfg.position_policy,
+        "max_positions_per_symbol": cfg.max_positions_per_symbol,
+        "same_as_cnn": (
+            f"Same test samples, bars, TP/SL/horizon exits, sizing, limits, per-side costs, "
+            f"and position policy ({cfg.position_policy})."
+        ),
     }
     cnn_eq = _series(cnn_res.equity["date"], cnn_res.equity["equity"]) if len(cnn_res.equity) else None
     cnn = {

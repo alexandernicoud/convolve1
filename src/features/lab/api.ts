@@ -124,6 +124,7 @@ export type LabSession = {
   fingerprint: string;
   created_at: number;
   registered?: boolean;
+  experiment_folder_id?: string | null;
   jobs?: number;
   completed?: string[];
 };
@@ -175,7 +176,7 @@ export const labApi = {
     request<InterveneResult>("/api/lab/intervene", { method: "POST", body: JSON.stringify({ ...ref, ...body }) }),
   actmax: (ref: ModelRef, body: { layer: string; channel: number; steps?: number }) =>
     request<ActMaxResult>("/api/lab/actmax", { method: "POST", body: JSON.stringify({ ...ref, ...body }) }),
-  submit: (ref: ModelRef, body: { session_id?: string | null; kind: ExperimentKind; params: Record<string, unknown> }) =>
+  submit: (ref: ModelRef, body: { session_id?: string | null; kind: ExperimentKind; params: Record<string, unknown>; experiment_folder_id?: string | null }) =>
     request<{ session_id: string; job_id: string; reused: boolean }>("/api/lab/jobs", { method: "POST", body: JSON.stringify({ ...ref, ...body }) }),
   sessions: (f: { model_kind?: ModelKind; model_id?: string }) => request<{ sessions: LabSession[] }>(`/api/lab/sessions?${qs(f)}`),
   session: (id: string) => request<{ session: LabSession; jobs: LabJob[] }>(`/api/lab/sessions/${encodeURIComponent(id)}`),

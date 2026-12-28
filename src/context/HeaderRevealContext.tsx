@@ -37,6 +37,21 @@ export function isCompactHeaderPathname(pathname: string): boolean {
 }
 
 /**
+ * Canonical authenticated workspace routes rendered inside WorkspaceShell / TechnicalLayout.
+ * These routes own their own authenticated DashboardTopBar + sidebar chrome and must never
+ * mount the public marketing Header above the workspace.
+ */
+export function isCanonicalWorkspacePathname(pathname: string): boolean {
+  if (pathname.startsWith("/archive")) return false;
+  if (pathname === "/dashboard" || pathname.startsWith("/dashboard/")) return true;
+  if (pathname === "/credits" || pathname === "/account") return true;
+  if (pathname.startsWith("/tools/")) return true;
+  if (pathname.startsWith("/products/labeling-optimizer/")) return true;
+  if (pathname.startsWith("/products/trainer/analysis/")) return true;
+  return false;
+}
+
+/**
  * Single-screen routes where the revealed header floats over the shell instead of pushing it
  * down, so hovering the header never resizes (reflows) the page layout.
  */
@@ -101,11 +116,14 @@ export function HeaderRevealProvider({ children }: { children: ReactNode }) {
 
   const headerOverlay = revealMode && isOverlayHeaderPathname(pathname);
 
+  const canonicalWorkspace = useMemo(() => isCanonicalWorkspacePathname(pathname), [pathname]);
+
   const compactShellTopPx = useMemo(() => {
+    if (canonicalWorkspace) return 0;
     if (!compactRoute) return HEADER_PX;
     if (headerOverlay) return getCompactShellTopPx(true, false);
     return getCompactShellTopPx(revealMode, revealMode ? headerRevealed : true);
-  }, [compactRoute, revealMode, headerRevealed, headerOverlay]);
+  }, [canonicalWorkspace, compactRoute, revealMode, headerRevealed, headerOverlay]);
 
   const headerContentPushPx = useMemo(() => {
     if (!compactRoute) return HEADER_PX;

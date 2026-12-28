@@ -264,7 +264,11 @@ def lab_image(request: Request, model_kind: ModelKind, model_id: str, dataset_id
     if path is None:
         raise HTTPException(status_code=404, detail="Image not found")
     png = core.display_png_bytes(path, lm.input_size) if alpha else core.input_png_bytes(core.load_model_input(path, lm.input_size))
-    return Response(content=png, media_type="image/png", headers={"Cache-Control": "private, max-age=3600"})
+    return Response(
+        content=png,
+        media_type="image/png",
+        headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"},
+    )
 
 
 # --------------------------------------------------------------------------- single-image tools
@@ -397,7 +401,10 @@ def _session_dir(uid: Optional[str], session_id: str) -> str:
 
 
 def _session_public(meta: Dict[str, Any]) -> Dict[str, Any]:
-    return {k: meta.get(k) for k in ("session_id", "model", "dataset_id", "fingerprint", "created_at", "registered")}
+    return {
+        k: meta.get(k)
+        for k in ("session_id", "model", "dataset_id", "fingerprint", "created_at", "registered", "experiment_folder_id")
+    }
 
 
 def _latest_results(d: str) -> Dict[str, Dict[str, Any]]:
@@ -414,6 +421,7 @@ class JobRequest(ModelRef):
     session_id: Optional[str] = None
     kind: Literal["atlas", "sensitivity", "faithfulness", "features", "embedding", "stability"]
     params: Dict[str, Any] = Field(default_factory=dict)
+    experiment_folder_id: Optional[str] = None
 
 
 ALLOWED_PARAMS = {
@@ -455,10 +463,35 @@ def _on_finish(uid: Optional[str], session_id: str, d: str, kind: str):
             jobs.write_json(os.path.join(jobs.lab_dir(d), "findings.json"), findings.derive(_latest_results(d)))
         except Exception:
             m.logger.exception("Could not write findings for %s", session_id)
+        exp_id = str(meta.get("experiment_folder_id") or "").strip() or None
         if not meta.get("registered"):
-            m.register_run(session_id, "analysis", f"/tools/analysis?session={session_id}", user_id=uid, status="running", charge=False)
+            route = f"/tools/analysis/runs/{session_id}"
+            if exp_id:
+                route = f"{route}?experiment={exp_id}"
+            m.register_run(session_id, "analysis", route, user_id=uid, status="running", charge=False)
             meta["registered"] = True
             jobs.write_session(d, meta)
+        model_info = meta.get("model") if isinstance(meta.get("model"), dict) else {}
+        inherit_refs: List[tuple] = []
+        if model_info.get("id"):
+            inherit_refs.append(("model", str(model_info["id"])))
+            if model_info.get("kind") == "trained":
+                inherit_refs.append(("run", str(model_info["id"])))
+        if meta.get("dataset_id"):
+            inherit_refs.append(("dataset", str(meta["dataset_id"])))
+        try:
+            assignment = m._assign_run_to_experiment_folder(
+                uid,
+                session_id,
+                experiment_folder_id=exp_id,
+                inherit_from=inherit_refs or None,
+            )
+            assigned_id = (assignment or {}).get("experiment_folder_id")
+            if assigned_id and not meta.get("experiment_folder_id"):
+                meta["experiment_folder_id"] = assigned_id
+                jobs.write_session(d, meta)
+        except Exception:
+            m.logger.exception("Could not associate analysis session %s with experiment", session_id)
         m.update_run_progress(session_id, 1.0, "done", f"Lab: {kind} completed", "succeeded")
 
     return done
@@ -468,6 +501,9 @@ def _on_finish(uid: Optional[str], session_id: str, d: str, kind: str):
 def lab_submit_job(body: JobRequest, request: Request) -> Dict[str, Any]:
     uid = get_current_user_id(request)
     _entitled(uid, "lab.advanced")
+    from app.services import beta_limits
+
+    beta_limits.check_tool_submission(uid, tool="analysis")
     if body.session_id:
         d = _session_dir(uid, body.session_id)
         meta = jobs.read_session(d) or {}
@@ -501,6 +537,7 @@ def lab_submit_job(body: JobRequest, request: Request) -> Dict[str, Any]:
         session_id = jobs.new_session_id()
         d = str(run_dir_for(session_id, uid))
         os.makedirs(d, exist_ok=True)
+        exp_dest = (body.experiment_folder_id or "").strip() or None
         meta = {
             "session_id": session_id,
             "owner": uid,
@@ -509,12 +546,23 @@ def lab_submit_job(body: JobRequest, request: Request) -> Dict[str, Any]:
             "fingerprint": lm.fingerprint,
             "created_at": time.time(),
             "registered": False,
+            **({"experiment_folder_id": exp_dest} if exp_dest else {}),
         }
         jobs.write_session(d, meta)
-        ctx_doc = {"source": "lab", "model_id": r.model_id, "dataset_id": r.dataset_id, "created_at": meta["created_at"]}
+        ctx_doc: Dict[str, Any] = {
+            "source": "lab",
+            "model_id": r.model_id,
+            "dataset_id": r.dataset_id,
+            "created_at": meta["created_at"],
+        }
         if r.model_kind == "trained":
             ctx_doc["source_trainer_run_id"] = r.model_id
+        if exp_dest:
+            ctx_doc["experiment_folder_id"] = exp_dest
         jobs.write_json(os.path.join(d, "analysis_context.json"), ctx_doc)
+    elif body.experiment_folder_id and meta is not None and not meta.get("experiment_folder_id"):
+        meta["experiment_folder_id"] = body.experiment_folder_id.strip()
+        jobs.write_session(d, meta)
 
     try:
         job_id = jobs.submit(d, body.kind, params, identity, lambda: _ctx(r, core.get_model(r.model_path)), _on_finish(uid, session_id, d, body.kind))

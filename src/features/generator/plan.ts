@@ -35,6 +35,74 @@ export function initialWindow(
   return { volumeMode: "by_charts", trainingStartIso: defaultTrainingStartIso(today), referenceEndIso: defaultTrainingEndIso(today) };
 }
 
+export interface NaturalSymbolSummary {
+  symbol: string;
+  raw_bars: number;
+  first_bar: string | null;
+  last_bar: string | null;
+  decision_bars: number;
+  eligible_observations: number;
+  label1_count: number;
+  label0_count: number;
+  label1_pct: number | null;
+  label0_pct: number | null;
+  incomplete_horizon: number;
+  invalid_windows: number;
+  invalid_bars: number;
+  earliest_observation: string | null;
+  earliest_decision: string | null;
+  latest_decision: string | null;
+  stop_reason: string;
+}
+
+export interface NaturalDistribution {
+  eligible_observations: number;
+  label1_count: number;
+  label0_count: number;
+  label1_pct: number | null;
+  label0_pct: number | null;
+  excluded_incomplete_horizon: number;
+  excluded_invalid_windows: number;
+  excluded_total: number;
+  invalid_bars: number;
+  decision_bars: number;
+  raw_bars: number;
+  earliest_observation: string | null;
+  earliest_decision: string | null;
+  latest_decision: string | null;
+  per_symbol: NaturalSymbolSummary[];
+}
+
+export interface GeneratorSamplingPolicy {
+  balance_mode: BalanceMode;
+  sampling_with_replacement: boolean;
+  allows_repeated_observations: boolean;
+  augmentation: boolean;
+  balancing_strategy: "under_sample_majority" | "none";
+  unique_observations_per_image: number;
+  methodology: string;
+  tie_break: string;
+  entry_price: string;
+}
+
+export interface EstimatePerSymbolRow {
+  symbol: string;
+  raw_bars: number;
+  first_bar: string | null;
+  last_bar?: string | null;
+  stop_reason: string;
+  kept_label0?: number;
+  kept_label1?: number;
+  natural_eligible?: number;
+  natural_label1?: number;
+  natural_label0?: number;
+  natural_label1_pct?: number | null;
+  natural_label0_pct?: number | null;
+  natural_incomplete_horizon?: number;
+  natural_invalid_windows?: number;
+  failed?: boolean;
+}
+
 /** Response of `POST /api/training-chart-generator/estimate` (subset used by the UI). */
 export interface ChartEstimate {
   ok: boolean;
@@ -69,7 +137,11 @@ export interface ChartEstimate {
   failed_symbols: string[];
   window_per_class?: number;
   with_extension?: { final_total: number; fulfilled: boolean; earliest_observation: string | null; limit: { code: string; message: string } | null };
-  per_symbol?: { symbol: string; raw_bars: number; first_bar: string | null; stop_reason: string }[];
+  per_symbol?: EstimatePerSymbolRow[];
+  /** Authoritative uncapped natural distribution across the permitted history (GEN-01). */
+  natural?: NaturalDistribution;
+  /** Exact sampling and labeling contract used by the generator (GEN-01). */
+  sampling?: GeneratorSamplingPolicy;
 }
 
 const BARS_PER_STEP: Record<Timeframe, (end: Date, n: number) => Date> = {

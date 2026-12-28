@@ -31,6 +31,8 @@ export type BillingCatalog = {
   subscription: { credits_expire_at_period_end: boolean; past_due_grace_days: number };
   features: Record<string, string>;
   blocked_countries: string[];
+  operating_mode?: string;
+  checkout_enabled?: boolean;
 };
 
 export type SubscriptionState = {

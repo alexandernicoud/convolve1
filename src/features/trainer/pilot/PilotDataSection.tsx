@@ -1,8 +1,12 @@
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
+import { Link, useNavigate } from "react-router-dom";
 import { Check, ChevronDown, Loader2, Sparkles, Upload } from "lucide-react";
 import DatasetUploader from "@/components/DatasetUploader";
 import { cx } from "@/features/review/components/primitives";
 import { datasetListLabel } from "@/features/review/lib/naming";
+import type { ResearchDatasetChoice } from "@/features/research/artifactIdentity";
+import { ComponentErrorBoundary } from "@/features/reliability/ErrorBoundary";
+import { SkeletonPickerRows } from "@/components/skeleton/Skeleton";
 import { SECTION_COPY, type AdvancedOptions } from "@/features/trainer/options";
 import { SplitPreviewView } from "@/features/trainer/SplitPreview";
 import type { TrainerConfigState } from "@/features/trainer/state";
@@ -23,36 +27,177 @@ import { WorkflowCue } from "@/features/workflow/navigator";
 
 const PILOT_PATH = "/tools/trainer";
 
-function ValidationDatasetSelect({ s, economic }: { s: TrainerConfigState; economic: boolean }) {
-  const { opts, patchOpts, validationDatasetChoices } = s;
+/** Lazy so a picker-module failure cannot blank the Trainer form on load. */
+const ResearchArtifactPickerLazy = lazy(() =>
+  import("@/features/research/ResearchArtifactPicker").then((m) => ({ default: m.ResearchArtifactPicker })),
+);
+
+type PickerBridgeProps = {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  title: string;
+  description: string;
+  selectedKey?: string | null;
+  selectedKeys?: string[];
+  excludeTrainingId?: string | null;
+  requireExtracted?: boolean;
+  initialExperimentId?: string | null;
+  onPicked: (payload: { datasetId: string | null; generatorRunId: string | null; selectionMode: "extracted" | "archive"; totalImages: number | null }) => void;
+};
+
+function ResearchLibraryPickerBridge({
+  open,
+  onOpenChange,
+  title,
+  description,
+  selectedKey,
+  selectedKeys,
+  excludeTrainingId,
+  requireExtracted,
+  initialExperimentId,
+  onPicked,
+}: PickerBridgeProps) {
+  if (!open) return null;
   return (
-    <label className="block">
-      <span className={pilotLabel}>{economic ? "Natural chronological validation dataset" : "Validation dataset"}</span>
-      <select
-        className={pilotField}
-        value={opts.validation_dataset_id ?? ""}
-        onChange={(e) =>
-          patchOpts(
-            economic
-              ? {
-                  validation_source: "external_dataset",
-                  validation_method: "chronological",
-                  validation_dataset_id: e.target.value ? e.target.value : null,
-                }
-              : { validation_dataset_id: e.target.value ? e.target.value : null },
-          )
+    <ComponentErrorBoundary label="Research library picker" resetKey={title}>
+      <Suspense
+        fallback={
+          <div className="rounded-xl border border-[#2E2E2E] bg-[#0D0D0D] p-3">
+            <SkeletonPickerRows rows={3} label="Opening research library" />
+          </div>
         }
       >
-        <option value="">Select a dataset…</option>
-        {validationDatasetChoices.map((d) => (
-          <option key={d.dataset_id} value={d.dataset_id}>
-            {datasetListLabel(d)}
-            {d.kind === "test" ? " · test" : d.kind === "training" ? " · training" : ""}
-            {d.total_images != null ? ` · ${fmtInt(d.total_images)} charts` : ""}
-          </option>
-        ))}
-      </select>
-    </label>
+        <ResearchArtifactPickerLazy
+          open={open}
+          onOpenChange={onOpenChange}
+          category="dataset"
+          datasetIntent="training"
+          initialExperimentId={initialExperimentId}
+          title={title}
+          description={description}
+          selectedKey={selectedKey}
+          selectedKeys={selectedKeys}
+          filter={(item) => item.category === "dataset" && item.kind !== "test"}
+          eligibility={(item) => {
+            if (item.category !== "dataset") return { ok: false, reason: "Not a dataset." };
+            if (item.kind === "test") return { ok: false, reason: "Test sets are for backtests, not training." };
+            if (requireExtracted && !item.datasetId) {
+              return { ok: false, reason: "Archive only — import or extract before using for validation." };
+            }
+            if (excludeTrainingId && item.datasetId === excludeTrainingId) {
+              return { ok: false, reason: "Already selected as the training dataset." };
+            }
+            if (!item.datasetId && !item.generatorRunId) {
+              return { ok: false, reason: "No usable training identifier." };
+            }
+            return { ok: true };
+          }}
+          onSelect={(item) => {
+            if (item.category !== "dataset") return;
+            onPicked({
+              datasetId: item.datasetId,
+              generatorRunId: item.generatorRunId,
+              selectionMode: item.selectionMode,
+              totalImages: item.totalImages,
+            });
+            onOpenChange(false);
+          }}
+          emptyLabel="No matching datasets found."
+        />
+      </Suspense>
+    </ComponentErrorBoundary>
+  );
+}
+
+function ValidationDatasetSelect({ s, economic }: { s: TrainerConfigState; economic: boolean }) {
+  const { opts, patchOpts, selectValidationDataset, trainingDataset, validationDatasetChoices, datasetsById } = s;
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const selectedMeta = opts.validation_dataset_id ? datasetsById[opts.validation_dataset_id] : null;
+  const selectedLabel = selectedMeta
+    ? datasetListLabel(selectedMeta)
+    : opts.validation_dataset_id
+      ? "Selected validation dataset"
+      : null;
+
+  return (
+    <div className="space-y-2">
+      <label className="block">
+        <span className={pilotLabel}>{economic ? "Natural chronological validation dataset" : "Validation dataset"}</span>
+        <select
+          className={pilotField}
+          value={opts.validation_dataset_id ?? ""}
+          onChange={(e) =>
+            patchOpts(
+              economic
+                ? {
+                    validation_source: "external_dataset",
+                    validation_method: "chronological",
+                    validation_dataset_id: e.target.value ? e.target.value : null,
+                  }
+                : { validation_dataset_id: e.target.value ? e.target.value : null },
+            )
+          }
+        >
+          <option value="">Select a dataset…</option>
+          {validationDatasetChoices.map((d) => (
+            <option key={d.dataset_id} value={d.dataset_id}>
+              {datasetListLabel(d)}
+              {d.kind === "test" ? " · test" : d.kind === "training" ? " · training" : ""}
+              {d.total_images != null ? ` · ${fmtInt(d.total_images)} charts` : ""}
+            </option>
+          ))}
+        </select>
+      </label>
+      {selectedLabel ? <p className="text-[12.5px] text-[#FAFAFA]/50">{selectedLabel}</p> : null}
+      <button type="button" className={pilotSubtle} onClick={() => setPickerOpen(true)}>
+        Browse research library
+      </button>
+      <ResearchLibraryPickerBridge
+        open={pickerOpen}
+        onOpenChange={setPickerOpen}
+        title={economic ? "Select chronological validation dataset" : "Select validation dataset"}
+        description="Only registered extracted datasets can be used for validation. Experiment membership does not establish independence from the training set."
+        selectedKey={opts.validation_dataset_id}
+        excludeTrainingId={trainingDataset?.dataset_id}
+        requireExtracted
+        initialExperimentId={s.experimentFolderId || null}
+        onPicked={(payload) => {
+          if (!payload.datasetId) return;
+          const choice: ResearchDatasetChoice = {
+            category: "dataset",
+            key: payload.datasetId,
+            title: "",
+            subtitle: "",
+            kind: "training",
+            selectionMode: "extracted",
+            datasetId: payload.datasetId,
+            generatorRunId: payload.generatorRunId,
+            testdataRunId: null,
+            overviewId: payload.datasetId,
+            archiveOverviewId: null,
+            orgIds: [payload.datasetId],
+            favorite: false,
+            archived: false,
+            symbols: null,
+            timeframe: null,
+            periodStart: null,
+            periodEnd: null,
+            totalImages: payload.totalImages,
+            takeProfit: null,
+            stopLoss: null,
+            horizonBars: null,
+            timespanUnit: null,
+            timespanCount: null,
+            createdAt: null,
+            experimentIds: [],
+            experimentNames: [],
+            representation: "extracted",
+            searchText: "",
+          };
+          selectValidationDataset(choice, economic);
+        }}
+      />
+    </div>
   );
 }
 
@@ -79,8 +224,8 @@ function ValidationDatasetCreateControls({ s }: { s: TrainerConfigState }) {
 }
 
 function DatasetSources({ s }: { s: TrainerConfigState }) {
+  const navigate = useNavigate();
   const {
-    navigate,
     config,
     setConfig,
     setError,
@@ -98,6 +243,9 @@ function DatasetSources({ s }: { s: TrainerConfigState }) {
     genRunLabel,
     datasetsById,
     datasetCardMeta,
+    selectResearchDataset,
+    importPinnedGenerator,
+    pinnedGeneratorNeedsImport,
     setShowUpload,
     showChangeDataset,
     setShowChangeDataset,
@@ -107,6 +255,16 @@ function DatasetSources({ s }: { s: TrainerConfigState }) {
     usingLatestGenerated,
     convolveDatasetReady,
   } = s;
+  const [pickerOpen, setPickerOpen] = useState(false);
+
+  const inspectHref = datasetCardMeta?.datasetId
+    ? `/tools/run-log?tab=datasets&inspect=${encodeURIComponent(`dataset:${datasetCardMeta.datasetId}`)}`
+    : datasetCardMeta?.generatorRunId
+      ? `/tools/run-log?tab=datasets&inspect=${encodeURIComponent(`dataset:generated:${datasetCardMeta.generatorRunId}`)}`
+      : null;
+  const originalHref = datasetCardMeta?.generatorRunId
+    ? `/tools/generator/runs/${encodeURIComponent(datasetCardMeta.generatorRunId)}`
+    : null;
 
   return (
     <div className="space-y-3" data-tour="train-dataset" data-help="train-dataset">
@@ -155,15 +313,44 @@ function DatasetSources({ s }: { s: TrainerConfigState }) {
             />
           </div>
           {datasetCardMeta.labeling ? <p className="mt-3 text-[13px] text-[#FAFAFA]/45">{datasetCardMeta.labeling}</p> : null}
+          <div className="mt-3 flex flex-wrap gap-x-4 gap-y-2">
+            {inspectHref ? (
+              <Link to={inspectHref} className="text-[13px] text-[#FAFAFA]/55 hover:text-[#FAFAFA]">
+                Inspect in Search Hub
+              </Link>
+            ) : null}
+            {originalHref ? (
+              <Link to={originalHref} className="text-[13px] text-[#FAFAFA]/55 hover:text-[#FAFAFA]">
+                Open original research
+              </Link>
+            ) : null}
+            <button type="button" className="text-[13px] text-[#FAFAFA]/55 hover:text-[#FAFAFA]" onClick={() => setPickerOpen(true)}>
+              Browse research library
+            </button>
+          </div>
         </div>
       ) : null}
 
       {!uploadModeOpen && !convolveDatasetReady && !ingestingGenZip ? (
-        <p className="text-[13.5px] text-[#FAFAFA]/60">
-          {chartGenRunsWithZip.length === 0
-            ? "No completed chart generator run with a dataset yet. Generate one first, or upload an external ZIP."
-            : "Choose a generator dataset below, or upload an external ZIP."}
-        </p>
+        <div className="space-y-2">
+          <p className="text-[13.5px] text-[#FAFAFA]/60">
+            {chartGenRunsWithZip.length === 0
+              ? "No completed chart generator run with a dataset yet. Generate one first, or upload an external ZIP."
+              : pinnedGeneratorNeedsImport
+                ? "This generator run has no registered dataset yet. Importing it creates the training record. Opening this page does not."
+                : "Choose a generator dataset below, browse your research library, or upload an external ZIP."}
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" className={pilotSubtle} onClick={() => setPickerOpen(true)}>
+              Browse research library
+            </button>
+            {pinnedGeneratorNeedsImport ? (
+              <button type="button" className={pilotSubtle} onClick={importPinnedGenerator}>
+                Import this generated dataset
+              </button>
+            ) : null}
+          </div>
+        </div>
       ) : null}
 
       {!uploadModeOpen && (showChangeDataset || !convolveDatasetReady) ? (
@@ -218,6 +405,55 @@ function DatasetSources({ s }: { s: TrainerConfigState }) {
           ) : null}
         </div>
       ) : null}
+
+      <ResearchLibraryPickerBridge
+        open={pickerOpen}
+        onOpenChange={setPickerOpen}
+        title="Select training dataset"
+        description="Browse favorites and experiments. Archive-only generator outputs can be selected and imported for training."
+        selectedKey={datasetCardMeta?.datasetId ?? preferredGeneratorRunId}
+        initialExperimentId={s.experimentFolderId || null}
+        selectedKeys={[
+          datasetCardMeta?.datasetId,
+          datasetCardMeta?.generatorRunId,
+          preferredGeneratorRunId,
+          preferredGeneratorRunId ? `generated:${preferredGeneratorRunId}` : null,
+        ].filter(Boolean) as string[]}
+        onPicked={(payload) => {
+          const choice: ResearchDatasetChoice = {
+            category: "dataset",
+            key: payload.datasetId || (payload.generatorRunId ? `generated:${payload.generatorRunId}` : "unknown"),
+            title: "",
+            subtitle: "",
+            kind: "training",
+            selectionMode: payload.selectionMode,
+            datasetId: payload.datasetId,
+            generatorRunId: payload.generatorRunId,
+            testdataRunId: null,
+            overviewId: payload.datasetId || (payload.generatorRunId ? `generated:${payload.generatorRunId}` : ""),
+            archiveOverviewId: payload.generatorRunId ? `generated:${payload.generatorRunId}` : null,
+            orgIds: [payload.datasetId, payload.generatorRunId].filter(Boolean) as string[],
+            favorite: false,
+            archived: false,
+            symbols: null,
+            timeframe: null,
+            periodStart: null,
+            periodEnd: null,
+            totalImages: payload.totalImages,
+            takeProfit: null,
+            stopLoss: null,
+            horizonBars: null,
+            timespanUnit: null,
+            timespanCount: null,
+            createdAt: null,
+            experimentIds: [],
+            experimentNames: [],
+            representation: payload.datasetId ? "extracted" : "archive",
+            searchText: "",
+          };
+          selectResearchDataset(choice);
+        }}
+      />
 
       {uploadModeOpen ? (
         <div className="space-y-3 rounded-xl border border-[#2E2E2E] bg-[#141414] px-4 py-4" data-help="train-dataset-upload">

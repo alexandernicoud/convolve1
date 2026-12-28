@@ -96,15 +96,20 @@ def public_catalogue() -> Dict[str, Any]:
     from app.billing import founding
     from app.services import beta_limits, market_data_access
 
-    billing = config.BILLING_MODE != "off"
+    from app.services.operating_mode import current_effective
+
+    effective = current_effective()
+    billing = effective.checkout_enabled
     return {
-        "charging_enabled": config.CREDITS_MODE == "enforce" or billing,
+        "charging_enabled": effective.credits_enforced,
+        "operating_mode": effective.operating_mode,
         "plans": PLANS,
         "default_plan_id": DEFAULT_PLAN_ID,
         "pricing_version": PRICING_VERSION,
         "run_costs": price_catalogue(),
-        # With billing on, the paid tiers and packs are served by /api/billing/catalog.
+        # Paid tiers and packs are served by /api/billing/catalog when checkout is available.
         "billing_available": billing,
+        "payments_operational": effective.payments_operational,
         "beta": beta_limits.public_limits(),
         "founding_offer": founding.public_offer(),
         "market_data": market_data_access.public_state(),

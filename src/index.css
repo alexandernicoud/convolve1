@@ -89,6 +89,33 @@
     @apply dark;
     margin: 0;
     padding: 0;
+    color-scheme: dark;
+  }
+
+  /* Consistent subtle dark scrollbars across document, modals, and nested scroll containers */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
+  }
+
+  *::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+
+  *::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  *::-webkit-scrollbar-thumb {
+    background-color: rgba(255, 255, 255, 0.15);
+    border-radius: 9999px;
+    border: 2px solid transparent;
+    background-clip: content-box;
+  }
+
+  *::-webkit-scrollbar-thumb:hover {
+    background-color: rgba(255, 255, 255, 0.28);
   }
 
   body {
@@ -665,9 +692,9 @@
     --convolve-chart-accent: #8fb3e0;
     --convolve-chart-accent-rgb: 143, 179, 224;
     --convolve-logo-accent: #ffffff;
-    --convolve-focus-ring: rgba(255, 255, 255, 0.45);
-    --convolve-interactive-highlight: #ffffff;
-    --convolve-active-navigation: #ffffff;
+    --convolve-focus-ring: rgba(166, 236, 200, 0.55);
+    --convolve-interactive-highlight: #a6ecc8;
+    --convolve-active-navigation: #a6ecc8;
     --convolve-secondary-button-text: rgba(255, 255, 255, 0.85);
   }
 

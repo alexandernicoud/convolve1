@@ -5,10 +5,15 @@ export function getPipelineTitle(pathname: string): string {
   if (!archive && path.startsWith("/tools/deploy/fleet")) return "Fleet";
   if (path === "/dashboard" || path === "/tools/deploy/fleet") return "Overview";
   if (path.startsWith("/tools/deploy/fleet")) return "Fleet";
+  if (path.startsWith("/tools/deploy/bots/") || path.startsWith("/tools/deploy/bot/")) return "Bot Monitor";
   if (path.startsWith("/tools/optimizer")) return "Labeling optimizer";
   if (path === "/dashboard/portfolio") return "My Portfolio";
   if (path === "/dashboard/trade-history") return "Trade history";
   if (path === "/dashboard/community-ranking") return "Community ranking";
+  if (path === "/dashboard/feedback") return "Feedback";
+  if (path === "/dashboard/admin/feedback") return "Questionnaire answers";
+  if (path === "/dashboard/admin/citations") return "Citation reviews";
+  if (path === "/dashboard/admin") return "Admin console";
   if (path === "/dashboard/bots") return "All bots";
   if (path.startsWith("/tools/generator")) return "Generator";
   if (path.startsWith("/tools/analysis")) return "Analysis";

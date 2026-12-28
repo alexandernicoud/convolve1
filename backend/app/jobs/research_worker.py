@@ -165,7 +165,10 @@ def run_job(run_id: str, runners: Optional[Dict[str, Callable]] = None) -> int:
     watch = _Watch(main, run_id, me)
     watch.start()
     try:
-        runner(main, run_id, dict(job.get("payload") or {}))
+        payload = dict(job.get("payload") or {})
+        if job.get("user_id"):
+            payload["user_id"] = job["user_id"]
+        runner(main, run_id, payload)
     except Exception as exc:
         logger.exception("Run %s failed", run_id)
         if not watch.flag.is_set(fresh=True):

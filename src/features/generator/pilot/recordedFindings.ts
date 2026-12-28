@@ -41,20 +41,8 @@ export function recordedDatasetFindings(stats: DatasetStats): Finding[] {
       measured: [{ label: "Removed", value: removed.toLocaleString() }],
     });
   }
-  if (stats.balanced === false && stats.label_counts) {
-    const n0 = stats.label_counts["0"] ?? 0;
-    const n1 = stats.label_counts["1"] ?? 0;
-    out.push({
-      id: "imbalance",
-      severity: "warning",
-      title: "The written dataset is not balanced",
-      detail: `Label 0 has ${n0.toLocaleString()} charts and label 1 has ${n1.toLocaleString()}. The run kept the classes as generated.`,
-      measured: [
-        { label: "Label 0", value: n0.toLocaleString() },
-        { label: "Label 1", value: n1.toLocaleString() },
-      ],
-    });
-  }
+  // Class shares are reported by the evidence observation when both counts exist.
+  // Imbalance is not treated as a defective dataset.
   if (breakdown && breakdown.incomplete_horizon > 0) {
     out.push({
       id: "horizon",

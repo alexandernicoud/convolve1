@@ -171,7 +171,11 @@ def majority_baseline(y: np.ndarray, train_label_counts: Optional[Dict[str, int]
 
 
 def epoch_scores(logs: Dict[str, Any], prefix: str = "val_") -> Dict[str, Optional[float]]:
-    """Balanced accuracy, precision, recall and F1 for label 1 from Keras' confusion counts."""
+    """Balanced accuracy, precision, recall, F1 and confusion counts for label 1.
+
+    Precision is None (undefined) when there are no positive predictions — never 1.0.
+    Derived keys are always returned so callers can persist nulls explicitly.
+    """
     try:
         tp, tn, fp, fn = (float(logs[f"{prefix}{k}"]) for k in ("tp", "tn", "fp", "fn"))
     except (KeyError, TypeError, ValueError):
@@ -179,10 +183,23 @@ def epoch_scores(logs: Dict[str, Any], prefix: str = "val_") -> Dict[str, Option
     recall1 = _ratio(tp, tp + fn)
     recall0 = _ratio(tn, tn + fp)
     precision = _ratio(tp, tp + fp)
-    f1 = (2 * precision * recall1 / (precision + recall1)) if precision and recall1 else None
+    if precision is not None and recall1 is not None and (precision + recall1) > 0:
+        f1 = 2 * precision * recall1 / (precision + recall1)
+    elif precision == 0.0 or recall1 == 0.0:
+        f1 = 0.0
+    else:
+        f1 = None
+    positive_predictions = tp + fp
+    n = tp + tn + fp + fn
     return {
         f"{prefix}balanced_accuracy": (recall0 + recall1) / 2 if recall0 is not None and recall1 is not None else None,
         f"{prefix}precision": precision,
         f"{prefix}recall": recall1,
         f"{prefix}f1": f1,
+        f"{prefix}tp": tp,
+        f"{prefix}tn": tn,
+        f"{prefix}fp": fp,
+        f"{prefix}fn": fn,
+        f"{prefix}positive_predictions": positive_predictions,
+        f"{prefix}positive_rate": (positive_predictions / n) if n else None,
     }

@@ -1,24 +1,42 @@
 /**
- * The guided tour. Step ids must match ONBOARDING_STEPS in backend/app/services/account.py.
+ * UX-13 — Interactive guided tour steps.
  *
- * Each step first highlights its sidebar item (the user clicks through or uses the
- * button), then walks the controls on the destination page. Targets are CSS selectors
- * on stable ``data-tour`` / ``data-panel`` attributes; a missing target falls back to a
- * centred card with ``fallback`` text. The tour never presses a control itself.
+ * Step ids match ONBOARDING_STEPS in backend/app/services/account.py so existing
+ * accounts keep their persisted step index without resetting onboarding status.
+ *
+ * Workflow alignment:
+ * - Ordinary research pipeline: Experiment → Generate → Train → Evaluate (Analysis & Backtest) → Improve.
+ * - Guided Experiments track persistent scientific progress separately from this onboarding tour.
+ * - Labeling Optimizer is an optional standalone instrument (not a mandatory step).
+ * - The tour NEVER presses a computation run button or charges credits automatically.
  */
 
+export type TourInteractionKind =
+  | "symbol_selected"
+  | "text_input"
+  | "select_or_toggle"
+  | "picker_or_select";
+
 export type TourSpot = {
+  /** Stable identifier for persisted completed/skipped tracking. */
+  id: string;
   target: string;
   title: string;
   body: string;
-  /** Shown instead of the highlight when the target is not on the page. */
+  /** Distinguish informational steps from genuine interactive steps. */
+  mode?: "info" | "interactive";
+  /** Short task prompt displayed on interactive steps. */
+  actionPrompt?: string;
+  /** Verifier type used to detect real user completion (never a bare click on a container). */
+  interactionKind?: TourInteractionKind;
+  /** Shown instead of the highlight when the target is not currently on the page. */
   fallback?: string;
 };
 
 export type TourStep = {
-  id: "generate" | "train" | "analyze" | "backtest" | "improve" | "deploy" | "monitor";
+  id: "experiments" | "generate" | "train" | "analyze" | "backtest" | "improve" | "deploy" | "monitor";
   label: string;
-  /** Page name for the "Open …" button. */
+  /** Page name for the "Open …" button and Resume hint. */
   page: string;
   route: string;
   /** Sidebar item for this step. */
@@ -30,69 +48,96 @@ export type TourStep = {
 
 export const TOUR_STEPS: TourStep[] = [
   {
+    id: "experiments",
+    label: "Experiments",
+    page: "Experiments",
+    route: "/tools/run-log?tab=experiments",
+    nav: {
+      id: "experiments:nav",
+      target: '[data-tour="nav-review"]',
+      title: "1 · Start from Experiment Laboratories",
+      body: "Search Hub is where all your research is organised. Each Experiment Laboratory groups datasets, models, analyses, and backtests toward one scientific question without duplicating files.",
+      mode: "info",
+    },
+    spots: [
+      {
+        id: "experiments:entry",
+        target: '[data-tour="start-research"]',
+        title: "Start or resume research cleanly",
+        body: "Use Start Research from anywhere to start a new Guided or Independent experiment, resume an existing experiment, or intentionally open a standalone instrument. Clicking it never creates an experiment or runs a job automatically.",
+        mode: "info",
+        fallback: "Use Start Research in the top header (or Actions menu on compact screens) to create a Guided or Independent experiment, continue existing work, or open a standalone instrument.",
+      },
+      {
+        id: "experiments:create",
+        target: '[data-tour="experiments-header"]',
+        title: "Guided vs. Independent research",
+        body: "Guided research gives you a structured plan with evidence-based progress and recommended next actions. Independent research gives you a flexible workspace whose organisation and progression you control directly.",
+        mode: "info",
+      },
+      {
+        id: "experiments:workspaces",
+        target: '[data-tour="experiments-workspaces"]',
+        title: "How instruments connect to an experiment",
+        body: "When you launch Generator, Trainer, Analysis, Backtester, or Improve from inside an experiment, results stay linked automatically. Labeling Optimizer remains optional outside the standard workflow.",
+        mode: "info",
+      },
+    ],
+  },
+  {
     id: "generate",
     label: "Generate",
     page: "Generator",
     route: "/tools/generator",
     nav: {
+      id: "generate:nav",
       target: '[data-tour="nav-generate"]',
-      title: "1 · Generate a labelled dataset",
-      body: "Convolve downloads price history, renders each window as a candlestick image and labels it by what happened next. Open the Generator to set one up.",
+      title: "2 · Generate a labelled dataset",
+      body: "Once inside an experiment (or standalone), Generator renders historical price windows as candlestick charts and labels each window by what happened next. Labeling Optimizer remains optional.",
+      mode: "info",
     },
     spots: [
       {
+        id: "generate:assets",
         target: '[data-tour="gen-assets"]',
-        title: "Choose stocks",
-        body: "Search by company or ticker. Each asset contributes charts for both labels. More stocks mean more variety and a higher generation cost.",
+        title: "Search & select a financial asset",
+        body: "Search by company name or ticker. Each symbol contributes charts for both labels. Click directly inside the search box to try it.",
+        mode: "interactive",
+        actionPrompt: "Search and add at least one ticker (for example NVDA or AAPL).",
+        interactionKind: "symbol_selected",
       },
       {
-        target: '[data-tour="gen-window"]',
-        title: "Historical training period",
-        body: "This is the calendar span of price history you sample charts from — fixed size (how many charts per label) or a fixed start/end. Keep a later period aside for backtesting; do not use the same dates for training and for the final test.",
-        fallback: "Set how many charts to create, or a calendar training period. Leave later dates for an independent backtest.",
+        id: "generate:name",
+        target: '[data-tour="gen-name"]',
+        title: "Name your dataset",
+        body: "Give your dataset a clear research name so you can identify it across Trainer, Analysis, Backtester, and Experiment folders.",
+        mode: "interactive",
+        actionPrompt: "Type or edit the dataset name directly in the highlighted input.",
+        interactionKind: "text_input",
       },
       {
-        target: '[data-tour="gen-lookback"]',
-        title: "Chart lookback window",
-        body: "How much past history each image shows (for example six months of daily bars). This is the model's input — not the training calendar above, and not the future horizon that decides the label.",
-        fallback: "Under Chart settings, Chart history window sets how much past price action each image covers. Separate from the training dates and from the label horizon.",
-      },
-      {
+        id: "generate:timeframe",
         target: '[data-tour="gen-timeframe"]',
-        title: "Timeframe",
-        body: "Daily, weekly or monthly candles. A model only applies to charts made with the same timeframe — keep it fixed through train, backtest and deploy.",
+        title: "Choose chart timeframe",
+        body: "Daily, weekly, or monthly candles. Keep timeframe consistent across training, backtesting, and paper deployment.",
+        mode: "interactive",
+        actionPrompt: "Open the Timeframe dropdown and try selecting a timeframe.",
+        interactionKind: "select_or_toggle",
       },
       {
-        target: '[data-tour="gen-labeling"]',
-        title: "Label definition and prediction horizon",
-        body: "A chart is labelled 1 when price reaches take-profit before stop-loss within this many future bars (the horizon). The horizon is how far ahead the label looks — not how far back the chart shows, and not the training calendar.",
+        id: "generate:preview",
+        target: '[data-tour="gen-preview"]',
+        title: "Natural vs. planned label distribution",
+        body: "Before spending credits, inspect the natural Label 1 frequency from historical market data separately from the planned balanced dataset output.",
+        mode: "info",
+        fallback: "Once a symbol is selected, Dataset Preview separates the natural market Label 1 rate from the planned balanced output.",
       },
       {
-        target: '[data-help="take-profit"]',
-        title: "Take-profit %",
-        body: "The rise from the entry price that counts as success (label 1). Larger targets are hit less often, so you get fewer positive labels.",
-      },
-      {
-        target: '[data-help="stop-loss"]',
-        title: "Stop-loss %",
-        body: "The fall from entry that counts as failure. Together with take-profit and horizon, this is the supervised question the network learns to answer.",
-      },
-      {
-        target: '[data-help="gen-balance"]',
-        title: "Class balance",
-        body: "Take-profit hits are usually rarer than stop-loss hits. Balanced trims the common class to match the rare one so accuracy is harder to fake; Keep all retains every chart.",
-        fallback: "After you set stocks and a window, a balance control appears. Imbalanced data can look accurate by always predicting the common label.",
-      },
-      {
-        target: '[data-help="dataset-health"]',
-        title: "Dataset size and validation checks",
-        body: "Dataset Health checks whether your requested size is reachable, prices are available, and charts do not overlap your held-out test sets. Fix problems before spending credits.",
-        fallback: "Dataset Health runs once stocks and a valid window are set. It flags unreachable sizes, missing prices and overlap with test periods — before you generate.",
-      },
-      {
+        id: "generate:run",
         target: '[data-tour="gen-run"]',
-        title: "Estimated credits",
-        body: "The button shows the server-calculated credit price for these settings. Nothing starts until you click it yourself — the tour never launches a run.",
+        title: "Review before generating",
+        body: "Review Dataset checks all fields and shows the server-calculated credit cost. Nothing runs until you explicitly confirm — the tour never starts a computation.",
+        mode: "info",
       },
     ],
   },
@@ -102,86 +147,68 @@ export const TOUR_STEPS: TourStep[] = [
     page: "Trainer",
     route: "/tools/trainer",
     nav: {
+      id: "train:nav",
       target: '[data-tour="nav-train"]',
-      title: "2 · Train a CNN",
-      body: "A convolutional network learns to predict the label from the chart image. Open the Trainer.",
+      title: "3 · Train a visual AI model",
+      body: "Train a convolutional neural network on your chart dataset. Open Trainer to browse your library and configure training.",
+      mode: "info",
     },
     spots: [
       {
+        id: "train:dataset",
         target: '[data-tour="train-dataset"]',
-        title: "Dataset selection",
-        body: "Your latest generated dataset is used automatically. Change it from your library, or upload a ZIP of labelled chart images.",
+        title: "Browse the research library",
+        body: "Use the shared research picker to browse datasets across All, Favorites, and Experiment folders without copying files.",
+        mode: "interactive",
+        actionPrompt: "Open the dataset picker or review the selected dataset.",
+        interactionKind: "picker_or_select",
       },
       {
-        target: '[data-help="train-architecture"]',
-        title: "Architecture",
-        body: "The original network, Compact, or an experimental variant. Each is saved under its own identifier, so earlier models and bots are unaffected.",
-        fallback: "Under configuration, pick the network architecture. Compact uses less compute; experimental variants are for controlled comparisons.",
-      },
-      {
+        id: "train:config",
         target: '[data-tour="train-config"]',
-        title: "Epochs, batch size and validation split",
-        body: "The standard setup works for most datasets: 224 px images, batch size 16, up to 30 epochs, and 20% held out for validation. Early stopping may end sooner; the credit price uses the maximum epochs.",
+        title: "Training methodology & standard settings",
+        body: "Configure epochs, batch size, image size, and validation split. Chronological validation and purging protect against look-ahead leakage.",
+        mode: "info",
       },
       {
-        target: '[data-help="train-advanced"]',
-        title: "Advanced hyperparameters",
-        body: "Optimizer, learning-rate schedule, regularization, class weighting, chronological validation, purging and augmentation. Leave untouched for defaults; change one thing at a time when you experiment.",
-        fallback: "Advanced training opens below the standard settings. Untouched sections keep the defaults.",
-      },
-      {
+        id: "train:run",
         target: '[data-tour="train-run"]',
-        title: "Credit confirmation",
-        body: "Review shows how many images go to training and validation and the estimated cost. Training starts only when you press Start; runs above the confirmation threshold ask again. Nothing runs until you confirm.",
-      },
-      {
-        target: '[data-help="train-progress"]',
-        title: "Training progress",
-        body: "While a run is active, this page shows epochs, loss and validation metrics. You can leave; training continues on the server.",
-        fallback: "After you start a run, open the training session to follow progress. The run continues if you leave the page.",
-      },
-      {
-        target: '[data-help="model-health"]',
-        title: "Saved model and Model Health",
-        body: "When training finishes, weights are saved and Model Health says whether the model ranks charts better than chance. A finished run with high accuracy can still show no skill.",
-        fallback: "After training, the results page shows the saved model and Model Health: whether it ranks charts better than chance. Finishing is not the same as having skill.",
-      },
-      {
-        target: '[data-help="improve-callout"]',
-        title: "What next",
-        body: "From results you can analyze attention, backtest on a later period, or open Improve for controlled experiments. Prefer an independent backtest before deploying.",
-        fallback: "After a finished run: analyze what the model looks at, backtest on later data, or improve with one change at a time. Do not deploy from validation accuracy alone.",
+        title: "Review & credit confirmation",
+        body: "Review shows exact training/validation split counts and credit cost. Training starts only when you confirm yourself.",
+        mode: "info",
       },
     ],
   },
   {
     id: "analyze",
     label: "Analyze",
-    page: "Analysis lab",
+    page: "Analysis",
     route: "/tools/analysis",
     example: "gradcam",
     nav: {
+      id: "analyze:nav",
       target: '[data-tour="nav-analyze"]',
-      title: "3 · Analyze what the model looks at",
-      body: "Grad-CAM shows which parts of a chart drove a prediction. The example is a real map from an MSFT model trained in Convolve.",
+      title: "4 · Inspect model behavior",
+      body: "Analysis uses Grad-CAM, sensitivity, and representation tools to inspect what visual regions drive model predictions.",
+      mode: "info",
     },
     spots: [
       {
+        id: "analyze:select",
         target: '[data-tour="lab-select"]',
-        title: "Pick a model and images",
-        body: "Trained models open on their own dataset, so held-out images can be told apart from training images. Prefer validation or later charts when judging attention.",
+        title: "Select a model & evaluation context",
+        body: "Open the shared picker to choose a trained model. Prefer validation or held-out charts when judging attention.",
+        mode: "interactive",
+        actionPrompt: "Open the model selector to inspect available models in your library.",
+        interactionKind: "picker_or_select",
       },
       {
+        id: "analyze:modules",
         target: '[data-tour="lab-modules"]',
-        title: "What visual explanations can show",
-        body: "Explorer and related modules show where evidence sits on the chart, whether masking those regions changes the output, and how features are organised. That is about the model's behaviour on these images.",
-        fallback: "The analysis modules appear once you have picked a trained model and its images.",
-      },
-      {
-        target: '[data-help="lab-modules"]',
-        title: "What they cannot establish",
-        body: "A heatmap is not proof of skill, not a reason the market moved, and not a forecast of returns. Faithful attention still says nothing about profitability — confirm with an independent backtest.",
-        fallback: "Grad-CAM and masking explain attention, not edge. Use them to sanity-check the model; use a later-period backtest to test trading usefulness.",
+        title: "Attention vs. trading edge",
+        body: "Visual explanations show how the model reads a chart, not whether it is profitable. Confirm trading performance with an independent backtest.",
+        mode: "info",
+        fallback: "Once a model and dataset are selected, inspect single charts or multi-image experiments before moving to Backtester.",
       },
     ],
   },
@@ -191,38 +218,36 @@ export const TOUR_STEPS: TourStep[] = [
     page: "Backtester",
     route: "/tools/backtester",
     nav: {
+      id: "backtest:nav",
       target: '[data-tour="nav-backtest"]',
-      title: "4 · Backtest on unseen data",
-      body: "Simulate trades from the model's predictions on a later test period, with costs and risk limits. Open the Backtester.",
+      title: "5 · Backtest on independent data",
+      body: "Evaluate historical trading performance, position policy, costs, and the Signals prediction timeline on an unseen test period.",
+      mode: "info",
     },
     spots: [
       {
+        id: "backtest:source",
         target: '[data-tour="bt-source"]',
-        title: "Independent test period",
-        body: "Pick a model and generate or select a test set from dates after its training data. Overlap with training or with threshold tuning makes the run exploratory, not confirmatory.",
+        title: "Select model & independent test set",
+        body: "Pick a trained model and a compatible test dataset from dates after training. Compatibility checks prevent mismatched timeframes or symbols.",
+        mode: "interactive",
+        actionPrompt: "Open the model or test dataset picker to inspect compatible research.",
+        interactionKind: "picker_or_select",
       },
       {
+        id: "backtest:threshold",
         target: '[data-tour="bt-threshold"]',
-        title: "Prediction threshold",
-        body: "The minimum probability for a BUY signal. Higher means fewer trades, not necessarily better results. Prefer choosing the threshold on validation data, not on this test set.",
-        fallback: "With a validation-ready dataset the threshold is selected on validation data before the test set is scored.",
+        title: "Threshold & position policy",
+        body: "Prefer validation-locked thresholds over tuning on the test period. Configure single vs. multiple positions per asset cleanly.",
+        mode: "info",
+        fallback: "Configure the prediction threshold, position policy, and realistic commission/slippage before running.",
       },
       {
-        target: '[data-help="bt-costs"]',
-        title: "Trading costs",
-        body: "Commission and slippage are deducted from every simulated trade. Leaving them at zero overstates results — set realistic costs before trusting a return figure.",
-        fallback: "In the backtest settings, set commission and slippage. Zero costs make almost any strategy look better than it is.",
-      },
-      {
+        id: "backtest:run",
         target: '[data-tour="bt-run"]',
-        title: "Run and interpret results",
-        body: "Results include costs, leakage checks and comparisons. Past performance does not predict future returns. Nothing starts until you press the run button yourself.",
-      },
-      {
-        target: '[data-help="bt-baselines"]',
-        title: "Baselines",
-        body: "Compare the CNN with taking every eligible setup, random entries of the same size, and passive exposure. A positive return is not an edge if simpler baselines did as well after costs.",
-        fallback: "After a run, open Baselines. Only beating honest alternatives on an independent period suggests the model added value.",
+        title: "Run, Signals timeline & baselines",
+        body: "Completed backtests include honest baselines and a Signals tab comparing rolling precision against the local Label 1 base rate. Nothing runs until you confirm.",
+        mode: "info",
       },
     ],
   },
@@ -232,34 +257,20 @@ export const TOUR_STEPS: TourStep[] = [
     page: "Improve",
     route: "/tools/improve",
     nav: {
+      id: "improve:nav",
       target: '[data-tour="nav-improve"]',
-      title: "5 · Improve with controlled experiments",
-      body: "Change one thing at a time against the original model, with seed replicates to separate real gains from run-to-run noise. Open Improve.",
+      title: "6 · Improve with controlled iterations",
+      body: "Test one hypothesis at a time against a fixed parent model with seed replicates to separate real gains from random noise.",
+      mode: "info",
     },
     spots: [
       {
+        id: "improve:anchor",
         target: '[data-help="improve-anchor"]',
-        title: "Controlled experiments",
-        body: "Every experiment uses the same data and split as the original and is judged against it, never against another experiment. The original stays fixed.",
-        fallback: "Pick a trained model to open its Improve workspace. The original stays fixed and every experiment is judged against it.",
-      },
-      {
-        target: '[data-help="improve-noise"]',
-        title: "Run-to-run noise",
-        body: "Until the original settings have run with at least three seeds, every verdict stays “insufficient evidence”. Small metric bumps are often just the random seed.",
-        fallback: "Seed replicates of the original measure run-to-run noise; without them no experiment can be called better.",
-      },
-      {
-        target: '[data-help="improve-variants"]',
-        title: "Validation, not cherry-picking",
-        body: "Each variant changes one setting and keeps the split identical. Verdicts use validation metrics with a noise margin — not backtest profit. Prefer few motivated experiments over many trials.",
-        fallback: "Experiments appear once a workspace is open. Nothing trains until you configure an experiment and confirm its credits.",
-      },
-      {
-        target: '[data-help="improve-decision"]',
-        title: "Keep or archive",
-        body: "Keep adds a clear improvement to your library; Archive hides the rest without deleting them. Keeping a variant does not replace the original — both remain available.",
-        fallback: "When an experiment finishes, Keep or Archive it here. Keep only clear improvements so the library stays readable.",
+        title: "Keep parent & improved models distinct",
+        body: "Every variant is judged against the fixed anchor on the same split. Improved iterations are saved as distinct models so prior history stays intact.",
+        mode: "info",
+        fallback: "Select a trained model in Improve to compare controlled variants against a fixed baseline.",
       },
     ],
   },
@@ -269,78 +280,68 @@ export const TOUR_STEPS: TourStep[] = [
     page: "Deploy",
     route: "/tools/deploy",
     nav: {
+      id: "deploy:nav",
       target: '[data-tour="nav-deploy"]',
-      title: "6 · Deploy a paper bot",
-      body: "Run a trained model on a schedule against new market data. Paper trading only: no brokerage account, no real orders.",
+      title: "7 · Paper deployment (optional)",
+      body: "Once a model holds up under independent evaluation, you can configure a scheduled paper-trading bot. No brokerage connection and no real orders.",
+      mode: "info",
     },
     spots: [
       {
+        id: "deploy:model",
         target: '[data-tour="deploy-model"]',
-        title: "Prerequisites",
-        body: "Deploy a model you have already trained and preferably backtested on a later period. Pick it from your library or upload a .keras file — paper bots do not invent an edge.",
+        title: "Match tested settings",
+        body: "Select an evaluated model and align symbol, timeframe, horizon, and costs with your backtest. Paper bots never launch automatically.",
+        mode: "info",
       },
       {
-        target: '[data-tour="deploy-market"]',
-        title: "Symbol and bar size",
-        body: "Use the asset and timeframe the model was trained on. The bot evaluates once per completed bar. Mismatched markets or bars make the paper run meaningless.",
-      },
-      {
-        target: '[data-help="deploy-horizon"]',
-        title: "Tested vs deployed settings",
-        body: "Horizon, threshold, costs and position size should match what you backtested. Changing them here creates a new, untested setup — treat it as research, not confirmation.",
-        fallback: "Align deploy settings with the backtest you trust: same symbol, timeframe, horizon and costs. Diverging settings are a new experiment.",
-      },
-      {
+        id: "deploy:run",
         target: '[data-tour="deploy-run"]',
-        title: "Review before starting",
-        body: "You see the full configuration and confirm before the bot is created. Simulated results do not predict real returns; Convolve never places real orders.",
+        title: "Review before creating a bot",
+        body: "Confirm all simulated parameters explicitly before creating a paper bot.",
+        mode: "info",
       },
     ],
   },
   {
     id: "monitor",
-    label: "Monitor",
+    label: "Library & Overview",
     page: "Overview",
     route: "/dashboard",
     nav: {
+      id: "monitor:nav",
       target: '[data-tour="nav-monitor"]',
-      title: "7 · Monitor and revisit research",
-      body: "Until you run paper bots, the Overview shows your research path. With bots it shows evaluations, simulated trades, equity and health. Search Hub holds every research asset.",
+      title: "8 · Overview & research library",
+      body: "Overview summarises active experiments, recent research, and paper fleet activity. Return to Search Hub anytime to compare models or continue an experiment.",
+      mode: "info",
     },
     spots: [
       {
-        target: '[data-panel="fleet-table"]',
-        title: "Your fleet",
-        body: "Each bot with its status and latest evaluation. Open one for its full history.",
-        fallback: "Your bots appear here once you deploy one.",
-      },
-      {
-        target: '[data-panel="health"]',
-        title: "Health and events",
-        body: "Errors and skipped evaluations show up here so nothing fails silently.",
-        fallback: "Health events appear here once a bot is running.",
-      },
-      {
+        id: "monitor:review",
         target: '[data-tour="nav-review"]',
-        title: "Search Hub",
-        body: "Open Search Hub from the sidebar to browse every dataset, model, analysis, backtest and bot, and the links between them. Return here whenever you pick up previous research.",
-      },
-      {
-        target: '[data-help="hub-lineage"]',
-        title: "Linked results",
-        body: "The lineage graph shows which stocks made which dataset, which model was trained on it, and every analysis, backtest and bot built from that model. Click a node to continue from that step.",
-        fallback: "In Search Hub (/tools/run-log), the Lineage tab draws recorded links between your research assets. Use it to retrace how a result was built.",
-      },
-      {
-        target: '[data-help="hub-models"]',
-        title: "Returning to previous research",
-        body: "The model library lists completed models with actions to analyze, backtest, deploy or improve — so you can resume without hunting run IDs.",
-        fallback: "In Search Hub, open Models to continue from any completed model. Per-tool run history under /tools/run-log also keeps past runs.",
+        title: "Revisit experiments & artifacts",
+        body: "Use Search Hub to browse experiments, favorites, datasets, models, and runs across your entire research history.",
+        mode: "info",
       },
     ],
   },
 ];
 
+export function matchesStepRoute(pathname: string, search: string, route: string): boolean {
+  const [routePath, routeQuery] = route.split("?");
+  if (pathname !== routePath && !pathname.startsWith(`${routePath}/`)) return false;
+  if (!routeQuery) return true;
+  const expected = new URLSearchParams(routeQuery);
+  const actual = new URLSearchParams(search);
+  for (const [key, val] of expected.entries()) {
+    if (actual.get(key) !== val) return false;
+  }
+  return true;
+}
+
 export function stepIndexForPath(pathname: string): number {
-  return TOUR_STEPS.findIndex((s) => pathname === s.route || pathname.startsWith(`${s.route}/`));
+  return TOUR_STEPS.findIndex((s) => {
+    const routePath = s.route.split("?")[0];
+    return pathname === routePath || pathname.startsWith(`${routePath}/`);
+  });
 }

@@ -7,6 +7,9 @@ import { PilotInfo } from "./PilotInfo";
 import { PilotWarning } from "./PilotFields";
 import { PilotCurveSet } from "./PilotResultsCharts";
 import { BalancedRows, focusRing } from "./PilotLayout";
+import { trainingObservation } from "@/features/workflow/evidence";
+import { ResultObservation } from "@/features/workflow/observation";
+import { ComponentErrorBoundary } from "@/features/reliability/ErrorBoundary";
 import {
   baselineTag,
   checkpointView,
@@ -36,15 +39,15 @@ function ConfusionMatrix({ m }: { m: PartitionMetrics }) {
     ["True negative", "False positive"],
     ["False negative", "True positive"],
   ];
-  const threshold = isFiniteNum(m.threshold) ? m.threshold : 0.5;
+  const threshold = isFiniteNum(m.threshold) ? m.threshold : null;
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="mb-2 flex items-center gap-2 text-[13px]">
         <h3 className="font-medium text-[#FAFAFA]">Confusion matrix</h3>
         <PilotInfo label="How to read the confusion matrix">
-          <p>Rows are the actual label. Columns are the predicted label at threshold {threshold}. Counts are charts, not percentages. A true negative is actual 0 predicted 0. A false positive is actual 0 predicted 1. A false negative is actual 1 predicted 0. A true positive is actual 1 predicted 1.</p>
+          <p>Rows are the actual label. Columns are the predicted label{threshold == null ? ". The threshold for this matrix was not recorded." : ` at threshold ${threshold}.`} Counts are charts, not percentages. A true negative is actual 0 predicted 0. A false positive is actual 0 predicted 1. A false negative is actual 1 predicted 0. A true positive is actual 1 predicted 1.</p>
         </PilotInfo>
-        <span className="text-[#FAFAFA]/45">· Threshold {threshold}</span>
+        <span className="text-[#FAFAFA]/45">· {threshold == null ? "Threshold not recorded" : `Threshold ${threshold}`}</span>
       </div>
       <div className="flex min-h-0 flex-1 items-center justify-center [container-type:size]">
         <div
@@ -87,20 +90,20 @@ function ProbabilityHistogram({ m }: { m: PartitionMetrics }) {
   if (!h) return null;
   const bins = histogramShares(h);
   const max = Math.max(0.0001, ...bins.flatMap((b) => [b.label0, b.label1]));
-  const threshold = isFiniteNum(m.threshold) ? m.threshold : 0.5;
+  const threshold = isFiniteNum(m.threshold) ? m.threshold : null;
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="mb-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px]">
         <h3 className="font-medium text-[#FAFAFA]">Prediction probabilities</h3>
         <PilotInfo label="About the probability histogram">
           <p>
-            Each bar is one recorded bin of the predicted probability of label 1. Heights are the share of that true label falling in the bin, so unequal class sizes stay comparable. The distribution is not smoothed. The line is the classification threshold.
+            Each bar is one recorded bin of the predicted probability of label 1. Heights are the share of that true label falling in the bin, so unequal class sizes stay comparable. The distribution is not smoothed. {threshold == null ? "No threshold line is drawn because this histogram did not record one." : "The line is the recorded classification threshold."}
           </p>
         </PilotInfo>
         <span className="text-[12px] text-[#FAFAFA]/50">
           Label 1
           {isFiniteNum(m.mean_probability) ? ` · mean ${fmtNum(m.mean_probability, 3)}` : ""}
-          {` · threshold ${threshold}`}
+          {threshold == null ? " · threshold not recorded" : ` · threshold ${threshold}`}
         </span>
       </div>
       <div className="relative min-h-[160px] flex-1" role="img" aria-label="Probability histogram per true label" data-histogram-plot="">
@@ -120,15 +123,17 @@ function ProbabilityHistogram({ m }: { m: PartitionMetrics }) {
             );
           })}
         </div>
-        <div
-          className="pointer-events-none absolute bottom-0 top-0 border-l border-[#FAFAFA]/50"
-          style={{ left: `${Math.min(100, Math.max(0, threshold * 100))}%` }}
-          aria-hidden
-        />
+        {threshold != null ? (
+          <div
+            className="pointer-events-none absolute bottom-0 top-0 border-l border-[#FAFAFA]/50"
+            style={{ left: `${Math.min(100, Math.max(0, threshold * 100))}%` }}
+            aria-hidden
+          />
+        ) : null}
       </div>
       <div className="mt-1 flex justify-between font-digits text-[12px] tabular-nums text-[#FAFAFA]/45">
         <span>0</span>
-        <span>{threshold}</span>
+        <span>{threshold == null ? "" : threshold}</span>
         <span>1</span>
       </div>
       <p className="mt-1.5 flex flex-wrap gap-3 text-[12px] text-[#FAFAFA]/55">
@@ -296,6 +301,7 @@ export function TrainerPilotEvaluation({ session, runId }: { session: TrainingSe
   const m = active ? (ev?.[active] as PartitionMetrics | undefined) : undefined;
   const reserved = m?.status === "reserved_not_evaluated";
   const scoredTest = active === "test" && m && !reserved;
+  const observation = trainingObservation(session, runId);
 
   return (
     <div className="space-y-2" role="tabpanel" id="results-panel-evaluation" aria-labelledby="results-tab-evaluation" data-help="train-evaluation">
@@ -358,11 +364,14 @@ export function TrainerPilotEvaluation({ session, runId }: { session: TrainingSe
               {active === "test" ? "Test" : "Validation"} · {fmtInt(m.n)} charts · labels 0 / 1 {labelMix(m.label_counts) ?? "—"} · predicted {labelMix(m.predicted_counts) ?? "—"}
               {" · "}Classification on the held-out split. Not a trading result.
             </p>
-            <BalancedRows min={300} max={3} gap={8}>
-              <div className={cx(surface, "flex h-full min-h-[320px] flex-col")}><ConfusionMatrix m={m} /></div>
-              <div className={cx(surface, "flex h-full min-h-[320px] flex-col")}><ProbabilityHistogram m={m} /></div>
-              <div className={cx(surface, "h-full")}><MetricTables m={m} /></div>
-            </BalancedRows>
+            {active === "validation" ? <ResultObservation observation={observation} /> : null}
+            <ComponentErrorBoundary label="Evaluation visuals">
+              <BalancedRows min={300} max={3} gap={8}>
+                <div className={cx(surface, "flex h-full min-h-[320px] flex-col")}><ConfusionMatrix m={m} /></div>
+                <div className={cx(surface, "flex h-full min-h-[320px] flex-col")}><ProbabilityHistogram m={m} /></div>
+                <div className={cx(surface, "h-full")}><MetricTables m={m} /></div>
+              </BalancedRows>
+            </ComponentErrorBoundary>
             {findings(m).length ? (
               <details className="text-[13px] text-[#FAFAFA]/70">
                 <summary className={cx(focusRing, "cursor-pointer rounded-sm text-[#FAFAFA]/55")}>Partition notes</summary>
@@ -386,7 +395,9 @@ export function TrainerPilotEvaluation({ session, runId }: { session: TrainingSe
             <p>Every recorded learning and selection series. The marker is the saved checkpoint, not necessarily the final epoch. Smoothing changes the drawn line only. The tooltip and CSV stay on the raw epoch values.</p>
           </PilotInfo>
         </div>
-        <PilotCurveSet session={session} runId={runId} height={200} />
+        <ComponentErrorBoundary label="Training curves">
+          <PilotCurveSet session={session} runId={runId} height={200} />
+        </ComponentErrorBoundary>
       </section>
     </div>
   );

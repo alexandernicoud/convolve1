@@ -1,6 +1,6 @@
-import { ArrowUpRight, Crosshair, Info, Maximize2, Minus, Network, Plus, Search, Table2, X } from "lucide-react";
+import { ArrowLeft, ArrowUpRight, Crosshair, Info, Maximize2, Minus, Network, Plus, Search, Table2, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import type { ReviewEdge } from "@/lib/api";
 import { useReview } from "../ReviewContext";
 import { collapseLeafGroups, lineageOf, NODE_KIND_LABEL, RELATION_LABEL, simplifyResearchGraph, type GraphNode, type NodeKind } from "../lib/graph";
@@ -8,6 +8,7 @@ import { edgePath, LAYOUT, layoutGraph } from "../lib/graphLayout";
 import { nodeActions } from "../lib/nodeActions";
 import { useRunRoute } from "../components/assets";
 import { useResearchPilot } from "@/features/research/pilotScope";
+import { experimentOverviewHref, parseExperimentId } from "@/features/research/laboratory";
 import { DataTable, type Column } from "../components/DataTable";
 import { btn, Chip, cx, EmptyState, ProvenanceBadge, ProvenanceGlyph, surface } from "../components/primitives";
 
@@ -37,16 +38,29 @@ function nodeCaption(n: GraphNode): string {
 
 export function LineageView() {
   const { graph: rawGraph, focus, setFocus, inspect, data } = useReview();
+  const [searchParams] = useSearchParams();
+  const pilot = useResearchPilot();
+  const originExperimentId = parseExperimentId(searchParams.get("experiment"));
+  const originExperiment = useMemo(
+    () => (originExperimentId ? (data?.experiments ?? []).find((e) => e.id === originExperimentId) ?? null : null),
+    [data?.experiments, originExperimentId],
+  );
   const [mode, setMode] = useState<"graph" | "table">("graph");
   const [hidden, setHidden] = useState<Set<string>>(new Set());
   const [showIsolated, setShowIsolated] = useState(false);
   const [showRecovered, setShowRecovered] = useState(true);
   /** Default: research assets only (fold generator/trainer/testdata runs into their products). */
   const [showTechnicalRuns, setShowTechnicalRuns] = useState(false);
-  const [selected, setSelected] = useState<string | null>(null);
+  const [selected, setSelected] = useState<string | null>(() => focus);
   const [q, setQ] = useState("");
 
   const graph = useMemo(() => (showTechnicalRuns ? rawGraph : simplifyResearchGraph(rawGraph)), [rawGraph, showTechnicalRuns]);
+
+  useEffect(() => {
+    if (focus && graph.nodes.has(focus)) {
+      setSelected(focus);
+    }
+  }, [focus, graph]);
 
   const edges = useMemo(() => graph.edges.filter((e) => showRecovered || e.provenance === "recorded"), [graph.edges, showRecovered]);
 
@@ -113,6 +127,15 @@ export function LineageView() {
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-2">
+        {originExperimentId ? (
+          <Link
+            to={experimentOverviewHref(originExperimentId, pilot)}
+            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-white/[0.12] bg-[#141414] px-3 text-[13px] text-white/85 transition hover:border-white/30 hover:text-white"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            Return to {originExperiment?.name ?? "experiment"}
+          </Link>
+        ) : null}
         <div className="relative min-w-[260px] max-w-md flex-1">
           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-white/35" />
           <input

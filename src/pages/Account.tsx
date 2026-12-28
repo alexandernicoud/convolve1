@@ -7,10 +7,11 @@ import { initialsFromName } from "@/lib/userProfile";
 import { useCreditSummary, usePlans, useProfile, useUsage, type AccountProfile } from "@/features/account/data";
 import { Button, Card, Empty, Input, Notice, Row, Stat, formatDate, readError } from "@/features/account/ui";
 import { PlanTab } from "@/features/account/PlanTab";
-import { RunList, UsageTab } from "@/features/account/UsageTab";
+import { UsageTab } from "@/features/account/UsageTab";
 import { EarnTab } from "@/features/rewards/EarnTab";
 import type { CreditSummary } from "@/features/credits/model";
 import { AccentPicker } from "@/features/accent/AccentPicker";
+import { NotificationPreferencesCard } from "@/features/notifications/NotificationPreferencesCard";
 import { readHideResearchStart, writeHideResearchStart } from "@/features/onboarding/researchStartPrefs";
 import { removeDeletedAccountStorage } from "@/session/accountStorage";
 import { purgeAccountHandoffs } from "@/session/handoff";
@@ -29,18 +30,33 @@ const STEP_LABELS: Record<string, string> = {
 };
 
 const TABS = [
-  { id: "overview", label: "Overview" },
-  { id: "usage", label: "Usage & Credits" },
-  { id: "plan", label: "Plan & Billing" },
-  { id: "earn", label: "Earn credits" },
+  { id: "profile", label: "Profile" },
+  { id: "billing", label: "Credits and billing" },
+  { id: "preferences", label: "Preferences" },
   { id: "security", label: "Security" },
-  { id: "privacy", label: "Data & Privacy" },
+  { id: "privacy", label: "Data and privacy" },
+  { id: "support", label: "Support" },
 ] as const;
 
 type TabId = (typeof TABS)[number]["id"];
 
-function isTab(v: string | null): v is TabId {
-  return TABS.some((t) => t.id === v);
+/** Older query values keep working. */
+const TAB_ALIAS: Record<string, TabId> = {
+  overview: "profile",
+  usage: "billing",
+  plan: "billing",
+  earn: "billing",
+  profile: "profile",
+  billing: "billing",
+  preferences: "preferences",
+  security: "security",
+  privacy: "privacy",
+  support: "support",
+};
+
+function resolveTab(v: string | null): TabId {
+  if (!v) return "profile";
+  return TAB_ALIAS[v] ?? "profile";
 }
 
 function Tabs({ active, onSelect }: { active: TabId; onSelect: (id: TabId) => void }) {
@@ -70,12 +86,12 @@ function Tabs({ active, onSelect }: { active: TabId; onSelect: (id: TabId) => vo
             aria-controls={`account-panel-${t.id}`}
             tabIndex={selected ? 0 : -1}
             onClick={() => onSelect(t.id)}
-            className={`relative shrink-0 whitespace-nowrap px-3 pb-3 pt-1 text-sm transition-colors ${
-              selected ? "accent-tab-active" : "text-white/45 hover:text-white/80"
+            className={`relative shrink-0 whitespace-nowrap px-3 pb-3 pt-1 text-[13px] transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white/35 ${
+              selected ? "text-[#FAFAFA]" : "text-white/45 hover:text-white/80"
             }`}
           >
             {t.label}
-            {selected && <span className="accent-tab-underline absolute inset-x-3 -bottom-px h-px" aria-hidden />}
+            {selected ? <span className="absolute inset-x-3 -bottom-px h-px bg-[#A6ECC8]" aria-hidden /> : null}
           </button>
         );
       })}
@@ -88,8 +104,12 @@ export default function Account() {
   const { user } = auth;
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
-  const tab: TabId = isTab(params.get("tab")) ? (params.get("tab") as TabId) : "overview";
-  const select = (id: TabId) => setParams(id === "overview" ? {} : { tab: id }, { replace: true });
+  const tab = resolveTab(params.get("tab"));
+  const select = (id: TabId) => setParams(id === "profile" ? {} : { tab: id }, { replace: true });
+  const leave = async () => {
+    await auth.signOut();
+    navigate("/login", { replace: true });
+  };
 
   const profile = useProfile();
   const usage = useUsage();
@@ -113,39 +133,48 @@ export default function Account() {
   const planName = profile.data?.plan.name ?? credits.data?.plan.name;
 
   return (
-    <div className="relative z-10 h-full min-h-0 overflow-y-auto text-white">
-      <div className="mx-auto w-full max-w-4xl px-2 py-6 pb-20 sm:px-4">
-        <header className="flex items-center gap-4">
-          <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-full border border-white/15 bg-white/[0.04] text-lg font-medium text-white/85">
+    <div className="relative z-10 h-full min-h-0 overflow-y-auto text-[#FAFAFA]">
+      <div className="mx-auto w-full max-w-4xl px-2 py-5 pb-20 sm:px-4">
+        <header className="flex items-center gap-3.5">
+          <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full border border-[#2E2E2E] bg-[#141414] text-[14px] font-medium text-white/85">
             {initialsFromName(displayName || "C")}
           </div>
           <div className="min-w-0 flex-1">
-            <h2 className="truncate text-2xl font-normal tracking-tight sm:text-3xl">{displayName || "Your account"}</h2>
-            <p className="truncate text-sm text-white/50">{user.email}</p>
+            <h2 className="truncate text-xl font-medium tracking-tight sm:text-2xl">{displayName || "Your account"}</h2>
+            <p className="truncate text-[13px] text-white/50">{user.email}</p>
           </div>
-          {planName && (
-            <span className="hidden shrink-0 rounded-full border border-white/15 px-3 py-1 text-xs text-white/70 sm:inline">
-              {planName} plan
-            </span>
-          )}
+          <div className="flex shrink-0 items-center gap-2">
+            {planName ? (
+              <span className="hidden rounded-lg border border-[#2E2E2E] px-2.5 py-1 text-[11px] text-white/70 sm:inline">
+                {planName}
+              </span>
+            ) : null}
+            <button
+              type="button"
+              onClick={() => void leave()}
+              className="inline-flex min-h-11 items-center rounded-lg border border-[#2E2E2E] px-3 text-[13px] text-[#FCA5A5] transition hover:bg-white/[0.04]"
+            >
+              Sign out
+            </button>
+          </div>
         </header>
 
-        <div className="mt-8">
+        <div className="mt-5">
           <Tabs active={tab} onSelect={select} />
         </div>
 
-        <div id={`account-panel-${tab}`} role="tabpanel" aria-labelledby={`account-tab-${tab}`} className="mt-8 space-y-6">
-          {tab === "overview" && (
+        <div id={`account-panel-${tab}`} role="tabpanel" aria-labelledby={`account-tab-${tab}`} className="mt-6 space-y-4">
+          {tab === "profile" && (
             <>
               {profile.error && <Notice kind="error">{profile.error}</Notice>}
               <OverviewSummary
                 profile={profile.data}
                 credits={credits.data}
+                creditsError={credits.error}
                 planName={planName}
                 verified={Boolean(user.email_confirmed_at)}
                 memberSince={user.created_at}
               />
-              <AppearanceCard />
               <ProfileCard
                 email={user.email ?? "—"}
                 verified={Boolean(user.email_confirmed_at)}
@@ -156,7 +185,10 @@ export default function Account() {
                 onSaved={setNameOverride}
               />
               {profile.data && (
-                <Card title="Your workspace" description="What is currently stored under your account.">
+                <Card
+                  title="Account registrations"
+                  description="Database rows stored under this account. These can differ from the loaded research overview on the Overview page."
+                >
                   <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
                     <Stat label="Research runs" value={profile.data.counts.runs} />
                     <Stat label="Datasets" value={profile.data.counts.datasets} />
@@ -165,34 +197,27 @@ export default function Account() {
                   </div>
                 </Card>
               )}
-              {usage.data && (
-                <Card
-                  title="Latest runs"
-                  action={
-                    <button type="button" onClick={() => select("usage")} className="shrink-0 text-sm text-white/55 hover:text-white">
-                      All activity
-                    </button>
-                  }
-                >
-                  <RunList runs={usage.data.recent.slice(0, 5)} />
-                </Card>
-              )}
             </>
           )}
 
-          {tab === "usage" && (
-            <div data-help="account-usage">
-              <UsageTab credits={credits} usage={usage} plans={plans} />
-            </div>
+          {tab === "billing" && (
+            <>
+              <div data-help="account-usage">
+                <UsageTab credits={credits} usage={usage} plans={plans} />
+              </div>
+              <div data-help="account-plan">
+                <PlanTab profile={profile} plans={plans} credits={credits} />
+              </div>
+              <EarnTab />
+            </>
           )}
 
-          {tab === "plan" && (
-            <div data-help="account-plan">
-              <PlanTab profile={profile} plans={plans} credits={credits} />
-            </div>
+          {tab === "preferences" && (
+            <>
+              <NotificationPreferencesCard />
+              <AppearanceCard />
+            </>
           )}
-
-          {tab === "earn" && <EarnTab />}
 
           {tab === "security" && (
             <>
@@ -216,6 +241,16 @@ export default function Account() {
               </nav>
             </>
           )}
+
+          {tab === "support" && (
+            <Card title="Support" description="Help centre, feedback, and contact.">
+              <div className="flex flex-col">
+                <Link to="/help" className="inline-flex min-h-11 items-center text-[13px] text-[#FAFAFA] underline underline-offset-2">Help centre</Link>
+                <Link to="/dashboard/feedback" className="inline-flex min-h-11 items-center text-[13px] text-[#FAFAFA] underline underline-offset-2">Feedback questionnaire</Link>
+                <Link to="/contact" className="inline-flex min-h-11 items-center text-[13px] text-[#FAFAFA] underline underline-offset-2">Contact</Link>
+              </div>
+            </Card>
+          )}
         </div>
       </div>
     </div>
@@ -225,12 +260,14 @@ export default function Account() {
 function OverviewSummary({
   profile: p,
   credits: c,
+  creditsError,
   planName,
   verified,
   memberSince,
 }: {
   profile: AccountProfile | null;
   credits: CreditSummary | null;
+  creditsError?: string | null;
   planName: string | undefined;
   verified: boolean;
   memberSince: string | undefined;
@@ -238,15 +275,28 @@ function OverviewSummary({
   const enforced = c?.mode === "enforce";
   const last30 = c?.daily.reduce((s, d) => s + d.credits, 0) ?? 0;
   const periodEnd = p?.plan.current_period_end ?? c?.plan.current_period_end;
+  const creditsUnavailable = !c && Boolean(creditsError);
   return (
     <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
       <Stat label="Plan" value={planName ?? "—"} hint={verified ? "Email verified" : "Email not verified"} />
       <Stat
         label="Available credits"
-        value={c ? (enforced ? c.balance.toLocaleString() : "—") : "…"}
-        hint={c && !enforced ? "Runs are not charged yet" : periodEnd ? `Next allocation ${formatDate(periodEnd)}` : undefined}
+        value={c ? (enforced ? c.balance.toLocaleString() : "—") : creditsUnavailable ? "—" : "…"}
+        hint={
+          creditsUnavailable
+            ? "Balance unavailable — not shown as zero"
+            : c && !enforced
+              ? "Not charged while enforcement is off"
+              : periodEnd
+                ? `Next allocation ${formatDate(periodEnd)}`
+                : undefined
+        }
       />
-      <Stat label="Credits used, 30 days" value={c ? last30.toLocaleString() : "…"} />
+      <Stat
+        label="Used, last 30 days"
+        value={c ? last30.toLocaleString() : creditsUnavailable ? "—" : "…"}
+        hint={creditsUnavailable ? "Usage unavailable" : undefined}
+      />
       <Stat label="Member since" value={formatDate(p?.created_at ?? memberSince)} />
     </div>
   );
@@ -256,7 +306,7 @@ function AppearanceCard() {
   const accountId = useAuth().user?.id ?? null;
   const [hideStart, setHideStart] = useState(() => readHideResearchStart(accountId));
   return (
-    <Card title="Appearance" description="Optional accent for buttons, charts and branding. Default keeps the original grey look.">
+    <Card title="Appearance" description="Optional accent for buttons, charts, and branding. Default keeps the original grey look.">
       <AccentPicker label="Accent colour" />
       <label className="mt-5 flex cursor-pointer items-start gap-2.5 border-t border-white/[0.08] pt-4 text-[13.5px] text-white/70">
         <input
@@ -356,7 +406,7 @@ function ProfileCard({
   };
 
   return (
-    <Card title="Profile">
+    <Card title="Profile" description="Identity and sign-in details for this account.">
       <Row label="Display name">
         {editing ? (
           <form onSubmit={(e) => void save(e)} className="flex gap-2">

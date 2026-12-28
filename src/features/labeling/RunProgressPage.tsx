@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { ArrowLeft, Check, Plus, Square, X } from "lucide-react";
 import { btn, btnPrimary, cx, surface } from "@/features/review/components/primitives";
 import { labelingOptimizerApi, type ProgressResponse } from "@/lib/api";
@@ -7,6 +7,16 @@ import { useRunsStore } from "@/state/runsStore";
 import { StatusBadge } from "./ui";
 import { OptimizerProgressAssist } from "./pilot/optimizerAssistance";
 import { scopedPath } from "@/features/research/pilotRoutes";
+import {
+  ExperimentContextBar,
+  resolveInstrumentExperimentId,
+  withExperimentDestination,
+} from "@/features/research/laboratory";
+import { ExperimentAssign } from "@/features/review/components/ExperimentAssign";
+import { useConfigurationGuidance } from "@/features/workflow/guidance/controller";
+import { terminalPreviewActive } from "@/features/workflow/guidance/preview";
+import { recordedFacts } from "@/features/workflow/guidance/terminal";
+import { computationWatch, optimizerWaiting } from "@/features/workflow/guidance/topics";
 
 /**
  * Live view of a labeling-optimizer run. The optimizer reports measurable progress only during the
@@ -66,10 +76,15 @@ function fmtClock(s: number): string {
 
 export default function RunProgressPage({ pilot = false }: { pilot?: boolean }) {
   const { runId } = useParams<{ runId: string }>();
+  const location = useLocation();
+  const [searchParams] = useSearchParams();
   const navigate = useNavigate();
+  const experimentFolderId = resolveInstrumentExperimentId({ search: searchParams, runId });
   const home = scopedPath(pilot, "/tools/optimizer");
-  const resultsPath = (id: string) => scopedPath(pilot, `/tools/optimizer/results/${id}`);
-  const runPath = (id: string) => scopedPath(pilot, `/tools/optimizer/run/${id}`);
+  const resultsPath = (id: string) =>
+    scopedPath(pilot, withExperimentDestination(`/tools/optimizer/results/${id}`, experimentFolderId));
+  const runPath = (id: string) =>
+    scopedPath(pilot, withExperimentDestination(`/tools/optimizer/run/${id}`, experimentFolderId));
   const [progress, setProgress] = useState<ProgressResponse | null>(null);
   const [fetchError, setFetchError] = useState<string | null>(null);
   const [cancelling, setCancelling] = useState(false);
@@ -104,7 +119,7 @@ export default function RunProgressPage({ pilot = false }: { pilot?: boolean }) 
         route: outcome === "done" ? resultsPath(runId) : runPath(runId),
       });
       if (outcome === "done") {
-        navigate(resultsPath(runId), { replace: true });
+        navigate({ pathname: resultsPath(runId), search: location.search }, { replace: true });
         return true;
       }
       return outcome !== "running";
@@ -166,6 +181,54 @@ export default function RunProgressPage({ pilot = false }: { pilot?: boolean }) 
     }
   };
 
+  const optimizerStatus =
+    userCancelled
+      ? ("cancelled" as const)
+      : fetchError
+        ? ("uncertain" as const)
+        : !progress
+          ? null
+          : outcome === "done"
+            ? ("succeeded" as const)
+            : outcome === "failed"
+              ? ("failed" as const)
+              : outcome === "cancelled"
+                ? ("cancelled" as const)
+                : ("running" as const);
+  const terminal =
+    runId &&
+    (optimizerStatus === "succeeded" ||
+      optimizerStatus === "failed" ||
+      optimizerStatus === "cancelled")
+      ? {
+        runId,
+        instrument: "define" as const,
+        status: optimizerStatus,
+        identity: "Labeling search",
+        artifactReady: optimizerStatus === "succeeded",
+        facts: recordedFacts([
+          { label: "Phase", value: progress?.phase ?? null },
+          { label: "Simulated cells", value: progress?.simulated ?? null },
+          { label: "Eligible cells", value: progress?.eligible ?? null },
+        ]),
+        detail: optimizerStatus === "failed" ? progress?.error_message ?? null : null,
+        preview: terminalPreviewActive(location.search, "optimizer"),
+        primary: { label: optimizerStatus === "succeeded" ? "Inspect labeling candidates" : "Review this run", href: optimizerStatus === "succeeded" ? `/tools/optimizer/results/${encodeURIComponent(runId)}` : location.pathname, kind: "inspect" as const },
+        secondary: [],
+      }
+    : null;
+  useConfigurationGuidance({
+    active: optimizerStatus === "running",
+    items: runId && optimizerStatus === "running" ? optimizerWaiting({
+      runId,
+      phase: progress?.phase,
+      step: progress?.step,
+      total: progress?.total_steps,
+    }) : [],
+    computation: runId && optimizerStatus ? computationWatch(optimizerStatus, runId) : null,
+    terminal,
+  });
+
   if (!runId) return <div className="flex min-h-[50vh] items-center justify-center text-white/60">No run ID provided.</div>;
 
   const idx = stageIndex(progress);
@@ -202,6 +265,7 @@ export default function RunProgressPage({ pilot = false }: { pilot?: boolean }) 
               <Square className="h-3.5 w-3.5" /> {cancelling ? "Stopping…" : "Cancel run"}
             </button>
           ) : null}
+          <ExperimentAssign placement="header" kind="run" assetId={runId} />
           {!running ? (
             <Link to={home} className={btnPrimary}>
               <Plus className="h-4 w-4" /> New optimization
@@ -209,6 +273,8 @@ export default function RunProgressPage({ pilot = false }: { pilot?: boolean }) 
           ) : null}
         </div>
       </header>
+
+      <ExperimentContextBar experimentFolderId={experimentFolderId} runId={runId} pilot={pilot} />
 
       <StageTrack index={idx} outcome={outcome} />
 
@@ -340,7 +406,7 @@ function ProgressPanel({
   const evaluated = idx >= 2 && total != null ? total : step;
 
   return (
-    <section className={cx(surface, "overflow-hidden")}>
+    <section data-computation-progress className={cx(surface, "overflow-hidden")}>
       <div className="grid lg:grid-cols-12">
         <div className="px-6 py-6 lg:col-span-5 lg:border-r lg:border-white/[0.07]">
           <h2 className="flex items-center gap-2 text-[14.5px] font-medium text-[#F5F5F5]">

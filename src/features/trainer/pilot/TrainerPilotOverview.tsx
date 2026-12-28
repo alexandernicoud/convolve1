@@ -12,6 +12,7 @@ import {
   optionsProblem,
 } from "@/features/trainer/options";
 import { STANDARD, type TrainerConfigState } from "@/features/trainer/state";
+import { OperationConflictNotice, SubmissionUncertainty } from "@/features/reliability";
 import { fmtInt } from "@/lib/viz/format";
 
 function Block({ title, action, children }: { title: string; action?: ReactNode; children: ReactNode }) {
@@ -257,6 +258,9 @@ export function TrainerRunActions({ s, framed = false }: { s: TrainerConfigState
     starting,
     openReview,
     handleStartTraining,
+    operationConflict,
+    clearOperationConflict,
+    resultsPath,
   } = s;
   const problem =
     validateConfig() ||
@@ -265,6 +269,16 @@ export function TrainerRunActions({ s, framed = false }: { s: TrainerConfigState
     (splitRefused ? splitPreview.data?.error || "This split cannot be built for the dataset; change the validation settings." : null);
   return (
     <div className={framed ? "rounded-2xl border border-[#2E2E2E] bg-[#0D0D0D] px-5 py-4" : "border-t border-[#2E2E2E] bg-[#141414]/60 px-5 py-4"} data-tour="train-run">
+      <div className="mb-3 space-y-2 empty:hidden">
+        <SubmissionUncertainty tool="trainer" resultsPath={resultsPath} />
+        <OperationConflictNotice
+          conflict={operationConflict}
+          existingRunHref={operationConflict?.existingRunId ? resultsPath(operationConflict.existingRunId) : null}
+          onRetryFresh={() => void handleStartTraining(true)}
+          onDismiss={clearOperationConflict}
+          busy={starting}
+        />
+      </div>
       <div className="mb-3" aria-live="polite">
         {problem ? (
           <p className="rounded-lg border border-amber-300/25 bg-amber-300/[0.05] px-3 py-2 text-[13px] leading-relaxed text-amber-100/90">
@@ -281,7 +295,7 @@ export function TrainerRunActions({ s, framed = false }: { s: TrainerConfigState
           <button
             type="button"
             data-help="train-run"
-            onClick={handleStartTraining}
+            onClick={() => void handleStartTraining()}
             disabled={starting || splitRefused || (splitPreview.loading && !splitPreview.data)}
             className="flex w-full items-center justify-center gap-2 rounded-full bg-[#FAFAFA] px-5 py-3 text-[14px] font-semibold text-black transition hover:bg-white disabled:cursor-not-allowed disabled:opacity-45"
           >

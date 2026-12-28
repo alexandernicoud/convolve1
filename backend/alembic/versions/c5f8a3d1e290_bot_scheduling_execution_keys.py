@@ -14,6 +14,8 @@ from typing import Sequence, Union
 from alembic import op
 import sqlalchemy as sa
 
+from app.migration_compat import add_column_if_missing, create_unique_constraint_if_missing
+
 
 revision: str = "c5f8a3d1e290"
 down_revision: Union[str, Sequence[str], None] = "b9d4e2f7c813"
@@ -22,25 +24,23 @@ depends_on: Union[str, Sequence[str], None] = None
 
 
 def upgrade() -> None:
-    op.add_column("bots", sa.Column("timeframe", sa.String(), nullable=True))
-    op.add_column("bots", sa.Column("chart_span_unit", sa.String(), nullable=True))
-    op.add_column("bots", sa.Column("chart_span_count", sa.Integer(), nullable=True))
-    op.add_column("bots", sa.Column("last_slot_at", sa.DateTime(timezone=True), nullable=True))
-    op.add_column("bots", sa.Column("last_attempt_at", sa.DateTime(timezone=True), nullable=True))
+    add_column_if_missing("bots", sa.Column("timeframe", sa.String(), nullable=True))
+    add_column_if_missing("bots", sa.Column("chart_span_unit", sa.String(), nullable=True))
+    add_column_if_missing("bots", sa.Column("chart_span_count", sa.Integer(), nullable=True))
+    add_column_if_missing("bots", sa.Column("last_slot_at", sa.DateTime(timezone=True), nullable=True))
+    add_column_if_missing("bots", sa.Column("last_attempt_at", sa.DateTime(timezone=True), nullable=True))
 
-    op.add_column("bot_runs", sa.Column("execution_key", sa.String(), nullable=True))
-    op.add_column("bot_runs", sa.Column("trigger", sa.String(), nullable=True))
-    op.add_column("bot_runs", sa.Column("attempts", sa.Integer(), nullable=True))
-    op.add_column("bot_runs", sa.Column("decision_bar_at", sa.DateTime(timezone=True), nullable=True))
-    op.add_column("bot_runs", sa.Column("entry_state", sa.String(), nullable=True))
-    with op.batch_alter_table("bot_runs") as batch:
-        batch.create_unique_constraint("uq_bot_runs_bot_execution_key", ["bot_id", "execution_key"])
+    add_column_if_missing("bot_runs", sa.Column("execution_key", sa.String(), nullable=True))
+    add_column_if_missing("bot_runs", sa.Column("trigger", sa.String(), nullable=True))
+    add_column_if_missing("bot_runs", sa.Column("attempts", sa.Integer(), nullable=True))
+    add_column_if_missing("bot_runs", sa.Column("decision_bar_at", sa.DateTime(timezone=True), nullable=True))
+    add_column_if_missing("bot_runs", sa.Column("entry_state", sa.String(), nullable=True))
+    create_unique_constraint_if_missing("uq_bot_runs_bot_execution_key", "bot_runs", ["bot_id", "execution_key"])
 
-    op.add_column("bot_trades", sa.Column("decision_bar_at", sa.DateTime(timezone=True), nullable=True))
-    op.add_column("bot_trades", sa.Column("outcome_flags", sa.Text(), nullable=True))
-    op.add_column("bot_trades", sa.Column("bars_held", sa.Integer(), nullable=True))
-    with op.batch_alter_table("bot_trades") as batch:
-        batch.create_unique_constraint("uq_bot_trades_prediction_run", ["prediction_run_id"])
+    add_column_if_missing("bot_trades", sa.Column("decision_bar_at", sa.DateTime(timezone=True), nullable=True))
+    add_column_if_missing("bot_trades", sa.Column("outcome_flags", sa.Text(), nullable=True))
+    add_column_if_missing("bot_trades", sa.Column("bars_held", sa.Integer(), nullable=True))
+    create_unique_constraint_if_missing("uq_bot_trades_prediction_run", "bot_trades", ["prediction_run_id"])
 
 
 def downgrade() -> None:

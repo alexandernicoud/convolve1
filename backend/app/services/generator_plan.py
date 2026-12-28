@@ -303,6 +303,85 @@ def finalize(plans: Iterable[SymbolPlan], per_class: int, balance_mode: str) -> 
     }
 
 
+def natural_summary(plans: Iterable[SymbolPlan]) -> Dict[str, Any]:
+    """Uncapped natural candidate population across the permitted period (before sampling or balancing).
+
+    Expects ``SymbolPlan`` objects produced with ``per_class=0`` using the exact same
+    ``plan_symbol`` / ``outcome_labels`` rules as generation. Aggregate percentages are
+    computed strictly from aggregate counts (never an unweighted average of per-symbol rates).
+    """
+    plans = list(plans)
+    per_symbol: List[Dict[str, Any]] = []
+    total_l1 = 0
+    total_l0 = 0
+    total_eligible = 0
+    total_incomplete = 0
+    total_invalid_windows = 0
+    total_invalid_bars = 0
+    total_decision_bars = 0
+    total_raw_bars = 0
+    earliest_obs: List[str] = []
+    earliest_dec: List[str] = []
+    latest_dec: List[str] = []
+
+    for p in plans:
+        elig = int(p.valid_windows)
+        l1 = int(p.label1_found)
+        l0 = int(p.label0_found)
+        total_eligible += elig
+        total_l1 += l1
+        total_l0 += l0
+        total_incomplete += int(p.incomplete_horizon)
+        total_invalid_windows += int(p.invalid_windows)
+        total_invalid_bars += int(p.invalid_bars)
+        total_decision_bars += int(p.decision_bars)
+        total_raw_bars += int(p.raw_bars)
+        if p.earliest_observation:
+            earliest_obs.append(p.earliest_observation)
+        if p.earliest_decision:
+            earliest_dec.append(p.earliest_decision)
+        newest_dec = p.selections[0].decision_date.isoformat() if p.selections else None
+        if newest_dec:
+            latest_dec.append(newest_dec)
+        per_symbol.append({
+            "symbol": p.symbol,
+            "raw_bars": int(p.raw_bars),
+            "first_bar": p.first_bar,
+            "last_bar": p.last_bar,
+            "decision_bars": int(p.decision_bars),
+            "eligible_observations": elig,
+            "label1_count": l1,
+            "label0_count": l0,
+            "label1_pct": round(100.0 * l1 / elig, 2) if elig > 0 else None,
+            "label0_pct": round(100.0 * l0 / elig, 2) if elig > 0 else None,
+            "incomplete_horizon": int(p.incomplete_horizon),
+            "invalid_windows": int(p.invalid_windows),
+            "invalid_bars": int(p.invalid_bars),
+            "earliest_observation": p.earliest_observation,
+            "earliest_decision": p.earliest_decision,
+            "latest_decision": newest_dec,
+            "stop_reason": p.stop_reason,
+        })
+
+    return {
+        "eligible_observations": total_eligible,
+        "label1_count": total_l1,
+        "label0_count": total_l0,
+        "label1_pct": round(100.0 * total_l1 / total_eligible, 2) if total_eligible > 0 else None,
+        "label0_pct": round(100.0 * total_l0 / total_eligible, 2) if total_eligible > 0 else None,
+        "excluded_incomplete_horizon": total_incomplete,
+        "excluded_invalid_windows": total_invalid_windows,
+        "excluded_total": total_incomplete + total_invalid_windows,
+        "invalid_bars": total_invalid_bars,
+        "decision_bars": total_decision_bars,
+        "raw_bars": total_raw_bars,
+        "earliest_observation": min(earliest_obs) if earliest_obs else None,
+        "earliest_decision": min(earliest_dec) if earliest_dec else None,
+        "latest_decision": max(latest_dec) if latest_dec else None,
+        "per_symbol": per_symbol,
+    }
+
+
 _STOP_TEXT = {
     STOP_START: "the training start",
     STOP_FLOOR: "the research start transferred from the Labeling Optimizer",

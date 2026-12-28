@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import {
+  ApiError,
   trainerApi,
   runsApi,
   trainingChartGeneratorApi,
@@ -9,6 +10,7 @@ import {
   testDataGeneratorApi,
   type GlobalRun,
   type DatasetListItem,
+  type ReviewDataset,
   type TrainerCatalog,
   type TrainingChartGeneratorConfig,
   type SplitPreviewRequest,
@@ -19,8 +21,23 @@ import {
 import { uploadDataset } from "@/lib/directUpload";
 import { saveFirstModelPreview } from "@/features/marketing2/v2/firstModelPreview";
 import { getSessionUserId } from "@/session/lifecycle";
-import { confirmRun, chargeRunCredits } from "@/state/creditsStore";
+import {
+  confirmRun,
+  chargeRunCredits,
+  resolveRunStartAccepted,
+  resolveRunStartConflict,
+  resolveRunStartRejected,
+} from "@/state/creditsStore";
 import { useRunsStore } from "@/state/runsStore";
+import {
+  duplicateSubmissionRunId,
+  isDuplicateSubmission,
+  isOperationPayloadMismatch,
+  operationConflictFromError,
+  type OperationConflictState,
+} from "@/features/reliability/operationIdentity";
+import { rememberRunExperimentOrigin, withExperimentDestination } from "@/features/research/laboratory";
+import { experimentMemberDatasets } from "@/features/research/artifactSelection";
 import { architecturePreview } from "@/features/trainer/architecture";
 import {
   DEFAULT_OPTIONS,
@@ -33,8 +50,9 @@ import {
 } from "@/features/trainer/options";
 import { useSplitPreview } from "@/features/trainer/SplitPreview";
 import { fmtInt } from "@/lib/viz/format";
-import { datasetListLabel, formatSymbols, labelingTag } from "@/features/review/lib/naming";
+import { datasetListLabel, datasetName, formatSymbols, labelingTag } from "@/features/review/lib/naming";
 import { fracLabel } from "@/features/review/lib/format";
+import type { ResearchDatasetChoice } from "@/features/research/artifactIdentity";
 import { TIMESPAN_PRESETS } from "@/components/generator/timespanPresets";
 import {
   STANDARD,
@@ -143,8 +161,11 @@ export function useTrainerConfig(options: UseTrainerConfigOptions = {}) {
   /** Existing workspace dataset preselected with `?datasetId=` (Search Hub "Train a model on it"). */
   const [libraryDataset, setLibraryDataset] = useState<UploadedDataset | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [operationConflict, setOperationConflict] = useState<OperationConflictState | null>(null);
   const [starting, setStarting] = useState(false);
   const [ingestingGenZip, setIngestingGenZip] = useState(false);
+  const [importToken, setImportToken] = useState(0);
+  const importTokenRef = useRef(0);
   /** Generator run the currently loaded `generatorDataset` came from (survives ref resets; used for lineage). */
   const [generatorDatasetRunId, setGeneratorDatasetRunId] = useState<string | null>(null);
   /** Last chart-generator run id we successfully registered as `generatorDataset` (avoids re-download loops). */
@@ -331,6 +352,31 @@ export function useTrainerConfig(options: UseTrainerConfigOptions = {}) {
       .catch(() => undefined);
   }, [wantedDatasetId, datasetsById, libraryDataset?.dataset_id]);
 
+  const experimentDatasetPreselectRef = useRef(false);
+  useEffect(() => {
+    if (experimentDatasetPreselectRef.current) return;
+    if (wantedDatasetId || preferredGeneratorRunId || manualUploadedDataset || libraryDataset) return;
+    if (!experimentFolderId) return;
+    const members = experimentMemberDatasets(Object.values(datasetsById), experimentFolderId).filter(
+      (d) => d.kind !== "test",
+    );
+    if (members.length !== 1) return;
+    const d = members[0]!;
+    experimentDatasetPreselectRef.current = true;
+    setLibraryDataset({
+      dataset_id: d.dataset_id,
+      extracted_path: "",
+      summary: { total_images: d.total_images ?? 0, label_distribution: {}, example_filenames: d.example_filenames ?? [] },
+    });
+  }, [
+    wantedDatasetId,
+    preferredGeneratorRunId,
+    manualUploadedDataset,
+    libraryDataset,
+    experimentFolderId,
+    datasetsById,
+  ]);
+
   /** When “latest” in the store advances and we are not pinned to an older run, allow re-import of the new latest. */
   useEffect(() => {
     const lid = latestCompletedChartGen?.id ?? null;
@@ -353,10 +399,23 @@ export function useTrainerConfig(options: UseTrainerConfigOptions = {}) {
   }, [preferredGeneratorRunId, runsById]);
 
   useEffect(() => {
-    const run = effectiveGeneratorRun;
-    if (!run?.id || manualUploadedDataset || wantedDatasetId) return;
-    if (loadedGeneratorRunIdRef.current === run.id && generatorDataset?.dataset_id) return;
-
+    const runId = preferredGeneratorRunId;
+    if (!runId || manualUploadedDataset || wantedDatasetId) return;
+    const existing = datasetsByGenRun[runId];
+    if (existing && existing.kind !== "test") {
+      if (libraryDataset?.dataset_id !== existing.dataset_id) {
+        setLibraryDataset({
+          dataset_id: existing.dataset_id,
+          extracted_path: "",
+          summary: { total_images: existing.total_images ?? 0, label_distribution: {}, example_filenames: existing.example_filenames ?? [] },
+        });
+      }
+      return;
+    }
+    if (importToken === 0 || importTokenRef.current === importToken) return;
+    const run = runsById[runId];
+    if (!run || run.tool !== "training-chart-generator" || run.status !== "succeeded" || !run.download_zip_url) return;
+    importTokenRef.current = importToken;
     let cancelled = false;
     (async () => {
       setIngestingGenZip(true);
@@ -373,10 +432,12 @@ export function useTrainerConfig(options: UseTrainerConfigOptions = {}) {
         setGeneratorDatasetRunId(run.id);
         setError(null);
         loadedGeneratorRunIdRef.current = run.id;
+        void refreshDatasets();
       } catch (e) {
         if (!cancelled) {
           setError(e instanceof Error ? e.message : "Failed to load the generator dataset ZIP");
           loadedGeneratorRunIdRef.current = null;
+          importTokenRef.current = 0;
         }
       } finally {
         if (!cancelled) setIngestingGenZip(false);
@@ -385,7 +446,7 @@ export function useTrainerConfig(options: UseTrainerConfigOptions = {}) {
     return () => {
       cancelled = true;
     };
-  }, [effectiveGeneratorRun?.id, manualUploadedDataset, generatorDataset?.dataset_id, wantedDatasetId]);
+  }, [preferredGeneratorRunId, datasetsByGenRun, importToken, manualUploadedDataset, wantedDatasetId, libraryDataset?.dataset_id, runsById, refreshDatasets]);
 
   const selectedArch = catalog?.architectures.find((a) => a.id === config.architecture) ?? null;
   const { effSeed, effValSplit, effEpochs } = effectiveTrainerValues(config);
@@ -430,17 +491,35 @@ export function useTrainerConfig(options: UseTrainerConfigOptions = {}) {
     if (!trainingDataset) return null;
     const ds = datasetsById[trainingDataset.dataset_id];
     const cfg = lineageGeneratorRunId ? genConfigByRunId[lineageGeneratorRunId] : undefined;
-    const fromRun =
-      lineageGeneratorRunId && runsById[lineageGeneratorRunId]
-        ? genRunLabel(runsById[lineageGeneratorRunId])
-        : null;
+    const reviewLike = ds
+      ? {
+          id: ds.dataset_id,
+          dataset_id: ds.dataset_id,
+          name: ds.name,
+          display_name: ds.display_name,
+          auto_name: ds.auto_name,
+          kind: ds.kind,
+          representation: "extracted" as const,
+          generator_run_id: ds.generator_run_id,
+          symbols: ds.symbols,
+          timeframe: ds.timeframe,
+          take_profit_fraction: cfg?.takeProfitFraction ?? null,
+          stop_loss_fraction: cfg?.stopLossFraction ?? null,
+          horizon_bars: cfg?.horizonBars ?? null,
+        }
+      : null;
+    const named = reviewLike ? datasetName(reviewLike as ReviewDataset) : null;
     const name =
-      ds?.display_name ||
-      ds?.auto_name ||
-      ds?.name ||
-      cfg?.datasetName ||
-      fromRun ||
-      `dataset ${trainingDataset.dataset_id.slice(-8)}`;
+      named && !named.opaque
+        ? named.title
+        : ds?.display_name ||
+          (ds?.auto_name && !ds.auto_name.match(/dataset_|^\d{8}_/) ? ds.auto_name : null) ||
+          cfg?.datasetName ||
+          (named ? named.title : null) ||
+          (formatSymbols(ds?.symbols ?? cfg?.symbols ?? null)
+            ? `${formatSymbols(ds?.symbols ?? cfg?.symbols ?? null)} training set`
+            : null) ||
+          "Selected dataset";
     const symbols = formatSymbols(ds?.symbols ?? cfg?.symbols ?? null);
     const timeframe = (ds?.timeframe ?? cfg?.timeframe ?? null)?.toString().toUpperCase() || null;
     const periodStart = ds?.period_start ?? cfg?.trainingStartIso ?? null;
@@ -473,15 +552,81 @@ export function useTrainerConfig(options: UseTrainerConfigOptions = {}) {
       tpSl,
       horizon: horizon != null ? `${horizon} bars` : null,
       images: trainingDataset.summary.total_images,
+      datasetId: trainingDataset.dataset_id,
+      generatorRunId: lineageGeneratorRunId ?? ds?.generator_run_id ?? null,
     };
   }, [
     trainingDataset,
     datasetsById,
     lineageGeneratorRunId,
     genConfigByRunId,
-    genRunLabel,
     runsById,
   ]);
+
+  const selectResearchDataset = useCallback(
+    (choice: ResearchDatasetChoice) => {
+      setManualUploadedDataset(null);
+      setShowUpload(false);
+      setShowChangeDataset(false);
+      setError(null);
+      if (choice.selectionMode === "extracted" && choice.datasetId) {
+        loadedGeneratorRunIdRef.current = choice.generatorRunId;
+        if (choice.generatorRunId) setPreferredGeneratorRunId(choice.generatorRunId);
+        setLibraryDataset({
+          dataset_id: choice.datasetId,
+          extracted_path: "",
+          summary: {
+            total_images: choice.totalImages ?? 0,
+            label_distribution: {},
+            example_filenames: [],
+          },
+        });
+        setGeneratorDataset(null);
+        setGeneratorDatasetRunId(choice.generatorRunId);
+        navigate(`/tools/trainer?datasetId=${encodeURIComponent(choice.datasetId)}&new=1`, { replace: true });
+        void refreshDatasets();
+        return;
+      }
+      if (choice.generatorRunId) {
+        setLibraryDataset(null);
+        setGeneratorDataset(null);
+        setGeneratorDatasetRunId(null);
+        loadedGeneratorRunIdRef.current = null;
+        setPreferredGeneratorRunId(choice.generatorRunId);
+        setImportToken((token) => token + 1);
+        navigate(`/tools/trainer?generatorRun=${encodeURIComponent(choice.generatorRunId)}&new=1`, { replace: true });
+        return;
+      }
+      setError("This dataset has no usable training identifier.");
+    },
+    [navigate, refreshDatasets],
+  );
+
+  const selectValidationDataset = useCallback(
+    (choice: ResearchDatasetChoice, economic: boolean) => {
+      if (!choice.datasetId) {
+        setError(
+          "Validation needs a registered extracted dataset. Import or train once from the archive first, then select it here.",
+        );
+        return;
+      }
+      if (choice.datasetId === trainingDataset?.dataset_id) {
+        setError("Choose a different dataset for validation — it must not be the training set.");
+        return;
+      }
+      setError(null);
+      patchOpts(
+        economic
+          ? {
+              validation_source: "external_dataset",
+              validation_method: "chronological",
+              validation_dataset_id: choice.datasetId,
+            }
+          : { validation_dataset_id: choice.datasetId },
+      );
+    },
+    [trainingDataset?.dataset_id],
+  );
 
   const changed = changedSections(opts, effSeed);
 
@@ -675,7 +820,8 @@ export function useTrainerConfig(options: UseTrainerConfigOptions = {}) {
     [config.use_standard_config, config.image_height, config.image_width, config.epochs, config.val_split, trainingDataset],
   );
 
-  const handleStartTraining = async () => {
+  const handleStartTraining = async (forceFreshOperation?: boolean) => {
+    const forceFresh = forceFreshOperation === true;
     // Synchronous lock: the button's disabled state only updates after the request resolves.
     if (startInFlightRef.current) return;
 
@@ -684,8 +830,22 @@ export function useTrainerConfig(options: UseTrainerConfigOptions = {}) {
       setError(validationError);
       return;
     }
+    const requestConfig = buildTrainerRunRequest({
+      config,
+      opts,
+      trainingDataset,
+      experimentFolderId,
+      lineageGeneratorRunId,
+    });
+
     startInFlightRef.current = true;
-    if (!(await confirmRun("trainer", pricingParams))) {
+    setOperationConflict(null);
+    if (
+      !(await confirmRun("trainer", pricingParams, {
+        payload: requestConfig as unknown as Record<string, unknown>,
+        forceFreshOperation: forceFresh,
+      }))
+    ) {
       startInFlightRef.current = false;
       return;
     }
@@ -693,15 +853,10 @@ export function useTrainerConfig(options: UseTrainerConfigOptions = {}) {
     setStarting(true);
     setError(null);
     try {
-      const requestConfig = buildTrainerRunRequest({
-        config,
-        opts,
-        trainingDataset,
-        experimentFolderId,
-        lineageGeneratorRunId,
-      });
-
       const response = await trainerApi.run(requestConfig);
+      const dest = withExperimentDestination(resultsPath(response.run_id), experimentFolderId);
+      rememberRunExperimentOrigin(response.run_id, experimentFolderId);
+      resolveRunStartAccepted("trainer", response.run_id, dest);
       chargeRunCredits("trainer");
 
       useRunsStore.getState().registerRun({
@@ -711,10 +866,38 @@ export function useTrainerConfig(options: UseTrainerConfigOptions = {}) {
         progress: 0,
         stage: "starting",
         message: "Initializing CNN trainer...",
-        route: resultsPath(response.run_id),
+        route: dest,
       });
-      navigate(resultsPath(response.run_id));
+      navigate(dest);
     } catch (err) {
+      const dupId = duplicateSubmissionRunId(err);
+      if (isDuplicateSubmission(err) && dupId) {
+        const dest = withExperimentDestination(resultsPath(dupId), experimentFolderId);
+        rememberRunExperimentOrigin(dupId, experimentFolderId);
+        resolveRunStartAccepted("trainer", dupId, dest);
+        chargeRunCredits("trainer");
+        useRunsStore.getState().registerRun({
+          id: dupId,
+          tool: "trainer",
+          status: "running",
+          progress: 0,
+          stage: "starting",
+          message: "Reconnecting to existing training run...",
+          route: dest,
+        });
+        navigate(dest);
+        return;
+      }
+      if (isOperationPayloadMismatch(err)) {
+        const conflict = operationConflictFromError(err);
+        resolveRunStartConflict("trainer", conflict?.existingRunId);
+        setOperationConflict(conflict);
+        setError(null);
+        return;
+      }
+      if (err instanceof ApiError && err.status >= 400 && err.status < 500) {
+        resolveRunStartRejected("trainer");
+      }
       setError(err instanceof Error ? err.message : "Failed to start training");
     } finally {
       startInFlightRef.current = false;
@@ -797,6 +980,12 @@ export function useTrainerConfig(options: UseTrainerConfigOptions = {}) {
     datasetsById,
     datasetsByGenRun,
     refreshDatasets,
+    importPinnedGenerator: () => setImportToken((token) => token + 1),
+    pinnedGeneratorNeedsImport: Boolean(
+      preferredGeneratorRunId && !datasetsByGenRun[preferredGeneratorRunId] && !ingestingGenZip && !libraryDataset && !generatorDataset,
+    ),
+    selectResearchDataset,
+    selectValidationDataset,
     datasetCardMeta,
     showUpload,
     setShowUpload,
@@ -837,6 +1026,9 @@ export function useTrainerConfig(options: UseTrainerConfigOptions = {}) {
     runSummary,
     openReview,
     handleStartTraining,
+    operationConflict,
+    clearOperationConflict: () => setOperationConflict(null),
+    resultsPath,
 
     // Runs
     activeTrainerRun,

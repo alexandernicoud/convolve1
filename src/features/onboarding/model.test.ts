@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
-import { clampStep, move, placePopover, shouldAutoWelcome } from "./model";
+import { clampPosition, clampStep, isTourPaused, move, placePopover, shouldAutoWelcome } from "./model";
 import { TOUR_STEPS, stepIndexForPath } from "./steps";
 
 const STEPS = TOUR_STEPS.length;
@@ -55,9 +55,10 @@ test("tour steps match the server's step ids and cover the research pipeline in 
   const src = readFileSync(join(process.cwd(), "backend/app/services/account.py"), "utf8");
   const ids = /ONBOARDING_STEPS = \(([^)]*)\)/.exec(src)![1].match(/"([a-z]+)"/g)!.map((s) => s.slice(1, -1));
   assert.deepEqual(TOUR_STEPS.map((s) => s.id), ids);
-  assert.equal(stepIndexForPath("/tools/trainer"), 1);
-  assert.equal(stepIndexForPath("/tools/improve"), 4);
-  assert.equal(stepIndexForPath("/dashboard"), 6);
+  assert.equal(stepIndexForPath("/tools/run-log"), 0);
+  assert.equal(stepIndexForPath("/tools/trainer"), 2);
+  assert.equal(stepIndexForPath("/tools/improve"), 5);
+  assert.equal(stepIndexForPath("/dashboard"), 7);
   assert.equal(stepIndexForPath("/account"), -1);
 });
 
@@ -101,4 +102,32 @@ test("popover sits beside the target, flips left near the edge and becomes a she
   assert.equal(left.left, 1100 - 14 - 300);
   const sheet = placePopover({ top: 100, left: 20, width: 80, height: 40 }, { width: 390, height: 844 }, card);
   assert.deepEqual(sheet, { top: 844 - 200 - 12, left: 12, sheet: true });
+});
+
+test("paused state is strictly distinct from dismissed, completed, active, and new", () => {
+  assert.equal(isTourPaused({ status: "paused", step: 1, spot: 2, welcome_seen: true }), true);
+  assert.equal(isTourPaused({ status: "dismissed", step: 1, spot: 2, welcome_seen: true }), false);
+  assert.equal(isTourPaused({ status: "completed", step: 6, welcome_seen: true }), false);
+  assert.equal(isTourPaused({ status: "active", step: 0, welcome_seen: true }), false);
+  assert.equal(isTourPaused({ status: "new", step: 0, welcome_seen: false }), false);
+  assert.equal(isTourPaused(null), false);
+});
+
+test("clampPosition recovers gracefully when saved step or spot exceeds current schema bounds", () => {
+  const counts = TOUR_STEPS.map((s) => s.spots.length);
+  assert.deepEqual(clampPosition(0, 99, counts), { step: 0, spot: counts[0] });
+  assert.deepEqual(clampPosition(99, 5, counts), { step: counts.length - 1, spot: counts[counts.length - 1] });
+  assert.deepEqual(clampPosition(-2, -4, counts), { step: 0, spot: 0 });
+});
+
+test("interactive steps declare stable ids, action prompts, and valid interaction kinds", () => {
+  const interactive = TOUR_STEPS.flatMap((s) => s.spots).filter((sp) => sp.mode === "interactive");
+  assert.ok(interactive.length >= 4, "expected interactive onboarding steps across Generator, Trainer, Analysis, and Backtester");
+  const ids = new Set<string>();
+  for (const sp of interactive) {
+    assert.ok(sp.id && !ids.has(sp.id), `duplicate or empty spot id ${sp.id}`);
+    ids.add(sp.id);
+    assert.ok(sp.actionPrompt && sp.actionPrompt.length > 5);
+    assert.ok(sp.interactionKind);
+  }
 });

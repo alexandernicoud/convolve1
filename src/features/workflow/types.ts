@@ -3,6 +3,7 @@
  * A stage the user is looking at and an artifact that exists are separate facts.
  * There is no single completion score.
  */
+import type { ScientificObservation } from "./evidence";
 
 export type WorkflowStage = "define" | "generate" | "train" | "analyse" | "evaluate" | "deploy";
 
@@ -55,6 +56,8 @@ export type PageRegistration = {
   requirement: { label: string; to?: string } | null;
   /** A finding the page already computed. Never invented by the resolver. */
   evidence: { label: string; to: string; limitation?: string } | null;
+  /** One evidence-supported observation. It does not replace the continuation. */
+  observation?: ScientificObservation | null;
 };
 
 export type FocusKey = {
@@ -90,9 +93,15 @@ export type ResolvedWorkflow = {
   unrelatedRunId: string | null;
   /** The stored id is not in this account's overview. The provider clears it. */
   dropStored: boolean;
+  /** The open page's evidence-supported observation. Absent when none is supported. */
+  observation: ScientificObservation | null;
 };
 
 export type StoredContext = {
   asset: ResearchAssetId | null;
   experimentId: string | null;
+  /** Validated research route. Preview fixtures and external URLs are never stored. */
+  destination: string | null;
+  /** When the user opened this asset. Not a computation timestamp. */
+  selectedAt: number | null;
 };

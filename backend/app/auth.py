@@ -35,6 +35,8 @@ PUBLIC_PATHS = frozenset(
         "/api/billing/catalog",
         "/api/contact",
         "/api/referrals/check",
+        "/api/first-model/catalog",
+        "/api/first-model/chart",
     }
 )
 # Provider webhooks carry no user token; they are authenticated by their signature.
@@ -55,7 +57,13 @@ def _jwks() -> PyJWKClient:
     if _jwks_client is None:
         if not SUPABASE_URL:
             raise HTTPException(status_code=503, detail="Auth is not configured")
-        _jwks_client = PyJWKClient(f"{SUPABASE_URL}/auth/v1/.well-known/jwks.json")
+        # Bound JWKS network I/O. Unbounded urllib hangs here freeze the process if called
+        # on the asyncio event loop (see supabase_auth_middleware → run_in_threadpool).
+        _jwks_client = PyJWKClient(
+            f"{SUPABASE_URL}/auth/v1/.well-known/jwks.json",
+            timeout=5,
+            lifespan=3600,
+        )
     return _jwks_client
 
 
@@ -182,11 +190,14 @@ def authenticate_request(request: Request) -> str:
     email = claims.get("email")
     meta = claims.get("user_metadata") if isinstance(claims.get("user_metadata"), dict) else {}
     name = meta.get("display_name")
+    confirmed_at = claims.get("email_confirmed_at")
     ensure_profile(user_uuid, email=email if isinstance(email, str) else None, display_name=name if isinstance(name, str) else None)
     request.state.auth_claims = {
         "email": email if isinstance(email, str) else None,
         "is_anonymous": bool(claims.get("is_anonymous")),
+        # Kept for the citation and questionnaire verification gate. Administrator checks do not read it.
         "email_verified": meta.get("email_verified"),
+        "email_confirmed_at": confirmed_at if isinstance(confirmed_at, str) and confirmed_at.strip() else None,
     }
     return str(user_uuid)
 
@@ -205,8 +216,41 @@ def require_verified_user(request: Request) -> str:
     return user_id
 
 
+def account_email_confirmed(user_id: str) -> Optional[bool]:
+    """Whether ``auth.users.email_confirmed_at`` is set for this id.
+
+    ``None`` when that server table cannot be read. This never consults ``user_metadata``.
+    """
+    from sqlalchemy import text
+
+    from app.db import engine
+
+    if engine.dialect.name != "postgresql":
+        return None
+    try:
+        uid = uuid.UUID(str(user_id))
+    except (ValueError, TypeError, AttributeError):
+        return False
+    try:
+        with engine.connect() as conn:
+            row = conn.execute(
+                text("select email_confirmed_at from auth.users where id = :id"),
+                {"id": str(uid)},
+            ).first()
+    except Exception:
+        logger.info("auth.users confirmation could not be read")
+        return None
+    if row is None:
+        return False
+    return row[0] is not None
+
+
 def is_admin(request: Request, user_id: Optional[str]) -> bool:
-    """Listed by account id, or by a verified email address from the token."""
+    """Listed by stable user id, or by an exactly matching confirmed token email.
+
+    The email must be the signed token claim, and confirmation must be a signed
+    ``email_confirmed_at`` claim or ``auth.users``. Editable metadata is ignored.
+    """
     from app import config
 
     if not user_id:
@@ -214,13 +258,18 @@ def is_admin(request: Request, user_id: Optional[str]) -> bool:
     if user_id.lower() in config.ADMIN_USER_IDS:
         return True
     claims = getattr(request.state, "auth_claims", None) or {}
+    if claims.get("is_anonymous"):
+        return False
     email = (claims.get("email") or "").strip().lower()
-    verified = not claims.get("is_anonymous") and claims.get("email_verified") is not False
-    return bool(email) and verified and email in config.ADMIN_EMAILS
+    if not email or email not in config.ADMIN_EMAILS:
+        return False
+    if claims.get("email_confirmed_at"):
+        return True
+    return account_email_confirmed(user_id) is True
 
 
 def require_admin(request: Request) -> str:
-    user_id = require_verified_user(request)
+    user_id = require_user_id(request)
     if not is_admin(request, user_id):
         raise HTTPException(status_code=404, detail="Not found")
     return user_id

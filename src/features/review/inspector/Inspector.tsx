@@ -12,6 +12,9 @@ import { modelActions } from "../lib/nodeActions";
 import { useResearchPilot } from "@/features/research/pilotScope";
 import { scopedPath } from "@/features/research/pilotRoutes";
 import { LabelEditor } from "../components/LabelEditor";
+import { ModelClassLabelEditor } from "../components/ModelClassLabels";
+import { ExperimentAssign } from "../components/ExperimentAssign";
+import { datasetLabelApiId } from "../lib/datasetOrg";
 import { btn, KindTag } from "../components/primitives";
 import { LinkedAssets, Section } from "./sections";
 import { BotPanel, DatasetPanel, ModelPanel, RunPanel } from "./panels";
@@ -49,7 +52,7 @@ export function Inspector() {
 }
 
 function InspectorPanel() {
-  const { inspected, inspect, find, titleOf, names, canLabel, patchLabel, compare, toggleCompare, showLineage } = useReview();
+  const { inspected, inspect, find, titleOf, names, canLabel, patchLabel, compare, toggleCompare, showLineage, reload } = useReview();
   const routeFor = useRunRoute();
   const pilot = useResearchPilot();
   const panelRef = useRef<HTMLElement>(null);
@@ -100,9 +103,10 @@ function InspectorPanel() {
   const inCompare = compare.some((c) => refKey(c) === nodeKey);
 
   const actions: JSX.Element[] = [];
+  const primaryBtn = "inline-flex items-center gap-1.5 rounded-full bg-[#FAFAFA] px-3 py-1.5 text-[13px] font-semibold text-[#050505]";
   if (asset.kind === "run") {
     actions.push(
-      <Link key="open" to={routeFor(asset.item as ReviewRun)} className={btn}>
+      <Link key="open" to={routeFor(asset.item as ReviewRun)} className={primaryBtn}>
         Open in {TOOL_LABELS[asset.item.tool]?.toLowerCase() ?? "tool"}
       </Link>,
     );
@@ -112,14 +116,26 @@ function InspectorPanel() {
           <Download className="h-4 w-4" /> Outputs
         </AuthorizedDownloadLink>,
       );
+    if (asset.item.tool === "training-chart-generator" && asset.item.status === "succeeded") {
+      actions.push(
+        <Link
+          key="train"
+          to={scopedPath(pilot, `/tools/trainer?generatorRun=${encodeURIComponent(asset.item.id)}&new=1`)}
+          className={primaryBtn}
+        >
+          Train on this dataset
+        </Link>,
+      );
+    }
   } else if (asset.kind === "model") {
-    for (const a of modelActions(asset.item, pilot))
-      if (a.to)
-        actions.push(
-          <Link key={a.id} to={a.to} className={btn}>
-            {a.label.replace(/ model$/, "")}
-          </Link>,
-        );
+    for (const a of modelActions(asset.item, pilot)) {
+      if (!a.to) continue;
+      actions.push(
+        <Link key={a.id} to={a.to} className={a.primary ? primaryBtn : btn}>
+          {a.label.replace(/ model$/, "")}
+        </Link>,
+      );
+    }
     if (asset.item.download_url)
       actions.push(
         <AuthorizedDownloadLink key="dl" path={asset.item.download_url} filename={asset.item.auto_name || `${asset.item.id}.keras`} className={btn}>
@@ -127,12 +143,13 @@ function InspectorPanel() {
         </AuthorizedDownloadLink>,
       );
   } else if (asset.kind === "dataset") {
-    for (const a of datasetActions(asset.item, pilot))
+    for (const a of datasetActions(asset.item, pilot)) {
       actions.push(
-        <Link key={a.to} to={a.to} className={btn}>
+        <Link key={a.to} to={a.to} className={a.primary ? primaryBtn : btn}>
           {a.label}
         </Link>,
       );
+    }
     if (asset.item.download_url)
       actions.push(
         <AuthorizedDownloadLink key="dl" path={asset.item.download_url} filename={`${asset.item.dataset_id || asset.item.generator_run_id || "dataset"}.zip`} className={btn}>
@@ -178,6 +195,19 @@ function InspectorPanel() {
           <button type="button" className={btn} onClick={() => showLineage(nodeKey)}>
             <Crosshair className="h-4 w-4" /> Lineage
           </button>
+          {asset.kind !== "bot" ? (
+            <ExperimentAssign
+              placement="header"
+              kind={asset.kind}
+              assetId={
+                asset.kind === "dataset"
+                  ? datasetLabelApiId(asset.item) ?? asset.item.id
+                  : asset.item.id
+              }
+              experimentIds={"experiment_ids" in asset.item ? asset.item.experiment_ids : null}
+              onChanged={() => void reload()}
+            />
+          ) : null}
         </div>
       </header>
 
@@ -191,13 +221,22 @@ function InspectorPanel() {
           <LinkedAssets nodeKey={nodeKey} />
         </Section>
 
-        {labelable && asset.kind !== "bot" ? (
+        {asset.kind !== "bot" ? (
           <Section title="Organisation">
-            <LabelEditor item={asset.item} derivedName={derived ?? title} onPatch={(p) => patchLabel(ref, p)} />
-          </Section>
-        ) : asset.kind === "dataset" ? (
-          <Section title="Organisation">
-            <p className="text-[13.5px] text-white/45">Labels can be set on the extracted dataset; generator archives are identified by their run.</p>
+            {labelable ? (
+              <div className="space-y-3">
+                <LabelEditor item={asset.item} derivedName={derived ?? title} onPatch={(p) => patchLabel(ref, p)} />
+                {asset.kind === "model" ? (
+                  <ModelClassLabelEditor
+                    modelId={asset.item.id}
+                    assigned={asset.item.class_labels ?? []}
+                    onChange={() => void reload()}
+                  />
+                ) : null}
+              </div>
+            ) : (
+              <p className="text-[13.5px] text-white/45">Organisation controls are unavailable for this asset.</p>
+            )}
           </Section>
         ) : null}
       </div>

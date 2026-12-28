@@ -71,7 +71,7 @@ test("schedule, regularization, early stopping, imbalance, augmentation and tran
       lr_schedule: SCHEDULE_DEFAULTS.cosine,
       dropout: 0.3,
       l2: 1e-4,
-      early_stopping: { enabled: true, patience: 8, min_delta: 0 },
+      early_stopping: { enabled: true, patience: 8, min_delta: 0, monitor: "val_auc" },
       selection_metric: "val_auc",
       class_weighting: "balanced",
       augmentation: ["vertical_shift", "pixel_noise"],
@@ -81,7 +81,7 @@ test("schedule, regularization, early stopping, imbalance, augmentation and tran
   assert.deepEqual(req, {
     lr_schedule: { name: "cosine", alpha: 0 },
     regularization: { dropout: 0.3, l2: 1e-4 },
-    early_stopping: { enabled: true, patience: 8, min_delta: 0 },
+    early_stopping: { enabled: true, patience: 8, min_delta: 0, monitor: "val_auc" },
     selection_metric: "val_auc",
     class_weighting: "balanced",
     augmentation: ["pixel_noise", "vertical_shift"],

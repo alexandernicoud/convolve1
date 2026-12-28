@@ -75,8 +75,14 @@ export function ResearchStart({
           Convolve trains a neural network to read candlestick charts, then checks honestly whether it has any edge: Model Health after
           training, baselines and leakage checks in the backtest, and controlled experiments in Improve.
         </p>
-        {beta?.free_beta ? (
-          <p className="mt-2 text-[12.5px] text-[#a6ecc8]/85">Free during the public beta, within fair-use limits. Every run shows its credit cost; nothing is charged.</p>
+        {beta ? (
+          <p className="mt-2 text-[12.5px] text-[#a6ecc8]/85">
+            {beta.operating_mode === "closed_beta" || beta.closed_beta_enabled
+              ? `Closed beta: admitted accounts receive ${beta.initial_beta_credits ?? 100} research credits and workload limits apply.`
+              : beta.charging_enabled
+                ? "Commercial mode: every run shows its credit estimate under the current plan policy."
+                : "Commercial mode requested: every run shows its credit estimate. Charging stays off until payments are operational."}
+          </p>
         ) : null}
         {next ? (
           <Link

@@ -23,6 +23,9 @@ from app.config import APP_PROFILE, BOT_DATA_DIR, MODEL_BUCKET, MODEL_STORAGE_RO
 from app.db import SessionLocal, engine
 from app.models import (
     AssetLabel,
+    AssistantConversation,
+    AssistantMessage,
+    AssistantUsageReservation,
     Bot,
     BotEquitySnapshot,
     BotRun,
@@ -33,6 +36,8 @@ from app.models import (
     CreditLedgerEntry,
     DeletedAccount,
     FeedbackResponse,
+    NotificationEvent,
+    NotificationPreference,
     PipelineRun,
     Profile,
     Referral,
@@ -143,12 +148,34 @@ def accept_terms(user_id: str, terms_version: str, privacy_version: str) -> Dict
 # --------------------------------------------------------------------------- onboarding
 
 # Must match TOUR_STEPS in src/features/onboarding/steps.ts.
-ONBOARDING_STEPS = ("generate", "train", "analyze", "backtest", "improve", "deploy", "monitor")
-ONBOARDING_STATUSES = ("new", "active", "dismissed", "completed")
+ONBOARDING_STEPS = ("experiments", "generate", "train", "analyze", "backtest", "improve", "deploy", "monitor")
+ONBOARDING_STATUSES = ("new", "active", "paused", "dismissed", "completed")
+ONBOARDING_VERSION = 3
 
 
 def _onboarding_default() -> Dict[str, Any]:
-    return {"status": "new", "step": 0, "welcome_seen": False, "updated_at": None, "completed_at": None}
+    return {
+        "status": "new",
+        "step": 0,
+        "spot": 0,
+        "version": ONBOARDING_VERSION,
+        "welcome_seen": False,
+        "completed_spots": [],
+        "skipped_spots": [],
+        "updated_at": None,
+        "completed_at": None,
+    }
+
+
+def _clean_spot_list(raw: Any) -> List[str]:
+    if not isinstance(raw, list):
+        return []
+    out: List[str] = []
+    for item in raw[:100]:
+        s = str(item or "").strip()[:80]
+        if s and s not in out:
+            out.append(s)
+    return out
 
 
 def get_onboarding(user_id: str) -> Dict[str, Any]:
@@ -165,14 +192,34 @@ def get_onboarding(user_id: str) -> Dict[str, Any]:
         try:
             stored = json.loads(raw)
             if isinstance(stored, dict):
-                state.update({k: stored[k] for k in state if k in stored})
+                stored_version = int(stored.get("version") or 1)
+                for k in ("status", "step", "spot", "version", "welcome_seen", "updated_at", "completed_at"):
+                    if k in stored:
+                        state[k] = stored[k]
+                # Preserve saved progress from v1/v2 tours where step 0 was "generate" (now step 1 after "experiments").
+                if stored_version < 3 and state.get("status") in ("active", "paused"):
+                    raw_step = int(state.get("step") or 0)
+                    state["step"] = max(0, min(len(ONBOARDING_STEPS) - 1, raw_step + 1))
+                if "completed_spots" in stored:
+                    state["completed_spots"] = _clean_spot_list(stored["completed_spots"])
+                if "skipped_spots" in stored:
+                    state["skipped_spots"] = _clean_spot_list(stored["skipped_spots"])
         except ValueError:
             logger.warning("Ignoring unreadable onboarding state for %s", user_id)
     state["steps"] = list(ONBOARDING_STEPS)
     return state
 
 
-def save_onboarding(user_id: str, status: str, step: int, welcome_seen: bool) -> Dict[str, Any]:
+def save_onboarding(
+    user_id: str,
+    status: str,
+    step: int,
+    welcome_seen: bool,
+    *,
+    spot: Optional[int] = None,
+    completed_spots: Optional[List[str]] = None,
+    skipped_spots: Optional[List[str]] = None,
+) -> Dict[str, Any]:
     import json
 
     if status not in ONBOARDING_STATUSES:
@@ -182,10 +229,23 @@ def save_onboarding(user_id: str, status: str, step: int, welcome_seen: bool) ->
     uid = uuid.UUID(user_id)
     now = datetime.now(timezone.utc).isoformat()
     previous = get_onboarding(user_id)
+    clean_spot = max(0, min(50, int(spot))) if spot is not None else max(0, int(previous.get("spot") or 0))
     state = {
         "status": status,
         "step": step,
+        "spot": clean_spot,
+        "version": ONBOARDING_VERSION,
         "welcome_seen": bool(welcome_seen or previous["welcome_seen"]),
+        "completed_spots": (
+            _clean_spot_list(completed_spots)
+            if completed_spots is not None
+            else _clean_spot_list(previous.get("completed_spots"))
+        ),
+        "skipped_spots": (
+            _clean_spot_list(skipped_spots)
+            if skipped_spots is not None
+            else _clean_spot_list(previous.get("skipped_spots"))
+        ),
         "updated_at": now,
         "completed_at": now if status == "completed" else previous.get("completed_at"),
     }
@@ -359,6 +419,21 @@ def export_account(user_id: str) -> Dict[str, Any]:
             "contact_messages": [
                 _row(r, exclude=("ip_hash",)) for r in db.query(ContactMessage).filter(ContactMessage.user_id == uid)
             ],
+            "notification_preferences": [
+                _row(r) for r in db.query(NotificationPreference).filter(NotificationPreference.user_id == user_id)
+            ],
+            "notification_events": [
+                _row(r) for r in db.query(NotificationEvent).filter(NotificationEvent.user_id == user_id)
+            ],
+            "assistant_conversations": [
+                _row(r) for r in db.query(AssistantConversation).filter(AssistantConversation.user_id == user_id)
+            ],
+            "assistant_messages": [
+                _row(r, exclude=("provider_name", "model_name"))
+                for r in db.query(AssistantMessage)
+                .join(AssistantConversation, AssistantMessage.conversation_id == AssistantConversation.id)
+                .filter(AssistantConversation.user_id == user_id)
+            ],
             "notes": [
                 "Model files, chart images and report files are not embedded; download them from the workspace.",
                 "Workspace preferences kept in your browser's local storage are not included.",
@@ -504,6 +579,35 @@ def delete_account(
                         db.query(model).filter(model.bot_id.in_(bot_ids)).delete(synchronize_session=False)
                     )
             counts["bots"] = db.query(Bot).filter(Bot.user_id == user_id).delete(synchronize_session=False)
+            from app.models import (
+                BotOperationalIncident,
+                NotificationDelivery,
+                NotificationEvent,
+                NotificationPreference,
+            )
+            conv_ids = [
+                c.id for c in db.query(AssistantConversation.id).filter(AssistantConversation.user_id == user_id)
+            ]
+            if conv_ids:
+                counts["assistant_messages"] = (
+                    db.query(AssistantMessage)
+                    .filter(AssistantMessage.conversation_id.in_(conv_ids))
+                    .delete(synchronize_session=False)
+                )
+            for nmodel in (
+                NotificationDelivery,
+                NotificationEvent,
+                NotificationPreference,
+                BotOperationalIncident,
+                AssistantConversation,
+                AssistantUsageReservation,
+            ):
+                counts[nmodel.__tablename__] = (
+                    db.query(nmodel).filter(nmodel.user_id == user_id).delete(synchronize_session=False)
+                )
+            from app.services.feedback import delete_contact_permission
+
+            counts["feedback_contact_permissions"] = delete_contact_permission(db, uid)
             for model in (
                 AssetLabel, UserModel, UserDataset, PipelineRun, FeedbackResponse, ContactMessage, CitationClaim,
                 ReferralCode, CreditLedgerEntry, CreditAccount, UserPlan,

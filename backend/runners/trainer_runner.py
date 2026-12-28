@@ -190,13 +190,62 @@ V2_EPOCH_KEYS = (
     "auc",
     "pr_auc",
     "balanced_accuracy",
+    "precision",
+    "recall",
+    "f1",
+    "tp",
+    "tn",
+    "fp",
+    "fn",
+    "positive_predictions",
+    "positive_rate",
     "val_auc",
     "val_pr_auc",
     "val_balanced_accuracy",
     "val_precision",
     "val_recall",
     "val_f1",
+    "val_tp",
+    "val_tn",
+    "val_fp",
+    "val_fn",
+    "val_positive_predictions",
+    "val_positive_rate",
     "learning_rate",
+    # ASV (Phase 3) — present when economic evaluation is available for the run.
+    "val_asv",
+    "val_asv_gross",
+    "val_signal_return_gross",
+    "val_signal_return_net",
+    "val_signal_costs",
+    "val_positive_signals",
+    "val_econ_positive_signals",
+    "val_econ_negative_signals",
+    "val_econ_breakeven_signals",
+    "val_signal_tp",
+    "val_signal_sl",
+    "val_signal_timeout",
+    "val_asf",
+    "val_nse",
+    "val_incremental_asv",
+    # VTR (Phase 4) — portfolio simulation when VTR is selected / enabled.
+    "val_vtr",
+    "val_vtr_total_return",
+    "val_vtr_initial_equity",
+    "val_vtr_final_equity",
+    "val_vtr_executed_trades",
+    "val_vtr_winning_trades",
+    "val_vtr_losing_trades",
+    "val_vtr_breakeven_trades",
+    "val_vtr_expired_trades",
+    "val_vtr_avg_trade_return",
+    "val_vtr_profit_factor",
+    "val_vtr_max_drawdown",
+    "val_vtr_sharpe",
+    "val_vtr_avg_exposure",
+    "val_vtr_signals_generated",
+    "val_vtr_signals_skipped",
+    "val_incremental_vtr",
 )
 INPUT_PIPELINES = ("files", "shards")
 PRECISIONS = ("float32", "mixed_float16", "mixed_bfloat16")
@@ -286,27 +335,58 @@ def build_training_summary(
     epochs_configured: int,
     early_stop: Any = None,
     monitor: str = "val_loss",
+    selection_cb: Any = None,
 ) -> Dict[str, Any]:
-    """summary.json. Keras 3 EarlyStopping(restore_best_weights=True) restores the best weights
-    (by ``monitor``) at train end whether or not it stopped early, so the saved model is the best epoch."""
-    if monitor == "val_loss":
-        best_epoch = best_val_loss_epoch(history)
-    else:
-        from runners.trainer_v2 import best_epoch as best_by
+    """summary.json. Protocol 2 restores weights via SelectionWeights (selection metric).
+    Protocol 1 still uses EarlyStopping(restore_best_weights=True)."""
+    from runners.checkpoint_selection import select_best_epoch
 
-        best_epoch = best_by(history, monitor)
+    selection = None
+    if selection_cb is not None:
+        selection = dict(getattr(selection_cb, "selection_result", None) or {})
+        best_epoch = selection.get("epoch")
+        restored = bool(getattr(selection_cb, "restored", False) and selection.get("status") == "selected")
+    else:
+        selection = select_best_epoch(history, monitor)
+        best_epoch = selection.get("epoch") if selection.get("status") == "selected" else None
+        restored = bool(
+            early_stop is not None
+            and getattr(early_stop, "restore_best_weights", False)
+            and getattr(early_stop, "best_weights", None) is not None
+        )
+        if restored:
+            keras_best = getattr(early_stop, "best_epoch", None)
+            if keras_best is not None:
+                best_epoch = int(keras_best) + 1
+                selection = {
+                    "status": "selected",
+                    "metric": monitor,
+                    "direction": "min" if monitor == "val_loss" else "max",
+                    "epoch": best_epoch,
+                    "value": (history and next((r.get(monitor) for r in history if int(r["epoch"]) == best_epoch), None)),
+                    "reason": "Restored by Keras EarlyStopping",
+                }
     stopped_epoch = int(getattr(early_stop, "stopped_epoch", 0) or 0) if early_stop is not None else 0
-    restored = bool(
-        early_stop is not None
-        and getattr(early_stop, "restore_best_weights", False)
-        and getattr(early_stop, "best_weights", None) is not None
-    )
-    if restored:
-        keras_best = getattr(early_stop, "best_epoch", None)
-        if keras_best is not None:
-            best_epoch = int(keras_best) + 1
     last_epoch = int(history[-1]["epoch"]) if history else 0
-    saved_epoch = best_epoch if (restored and best_epoch) else (last_epoch or None)
+    fallback_artifact = False
+    if selection and selection.get("status") == "selected" and restored:
+        saved_epoch = best_epoch
+    elif selection and selection.get("status") == "no_eligible_checkpoint":
+        # Recovery only: last-epoch weights are not a metric-selected checkpoint.
+        saved_epoch = last_epoch or None
+        best_epoch = None
+        fallback_artifact = True
+        selection = {
+            **selection,
+            "fallback_weights": True,
+            "fallback_epoch": saved_epoch,
+            "fallback_reason": (
+                "Last-epoch weights were retained for recovery only. "
+                "They are not a successfully selected checkpoint for the configured metric."
+            ),
+        }
+    else:
+        saved_epoch = best_epoch if (restored and best_epoch) else (last_epoch or None)
     by_epoch = {int(row["epoch"]): row for row in history}
     return {
         "model_name": model_name,
@@ -323,6 +403,8 @@ def build_training_summary(
         "best_metrics": by_epoch.get(best_epoch) if best_epoch else None,
         "saved_weights_epoch": saved_epoch,
         "saved_weights_metrics": by_epoch.get(saved_epoch) if saved_epoch else None,
+        "saved_weights_are_fallback": fallback_artifact,
+        "checkpoint_selection": selection,
         # Last epoch logged; kept for older readers. The saved model is saved_weights_epoch.
         "final_metrics": history[-1] if history else None,
         "summary_version": 2,
@@ -439,29 +521,94 @@ def run_trainer(
             tf.keras.utils.set_random_seed(RANDOM_SEED)
             if opts["deterministic_ops"]:
                 tf.config.experimental.enable_op_determinism()
+            val_source = opts.get("validation_source") or "internal"
             try:
-                plan = data_split.plan_from_folder(
-                    folder_name,
-                    horizon_bars=opts["label_horizon_bars"],
-                    timeframe=opts["label_timeframe"],
-                    cancel=cancel_event,
-                    method=opts["validation_method"],
-                    val_fraction=VAL_SPLIT,
-                    test_fraction=opts["test_fraction"],
-                    seed=RANDOM_SEED,
-                    purge_chart_windows=opts["purge_chart_windows"],
-                    embargo_bars=opts["embargo_bars"],
-                )
+                if val_source == "external_dataset":
+                    from runners import validation_dataset as vds
+
+                    val_folder = (
+                        config.get("validation_dataset_path")
+                        or config.get("validation_folder_name")
+                    )
+                    if not val_folder:
+                        raise ValueError(
+                            "validation_dataset_path is required when validation_source is external_dataset"
+                        )
+                    plan, ext_meta = vds.plan_external_validation(
+                        folder_name,
+                        val_folder,
+                        horizon_bars=opts["label_horizon_bars"],
+                        timeframe=opts["label_timeframe"],
+                        cancel=cancel_event,
+                        test_fraction=opts["test_fraction"],
+                        seed=RANDOM_SEED,
+                        purge_chart_windows=opts["purge_chart_windows"],
+                        embargo_bars=opts["embargo_bars"],
+                        require_compatible=True,
+                    )
+                    train_root = os.path.abspath(folder_name)
+                    val_root = os.path.abspath(val_folder)
+                    train_paths = [os.path.join(train_root, i) for i in plan.ids("train")]
+                    val_paths = [os.path.join(val_root, i) for i in plan.ids("val")]
+                    test_paths = [os.path.join(train_root, i) for i in plan.ids("test")]
+                    split_extra["external_validation"] = {
+                        k: v
+                        for k, v in ext_meta.items()
+                        if k != "compatibility"
+                    }
+                    # Persist compact compatibility findings (not full nested inspect dumps twice).
+                    compat = ext_meta.get("compatibility") or {}
+                    split_extra["dataset_compatibility"] = {
+                        "compatible": compat.get("compatible"),
+                        "reason": compat.get("reason"),
+                        "mismatches": compat.get("mismatches"),
+                        "warnings": compat.get("warnings"),
+                        "symbol_universe": compat.get("symbol_universe"),
+                        "train_config_sha256": (compat.get("train") or {}).get("config_sha256"),
+                        "validation_config_sha256": (compat.get("validation") or {}).get("config_sha256"),
+                        "natural_stream": compat.get("natural_stream"),
+                        "economic_readiness": compat.get("economic_readiness"),
+                    }
+                else:
+                    plan = data_split.plan_from_folder(
+                        folder_name,
+                        horizon_bars=opts["label_horizon_bars"],
+                        timeframe=opts["label_timeframe"],
+                        cancel=cancel_event,
+                        method=opts["validation_method"],
+                        val_fraction=VAL_SPLIT,
+                        test_fraction=opts["test_fraction"],
+                        seed=RANDOM_SEED,
+                        purge_chart_windows=opts["purge_chart_windows"],
+                        embargo_bars=opts["embargo_bars"],
+                    )
+                    root = os.path.abspath(folder_name)
+                    train_paths = [os.path.join(root, i) for i in plan.ids("train")]
+                    val_paths = [os.path.join(root, i) for i in plan.ids("val")]
+                    test_paths = [os.path.join(root, i) for i in plan.ids("test")]
             except InterruptedError as exc:
                 raise CancelledError(str(exc)) from exc
-            root = os.path.abspath(folder_name)
-            train_paths = [os.path.join(root, i) for i in plan.ids("train")]
-            val_paths = [os.path.join(root, i) for i in plan.ids("val")]
-            test_paths = [os.path.join(root, i) for i in plan.ids("test")]
+            except Exception as exc:
+                from runners.validation_dataset import ValidationDatasetError
+
+                if isinstance(exc, (data_split.SplitError, ValidationDatasetError, ValueError)):
+                    raise ValueError(str(exc)) from exc
+                raise
             train_labels, val_labels, test_labels = plan.labels("train"), plan.labels("val"), plan.labels("test")
             split_extra["split"] = plan.summary()
+            split_extra["validation_source"] = val_source
+            split_extra["validation_dataset_id"] = opts.get("validation_dataset_id")
             with gzip.open(run_dir / "split_manifest.json.gz", "wt", encoding="utf-8") as f:
-                json.dump(plan.manifest(), f)
+                json.dump(
+                    {
+                        **plan.manifest(),
+                        "validation_source": val_source,
+                        "validation_dataset_id": opts.get("validation_dataset_id"),
+                        "external_validation": split_extra.get("external_validation"),
+                        "dataset_compatibility": split_extra.get("dataset_compatibility"),
+                    },
+                    f,
+                )
             t_scan = time.perf_counter()
             timings.add("scan_seconds", t_scan - t0)
         else:
@@ -651,11 +798,333 @@ def run_trainer(
         if setup["deterministic_init"]:
             tf.keras.utils.set_random_seed(RANDOM_SEED)
 
+        # --- Economic eval (ASV / VTR): checkpoint metrics only; training loss remains BCE ---
+        econ_buffer = None
+        econ_cb = None
+        asv_cb = None  # alias kept for summary writers that still look for asv_cb
+        asv_run_meta: Optional[Dict[str, Any]] = None
+        vtr_run_meta: Optional[Dict[str, Any]] = None
+        research_store = None
+        research_cb = None
+        research_enabled = False
+        research_retention = "standard"
+        research_criteria: List[str] = []
+        if v2:
+            from runners import asv as asv_mod
+            from runners import vtr as vtr_mod
+            from runners.checkpoint_selection import ECONOMIC_SELECTION_METRICS
+
+            from runners import research_mode as research_mod
+
+            selection_metric_name = opts["selection_metric"]
+            methodology = opts.get("training_methodology") or (
+                "economic" if selection_metric_name in ECONOMIC_SELECTION_METRICS else "ml"
+            )
+            research_retention = opts.get("research_retention") or "standard"
+            research_criteria = list(opts.get("research_criteria") or [selection_metric_name])
+            research_enabled = research_mod.is_research_mode(research_retention)
+            research_economic = bool(opts.get("research_requires_economic")) or research_mod.research_needs_economic(
+                research_criteria
+            )
+            wants_asv_selection = selection_metric_name == "val_asv"
+            wants_vtr_selection = selection_metric_name == "val_vtr"
+            wants_any_economic_selection = selection_metric_name in ECONOMIC_SELECTION_METRICS
+            es_mon = (opts.get("early_stopping") or {}).get("monitor")
+            lr_mon = (opts.get("lr_schedule") or {}).get("monitor")
+            monitors = {m for m in (es_mon, lr_mon) if m}
+            # Economic eval: Economic Training, primary economic selection, OR research criteria
+            # that explicitly request ASV/VTR. Standard ML runs stay free of economic overhead.
+            economic_run = (
+                methodology == "economic"
+                or wants_any_economic_selection
+                or (research_enabled and research_economic)
+            )
+            enable_vtr_eval = economic_run and (
+                wants_vtr_selection
+                or "val_vtr" in monitors
+                or (research_enabled and research_mod.research_needs_vtr(research_criteria))
+            )
+            enable_asv_eval = economic_run and (
+                research_mod.research_needs_asv(research_criteria)
+                or methodology == "economic"
+                or wants_asv_selection
+                or "val_asv" in monitors
+            )
+            val_source = opts.get("validation_source") or "internal"
+            compat = split_extra.get("dataset_compatibility") or {}
+            natural = (compat.get("natural_stream") or {}) if isinstance(compat, dict) else {}
+            econ = (compat.get("economic_readiness") or {}) if isinstance(compat, dict) else {}
+
+            if economic_run and val_source == "external_dataset" and val_paths:
+                val_images_root = os.path.abspath(
+                    config.get("validation_dataset_path")
+                    or config.get("validation_folder_name")
+                    or os.path.dirname(val_paths[0])
+                )
+                sample_ids = [os.path.basename(p) for p in val_paths]
+                costs = opts["economic_costs"]
+                execution = opts.get("execution") or {}
+                asv_panel = None
+                asv_baseline: Dict[str, Any] = {}
+                vtr_ctx = None
+                vtr_baseline: Dict[str, Any] = {}
+
+                try:
+                    from runners import validation_dataset as vds
+
+                    natural = vds.verify_natural_stream(val_images_root)
+                    econ = vds.economic_readiness(val_images_root, natural)
+                    if not compat.get("compatible", True):
+                        raise ValueError(
+                            compat.get("reason")
+                            or "Training and validation configurations are not compatible for economic evaluation."
+                        )
+
+                    asv_ready = bool(natural.get("verified")) and bool((econ.get("asv") or {}).get("compatible"))
+                    vtr_ready = bool(natural.get("verified")) and bool((econ.get("vtr") or {}).get("compatible"))
+
+                    if wants_asv_selection and not asv_ready:
+                        raise asv_mod.AsvError(
+                            (econ.get("asv") or {}).get("reason")
+                            or natural.get("reason")
+                            or "Validation stream is not ASV-eligible."
+                        )
+                    if wants_vtr_selection and not vtr_ready:
+                        raise vtr_mod.VtrError(
+                            (econ.get("vtr") or {}).get("reason")
+                            or natural.get("reason")
+                            or "Validation stream is not VTR-eligible (natural stream + OHLCV required)."
+                        )
+
+                    # ASV when ready and requested (economic methodology or research ASV/VTR).
+                    want_asv = asv_ready and enable_asv_eval
+                    want_vtr = enable_vtr_eval and vtr_ready
+                    if not want_asv and not want_vtr:
+                        raise asv_mod.AsvError(
+                            (econ.get("asv") or {}).get("reason")
+                            or natural.get("reason")
+                            or "Validation stream is not economically eligible."
+                        )
+
+                    if want_asv:
+                        asv_panel = asv_mod.load_outcome_panel(sample_ids, val_images_root)
+                        ok, why = asv_panel.eligible()
+                        if not ok:
+                            if wants_asv_selection:
+                                raise asv_mod.AsvError(why)
+                            asv_panel = None
+                        else:
+                            asv_baseline = asv_mod.unconditional_baseline(
+                                asv_panel,
+                                commission_pct=costs["commission_pct"],
+                                slippage_pct=costs["slippage_pct"],
+                            )
+                            asv_run_meta = {
+                                "enabled": True,
+                                "metric_definition_version": asv_mod.METRIC_DEFINITION_VERSION,
+                                "annualisation_convention": asv_mod.ANNUALISATION_CONVENTION,
+                                "cost_model": asv_mod.COST_MODEL,
+                                "economic_costs": costs,
+                                "prediction_threshold": opts["prediction_threshold"],
+                                "validation_observation": asv_panel.duration_meta,
+                                "validation_duration_years": asv_panel.duration_years,
+                                "outcome_data_source": asv_panel.source,
+                                "n_validation": asv_panel.n,
+                                "natural_stream": natural,
+                                "economic_readiness": econ,
+                                "unconditional_baseline": {
+                                    k: asv_baseline.get(k)
+                                    for k in (
+                                        "status",
+                                        "unconditional_asv",
+                                        "unconditional_asf",
+                                        "unconditional_nse",
+                                        "unconditional_signal_return_net",
+                                        "val_signal_costs",
+                                        "val_positive_signals",
+                                        "reason",
+                                    )
+                                },
+                                "warnings": list(asv_panel.warnings),
+                                "symbol_coverage": asv_panel.coverage,
+                                "description": (
+                                    "Annualised Signal Value measures the annualised sum of estimated net returns "
+                                    "associated with positive predictions. Signals are evaluated independently and "
+                                    "may overlap. ASV is not an annualised portfolio return."
+                                ),
+                            }
+                            split_extra["asv"] = asv_run_meta
+
+                    if want_vtr:
+                        vtr_ctx = vtr_mod.load_vtr_context(
+                            sample_ids,
+                            val_images_root,
+                            starting_capital=float(execution.get("starting_capital", 10_000.0)),
+                            position_size_pct=float(execution.get("position_size_pct", 10.0)),
+                            max_exposure_pct=float(execution.get("max_exposure_pct", 100.0)),
+                            max_concurrent_positions=int(execution.get("max_concurrent_positions", 10)),
+                            max_trades_per_day=execution.get("max_trades_per_day"),
+                            commission_pct=float(costs["commission_pct"]),
+                            slippage_pct=float(costs["slippage_pct"]),
+                            drawdown_halt_pct=execution.get("drawdown_halt_pct"),
+                        )
+                        # Unconditional baseline once per run (all-positive signals).
+                        vtr_baseline = vtr_mod.unconditional_baseline(vtr_ctx, threshold=0.0)
+                        bh: Dict[str, Any] = {"status": "unavailable"}
+                        if vtr_baseline.get("status") == "ok":
+                            dates = list(vtr_baseline.get("equity_dates") or [])
+                            if dates:
+                                bh = vtr_mod.buy_and_hold_benchmark(vtr_ctx, dates)
+                        vtr_run_meta = {
+                            "enabled": True,
+                            "metric_definition_version": vtr_mod.METRIC_DEFINITION_VERSION,
+                            "annualisation_convention": vtr_mod.ANNUALISATION_CONVENTION,
+                            "execution_engine": vtr_mod.ENGINE_METHODOLOGY,
+                            "execution_engine_version": "2.0.0",
+                            "economic_costs": costs,
+                            "execution": vtr_ctx.sim_cfg.as_dict(),
+                            "prediction_threshold": opts["prediction_threshold"],
+                            "decision_observation": vtr_ctx.decision_period_meta,
+                            "portfolio_observation": vtr_ctx.observation_meta,
+                            "portfolio_observation_note": (
+                                "VTR annualises over a fixed portfolio observation window (first decision through "
+                                "latest permitted outcome exit). The window is identical for every epoch and the "
+                                "unconditional baseline, independent of which signals trade."
+                            ),
+                            "n_validation": vtr_ctx.n,
+                            "natural_stream": natural,
+                            "economic_readiness": econ,
+                            "unconditional_baseline": {
+                                k: vtr_baseline.get(k)
+                                for k in (
+                                    "status",
+                                    "unconditional_vtr",
+                                    "unconditional_vtr_total_return",
+                                    "unconditional_vtr_executed_trades",
+                                    "val_vtr",
+                                    "val_vtr_total_return",
+                                    "reason",
+                                )
+                            },
+                            "buy_and_hold": bh,
+                            "warnings": list(vtr_ctx.warnings) + list(vtr_baseline.get("warnings") or []),
+                            "description": (
+                                "Validation Trading Return measures simulated portfolio performance during the "
+                                "validation period under the configured execution and capital constraints. "
+                                "It is not independent out-of-sample performance."
+                            ),
+                            "compounding_note": (
+                                "Position size is a percentage of marked equity at entry (price_sim_v2); "
+                                "there is no separate reinvestment toggle — compounding follows allocation."
+                            ),
+                        }
+                        split_extra["vtr"] = vtr_run_meta
+
+                    if asv_panel is not None or vtr_ctx is not None:
+                        econ_buffer = tv2.ValidationProbabilityBuffer(name="econ_prob_buffer")
+                        econ_cb = tv2.EconomicEpochCallback(
+                            econ_buffer,
+                            threshold=opts["prediction_threshold"],
+                            asv_panel=asv_panel,
+                            asv_costs=costs,
+                            asv_unconditional=asv_baseline,
+                            vtr_ctx=vtr_ctx,
+                            vtr_unconditional=vtr_baseline,
+                        )
+                        asv_cb = econ_cb  # summary code reads asv_cb.last_result / last_asv
+                    elif wants_any_economic_selection:
+                        raise ValueError(
+                            f"{selection_metric_name} could not initialise economic evaluation on this validation set."
+                        )
+                except Exception as exc:
+                    if wants_any_economic_selection or (research_enabled and research_economic):
+                        label = "VTR" if wants_vtr_selection or research_mod.research_needs_vtr(research_criteria) else "ASV"
+                        raise ValueError(f"{label} evaluation unavailable for this research/selection config: {exc}") from exc
+                    split_extra["asv"] = {
+                        "enabled": False,
+                        "reason": str(exc),
+                        "metric_definition_version": asv_mod.METRIC_DEFINITION_VERSION,
+                    }
+                    asv_run_meta = split_extra["asv"]
+                    if enable_vtr_eval:
+                        split_extra["vtr"] = {
+                            "enabled": False,
+                            "reason": str(exc),
+                            "metric_definition_version": vtr_mod.METRIC_DEFINITION_VERSION,
+                        }
+                        vtr_run_meta = split_extra["vtr"]
+                    econ_buffer = None
+                    econ_cb = None
+                    asv_cb = None
+            elif economic_run or wants_any_economic_selection or (research_enabled and research_economic):
+                raise ValueError(
+                    "Economic criteria (including research ASV/VTR) require an external chronological "
+                    "validation dataset with a verified natural stream and the required market/outcome data."
+                )
+
+            # Research prediction capture without economic metrics: still need a probability buffer.
+            if research_enabled and econ_buffer is None and val_paths:
+                econ_buffer = tv2.ValidationProbabilityBuffer(name="research_prob_buffer")
+
+        if v2 and research_enabled:
+            from runners import research_mode as research_mod
+
+            sample_ids_research = [os.path.basename(p) for p in (val_paths or [])]
+            manifest_sha = None
+            try:
+                split_plan = split_extra.get("split") or {}
+                manifest_sha = split_plan.get("manifest_sha256")
+            except Exception:  # noqa: BLE001
+                manifest_sha = None
+            research_store = research_mod.ResearchCheckpointStore(
+                run_dir,
+                run_id=str(checkpoint.get("run_id") if checkpoint else run_dir.name),
+                retention=research_retention,
+                criteria=research_criteria,
+                primary=selection_metric_name,
+                architecture_meta={
+                    "architecture": setup.get("architecture"),
+                    "image_size": list(IMG_SIZE),
+                    "preprocess": tv2.PREPROCESS_ID,
+                    "framework": f"tensorflow-{tf.__version__}",
+                },
+                manifest_sha256=manifest_sha,
+                resume_history=(resume_state or {}).get("history") if resume_state else None,
+            )
+            research_cb = tv2.ResearchEpochCallback(
+                research_store,
+                sample_ids=sample_ids_research,
+                labels=list(val_labels) if val_labels is not None else None,
+                econ_cb=econ_cb,
+                buffer=econ_buffer if econ_cb is None else None,
+            )
+            split_extra["research"] = {
+                "enabled": True,
+                "retention": research_retention,
+                "criteria": research_criteria,
+                "primary_metric": selection_metric_name,
+                "storage_estimate": research_mod.estimate_storage_mb(
+                    architecture=str(setup.get("architecture") or "original_v1"),
+                    max_epochs=int(EPOCHS),
+                    n_criteria=len(research_criteria),
+                    retention=research_retention,
+                    n_validation=len(sample_ids_research),
+                ),
+            }
+
         steps_for_schedule = steps_per_epoch or max(1, (train_samples + BATCH_SIZE - 1) // BATCH_SIZE)
         compile_kwargs: Dict[str, Any] = {"jit_compile": True} if setup["jit_compile"] else {}
         if resume_state:
             # Weights, optimizer moments and iteration count exactly as saved after the last epoch.
             model = tf.keras.models.load_model(str(Path(checkpoint["dir"]) / resume_state["model_file"]))
+            if v2 and econ_buffer is not None:
+                # Preserve optimizer state; attach probability buffer for economic capture.
+                model.compile(
+                    optimizer=model.optimizer,
+                    loss="binary_crossentropy",
+                    metrics=tv2.compile_metrics(opts["prediction_threshold"]) + [econ_buffer],
+                    **compile_kwargs,
+                )
         elif v2:
             model = build_model(
                 setup["architecture"],
@@ -664,10 +1133,13 @@ def run_trainer(
                 l2=opts["regularization"]["l2"],
                 transfer=opts["transfer"],
             )
+            metrics_list = tv2.compile_metrics(opts["prediction_threshold"])
+            if econ_buffer is not None:
+                metrics_list = list(metrics_list) + [econ_buffer]
             model.compile(
                 optimizer=tv2.build_optimizer(opts, steps_for_schedule, EPOCHS),
                 loss="binary_crossentropy",
-                metrics=tv2.compile_metrics(),
+                metrics=metrics_list,
                 **compile_kwargs,
             )
         else:
@@ -687,32 +1159,51 @@ def run_trainer(
         timings.add("model_build_seconds", time.perf_counter() - t_build)
         print(f"[trainer] model build wall time: {time.perf_counter() - t_build:.2f}s")
 
-        monitor = opts["selection_metric"] if v2 else "val_loss"
-        es_kwargs: Dict[str, Any] = {"monitor": monitor, "patience": 5, "restore_best_weights": True}
+        selection_metric = opts["selection_metric"] if v2 else "val_loss"
+        selection_cb = None
+        early_stop = None
         if v2:
+            from runners.checkpoint_selection import SelectionWeights
+
             es = opts["early_stopping"]
-            es_kwargs.update(
-                mode=tv2.monitor_mode(monitor),
-                min_delta=es["min_delta"],
-                # Disabled early stopping still restores the best epoch by the selection metric.
-                patience=es["patience"] if es["enabled"] else EPOCHS + 1,
-            )
-        if checkpoint:
-            early_stop = tc.ResumableEarlyStopping(
-                **es_kwargs,
-                restore_state=(resume_state or {}).get("early_stopping"),
-                restore_best_weights_list=tc.load_best_weights(Path(checkpoint["dir"]), resume_state)
-                if resume_state
-                else None,
-            )
+            es_monitor = es["monitor"]
+            # SelectionWeights owns restore; EarlyStopping only stops training.
+            if es["enabled"]:
+                es_kwargs: Dict[str, Any] = {
+                    "monitor": es_monitor,
+                    "mode": tv2.monitor_mode(es_monitor),
+                    "patience": es["patience"],
+                    "min_delta": es["min_delta"],
+                    "restore_best_weights": False,
+                }
+                if checkpoint:
+                    early_stop = tc.ResumableEarlyStopping(
+                        **es_kwargs,
+                        restore_state=(resume_state or {}).get("early_stopping"),
+                        restore_best_weights_list=None,
+                    )
+                else:
+                    early_stop = tf.keras.callbacks.EarlyStopping(**es_kwargs)
+            selection_cb = SelectionWeights(selection_metric, min_delta=0.0)
         else:
-            early_stop = tf.keras.callbacks.EarlyStopping(**es_kwargs)
+            es_kwargs = {"monitor": "val_loss", "patience": 5, "restore_best_weights": True}
+            if checkpoint:
+                early_stop = tc.ResumableEarlyStopping(
+                    **es_kwargs,
+                    restore_state=(resume_state or {}).get("early_stopping"),
+                    restore_best_weights_list=tc.load_best_weights(Path(checkpoint["dir"]), resume_state)
+                    if resume_state
+                    else None,
+                )
+            else:
+                early_stop = tf.keras.callbacks.EarlyStopping(**es_kwargs)
         plateau = None
         if v2 and opts["lr_schedule"]["name"] == "reduce_on_plateau":
             s = opts["lr_schedule"]
+            schedule_monitor = s.get("monitor") or "val_loss"
             plateau = tv2.ResumableReduceLROnPlateau(
-                monitor=monitor,
-                mode=tv2.monitor_mode(monitor),
+                monitor=schedule_monitor,
+                mode=tv2.monitor_mode(schedule_monitor),
                 factor=s["factor"],
                 patience=s["patience"],
                 min_lr=s["min_learning_rate"],
@@ -875,11 +1366,22 @@ def run_trainer(
                     json.dump(self.history_data, f, indent=2)
 
         progress_callback = ProgressCallback(progress_cb, metrics_file, cancel_event)
-        # Order matters: scores are added to the logs before the plateau schedule and early
-        # stopping read them; the checkpoint runs last so it saves their updated counters.
-        callbacks: List[Any] = [early_stop, progress_callback]
+        # Order: EpochScores → economic (ASV/VTR) → research retention → plateau / early-stop
+        # → SelectionWeights → progress logs → disk checkpoint last.
+        callbacks: List[Any] = [progress_callback]
+        if early_stop is not None:
+            callbacks = [early_stop] + callbacks
         if v2:
-            callbacks = [tv2.EpochScores()] + ([plateau] if plateau is not None else []) + callbacks
+            head: List[Any] = [tv2.EpochScores()]
+            if econ_cb is not None:
+                head.append(econ_cb)
+            if research_cb is not None:
+                head.append(research_cb)
+            if plateau is not None:
+                head.append(plateau)
+            if selection_cb is not None:
+                head.append(selection_cb)
+            callbacks = head + callbacks
         if resume_state:
             progress_callback.history_data = list(resume_state.get("history") or [])
             timings.epochs = list(resume_state.get("epoch_timings") or [])
@@ -902,6 +1404,7 @@ def run_trainer(
                 user_id=checkpoint.get("user_id"),
                 fp=fp,
                 early_stop=early_stop,
+                selection_weights=selection_cb,
                 history=lambda: list(progress_callback.history_data),
                 epoch_timings=lambda: list(timings.epochs),
                 is_cancelled=lambda: cancel_event is not None and cancel_event.is_set(),
@@ -951,16 +1454,19 @@ def run_trainer(
                     test_labels,
                 )
             t_eval = time.perf_counter()
-            evaluation = tv2.evaluate(model, parts, train_counts)
+            thr = float(opts["prediction_threshold"])
+            evaluation = tv2.evaluate(model, parts, train_counts, threshold=thr)
             timings.add("evaluation_seconds", time.perf_counter() - t_eval)
             if test_paths and "test" not in evaluation:
                 evaluation["test"] = {"status": "reserved_not_evaluated", "n": len(test_paths)}
             elif "test" in evaluation:
                 evaluation["test"]["status"] = "evaluated_once_at_end"
             evaluation["threshold_note"] = (
-                "Classification metrics use a fixed 0.5 probability threshold; no threshold was tuned on any partition."
+                f"Classification metrics use a fixed {thr:g} probability threshold; "
+                "no threshold was tuned on any partition."
             )
-            evaluation["selection_metric"] = monitor
+            evaluation["prediction_threshold"] = thr
+            evaluation["selection_metric"] = selection_metric
             with open(run_dir / "evaluation.json", "w") as f:
                 json.dump(evaluation, f, indent=2)
 
@@ -983,7 +1489,8 @@ def run_trainer(
             batch_size=BATCH_SIZE,
             epochs_configured=EPOCHS,
             early_stop=early_stop,
-            monitor=monitor,
+            monitor=selection_metric,
+            selection_cb=selection_cb,
         )
         summary_data["training_setup"] = {
             **setup,
@@ -994,7 +1501,59 @@ def run_trainer(
         }
         if v2:
             summary_data["trainer_protocol"] = opts["protocol"]
+            summary_data["training_methodology"] = opts.get("training_methodology") or (
+                "economic" if opts.get("selection_metric") in ("val_asv", "val_vtr") else "ml"
+            )
             summary_data["options"] = opts
+            if research_store is not None:
+                summary_data["research"] = research_store.finalize()
+            elif opts.get("research_enabled"):
+                summary_data["research"] = {
+                    "enabled": False,
+                    "retention": opts.get("research_retention") or "standard",
+                    "reason": "Research store was not initialised.",
+                }
+            if asv_run_meta is not None:
+                summary_data["asv"] = asv_run_meta
+                last_asv = getattr(econ_cb, "last_asv", None) if econ_cb is not None else None
+                if last_asv:
+                    summary_data["asv"] = {
+                        **asv_run_meta,
+                        "final_epoch_metrics": {
+                            k: last_asv.get(k)
+                            for k in (
+                                "val_asv",
+                                "val_incremental_asv",
+                                "unconditional_asv",
+                                "val_asf",
+                                "val_nse",
+                                "val_positive_signals",
+                                "val_signal_return_net",
+                            )
+                        },
+                    }
+            if vtr_run_meta is not None:
+                summary_data["vtr"] = vtr_run_meta
+                last_vtr = getattr(econ_cb, "last_vtr", None) if econ_cb is not None else None
+                if last_vtr:
+                    summary_data["vtr"] = {
+                        **vtr_run_meta,
+                        "final_epoch_metrics": {
+                            k: last_vtr.get(k)
+                            for k in (
+                                "val_vtr",
+                                "val_vtr_total_return",
+                                "val_incremental_vtr",
+                                "unconditional_vtr",
+                                "val_vtr_executed_trades",
+                                "val_vtr_max_drawdown",
+                                "val_vtr_profit_factor",
+                                "val_vtr_avg_trade_return",
+                                "val_vtr_signals_generated",
+                                "val_vtr_signals_skipped",
+                            )
+                        },
+                    }
             summary_data["test_samples"] = len(test_paths)
             summary_data["evaluation"] = {
                 name: (tv2.compact(m) if "accuracy" in m else {"status": m.get("status"), "n": m.get("n")})
@@ -1002,17 +1561,21 @@ def run_trainer(
                 if isinstance(m, dict)
             }
             stopped = summary_data["stopped_early"]
+            es_mon = opts["early_stopping"]["monitor"]
             summary_data["stopping"] = {
                 "reason": "early_stopping" if stopped else "max_epochs",
                 "detail": (
-                    f"No improvement of {monitor} by more than {opts['early_stopping']['min_delta']} for "
+                    f"No improvement of {es_mon} by more than {opts['early_stopping']['min_delta']} for "
                     f"{opts['early_stopping']['patience']} epochs"
                     if stopped
                     else f"Reached the configured {EPOCHS} epochs"
                 ),
-                "monitor": monitor,
-                "mode": tv2.monitor_mode(monitor),
+                "monitor": es_mon,
+                "mode": tv2.monitor_mode(es_mon),
                 "early_stopping_enabled": opts["early_stopping"]["enabled"],
+                "selection_metric": selection_metric,
+                "selection_direction": opts["selection_direction"],
+                "prediction_threshold": opts["prediction_threshold"],
             }
             from runners.cnn_architectures import count_flops, layer_summary, resolve
 
@@ -1040,6 +1603,13 @@ def run_trainer(
                 "split_manifest": "split_manifest.json.gz",
                 "environment": tv2.environment(),
                 "weights_sha256": tv2.weights_digest(model),
+                "training_objective": opts["training_objective"],
+                "initial_learning_rate": opts["optimizer"]["learning_rate"],
+                "prediction_threshold": opts["prediction_threshold"],
+                "checkpoint_selection": summary_data.get("checkpoint_selection"),
+                "early_stopping": opts["early_stopping"],
+                "lr_schedule": opts["lr_schedule"],
+                **tv2.app_identity(),
             }
             manifest = _model_manifest(
                 run_dir, config, summary_data, opts, setup, split_extra.get("split") or {}, IMG_SIZE, BATCH_SIZE
@@ -1132,10 +1702,20 @@ def _model_manifest(
         "dataset": {
             "dataset_id": config.get("dataset_id"),
             "generator_run_id": config.get("generator_run_id"),
+            "validation_source": opts.get("validation_source") or "internal",
+            "validation_dataset_id": opts.get("validation_dataset_id") or config.get("validation_dataset_id"),
             "manifest_sha256": split.get("manifest_sha256"),
             "label_horizon_bars": opts.get("label_horizon_bars"),
             "label_timeframe": opts.get("label_timeframe"),
             "metadata_sources": split.get("metadata_sources"),
+            "train_config_sha256": (summary.get("training_setup") or {}).get("dataset_compatibility", {}).get("train_config_sha256")
+            if isinstance((summary.get("training_setup") or {}).get("dataset_compatibility"), dict)
+            else None,
+            "validation_config_sha256": (summary.get("training_setup") or {}).get("dataset_compatibility", {}).get(
+                "validation_config_sha256"
+            )
+            if isinstance((summary.get("training_setup") or {}).get("dataset_compatibility"), dict)
+            else None,
         },
         "split": {**split_light, "settings": split.get("settings")},
         "training": {
@@ -1151,6 +1731,14 @@ def _model_manifest(
             "precision": setup.get("precision"),
             "device": setup.get("device"),
             "resumed_from_epoch": (summary.get("training_setup") or {}).get("resumed_from_epoch"),
+            "training_methodology": summary.get("training_methodology") or opts.get("training_methodology"),
+            "selection_metric": opts.get("selection_metric"),
+            "selection_direction": opts.get("selection_direction"),
+            "prediction_threshold": opts.get("prediction_threshold"),
+            "research_retention": opts.get("research_retention") or "standard",
+            "research_criteria": opts.get("research_criteria"),
+            "checkpoint_selection": summary.get("checkpoint_selection"),
+            "training_objective": opts.get("training_objective") or "binary_crossentropy",
         },
         "environment": repro.get("environment"),
         "evaluation": summary.get("evaluation"),

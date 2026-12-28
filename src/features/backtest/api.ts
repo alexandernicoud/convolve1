@@ -5,6 +5,21 @@ export type Metric<T = number> = { value: T | null; unavailable?: string; ci95?:
 
 export type RunStatus = "running" | "queued" | "pending" | "succeeded" | "failed" | "cancelled" | "interrupted";
 
+export interface BacktestDatasetMeta {
+  dataset_id?: string | null;
+  name?: string | null;
+  symbols?: string[] | null;
+  timeframe?: string | null;
+  start_date?: string | null;
+  end_date?: string | null;
+  total_images?: number | null;
+  label_definition?: {
+    tp_frac?: number | null;
+    sl_frac?: number | null;
+    horizon_bars?: number | null;
+  } | null;
+}
+
 export interface BacktestStatus {
   status: RunStatus;
   progress: number;
@@ -16,6 +31,12 @@ export interface BacktestStatus {
   terminal?: boolean;
   started_at?: number | null;
   updated_at?: number | null;
+  stage?: string | null;
+  units_done?: number | null;
+  units_total?: number | null;
+  experiment_folder_id?: string | null;
+  config?: Record<string, unknown> | null;
+  dataset_meta?: BacktestDatasetMeta | null;
 }
 
 export interface AuditCheck {
@@ -101,7 +122,18 @@ export interface BenchmarkSummary {
 
 export interface V2Summary {
   api_version: number;
-  methodology: { id: "price_sim_v2"; version: number; engine_version: string; label: string; execution: string; outcome_convention: string; outcome_spec: Record<string, unknown>; limitations: string[] };
+  methodology: {
+    id: "price_sim_v2";
+    version: number;
+    engine_version: string;
+    position_policy?: "single_position_per_symbol" | "multiple_positions_per_symbol" | null;
+    max_positions_per_symbol?: number | null;
+    label: string;
+    execution: string;
+    outcome_convention: string;
+    outcome_spec: Record<string, unknown>;
+    limitations: string[];
+  };
   created_at: number;
   duration_s: number;
   model: { model_id?: string; trainer_run_id?: string; training_run_id?: string; training_dataset_id?: string; io: { input_size: number[]; head: string; preprocess: string } };
@@ -155,6 +187,7 @@ export type Summary = V2Summary | V1Summary;
 export const isV2 = (s: Summary): s is V2Summary => s.methodology?.id === "price_sim_v2";
 
 export interface Trade {
+  position_id?: string | null;
   sample_id: string;
   symbol: string;
   prob: number;
@@ -167,6 +200,7 @@ export interface Trade {
   notional: number;
   tp_price: number;
   sl_price: number;
+  horizon_bars?: number | null;
   status: "closed" | "open_at_end";
   exit_ts: string | null;
   exit_reason: "tp" | "sl" | "timeout" | null;
@@ -200,6 +234,8 @@ export interface EquityRow {
   equity: number;
   gross_exposure: number | null;
   n_positions: number;
+  max_symbol_positions?: number | null;
+  max_symbol_exposure?: number | null;
   entries: number;
   realized_pnl: number;
   unrealized_pnl: number;
@@ -223,6 +259,103 @@ export interface MetricsPayload {
   threshold_sweep: { label: string; in_sample: true; base_rate: number | null; rows: Record<string, any>[] };
   threshold: V2Summary["threshold"];
   diagnostics: Record<string, any>;
+}
+
+export interface SignalBar {
+  date: string;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number | null;
+}
+
+export interface SignalTrade {
+  position_id?: string | null;
+  entry_ts?: string | null;
+  entry_open?: number | null;
+  entry_fill?: number | null;
+  shares?: number | null;
+  notional?: number | null;
+  tp_price?: number | null;
+  sl_price?: number | null;
+  status?: "closed" | "open_at_end" | string | null;
+  exit_ts?: string | null;
+  exit_reason?: "tp" | "sl" | "timeout" | string | null;
+  exit_price?: number | null;
+  exit_fill?: number | null;
+  bars_held?: number | null;
+  net_pnl?: number | null;
+  net_return?: number | null;
+}
+
+export interface SignalObservation {
+  sample_id: string;
+  symbol: string;
+  decision_ts: string;
+  date: string | null;
+  earliest_entry_ts?: string | null;
+  prob: number | null;
+  threshold: number | null;
+  predicted_positive: boolean;
+  actual_label: 0 | 1 | null;
+  purged: boolean;
+  eligibility: "eligible" | "purged" | "unresolved_label";
+  correctness: "correct" | "incorrect" | "unresolved" | "not_positive";
+  execution_status: "executed" | "skipped" | "purged" | "not_signaled";
+  skip_reason?: string | null;
+  skip_detail?: string | null;
+  price_at_decision: number | null;
+  has_image: boolean;
+  trade: SignalTrade | null;
+}
+
+export interface MultiAssetSignalSummary {
+  symbol: string;
+  total_predictions: number;
+  purged_count: number;
+  eligible_observations: number;
+  valid_labelled: number;
+  actual_label1: number;
+  base_rate: number | null;
+  positive_signals: number;
+  positive_rate: number | null;
+  correct_positives: number;
+  false_positives: number;
+  unresolved_positives: number;
+  precision: number | null;
+  executed_signals: number;
+  skipped_signals: number;
+}
+
+export interface SignalsCoverage {
+  total_predictions: number;
+  eligible_count: number;
+  purged_count: number;
+  unresolved_label_count: number;
+  bars_in_test_span: number;
+  evaluated_dates: number;
+  aligned_to_ohlcv: number;
+  coverage_ratio: number | null;
+  is_partial_subset: boolean;
+  base_rate_scope_label: string;
+}
+
+export interface SignalsPayload {
+  available: boolean;
+  unavailable_reason: string | null;
+  symbols: string[];
+  selected_symbol: string | null;
+  timeframe: string | null;
+  threshold: { value: number | null; source: string | null; note?: string | null };
+  position_policy: string | null;
+  max_positions_per_symbol: number | null;
+  price_source: "stored_dataset_ohlcv" | "unavailable";
+  price_unavailable_reason: string | null;
+  bars: SignalBar[];
+  observations: SignalObservation[];
+  coverage: SignalsCoverage | null;
+  multi_asset_summary: MultiAssetSignalSummary[];
 }
 
 export type TradeQuery = Partial<{
@@ -254,6 +387,8 @@ export const backtestApi = {
   trades: (id: string, q: TradeQuery) => apiFetch(`/api/v2/backtests/${id}/trades${qs(q)}`) as Promise<Page<Trade>>,
   equity: (id: string) => apiFetch(`/api/v2/backtests/${id}/equity`) as Promise<EquityPayload>,
   metrics: (id: string) => apiFetch(`/api/v2/backtests/${id}/metrics`) as Promise<MetricsPayload>,
+  signals: (id: string, symbol?: string) =>
+    apiFetch(`/api/v2/backtests/${id}/signals${qs({ symbol })}`) as Promise<SignalsPayload>,
   imagePath: (id: string, imageId: string) => `/api/v2/backtests/${id}/sample-image/${encodeURIComponent(imageId)}`,
   async allTrades(id: string): Promise<Trade[]> {
     const out: Trade[] = [];

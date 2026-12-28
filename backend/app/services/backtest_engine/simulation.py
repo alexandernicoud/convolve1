@@ -3,20 +3,35 @@ Chronological long-only portfolio simulation on stored OHLC bars (methodology ``
 
 Execution convention (per trading day T on the union calendar of all symbols):
 
-1. Entries. Signals whose entry bar (the bar after the decision bar) falls on T are ranked by
-   (probability desc, symbol, sample_id) and filled at T's open × (1 + slippage). Size is
-   ``position_size_pct`` of equity at the previous close. An entry is skipped (never resized) when the
-   symbol already has an open position, the concurrent-position or daily-entry limit is reached, the
-   exposure cap would be exceeded, or cash cannot cover notional + entry commission.
-2. Exits. TP/SL/timeout follow ``trade_outcomes.resolve_outcome`` on the same bars (levels from the
-   raw entry open; SL checked first; gaps through the stop fill at the open). Fill = exit price ×
-   (1 − slippage). Cash settles on the actual exit bar.
-3. Marking. Open positions are valued at T's close; when a symbol has no bar on T, its last close is
-   carried and counted as a stale mark.
+1. Entries (at T's open, strictly causal against T-1 close state and pre-exit cash).
+   Signals whose entry bar (the bar after the decision bar) falls on T are ranked by
+   (probability desc, symbol, sample_id) and filled at T's open × (1 + slippage).
+   Size is ``position_size_pct`` of equity at the previous close (never silently resized).
+   Under ``single_position_per_symbol``, a new signal for a symbol that already has an open lot
+   is skipped (``symbol_position_open``).
+   Under ``multiple_positions_per_symbol``, each distinct signal may open an independent trading
+   lot with its own position ID, capital allocation, TP/SL levels, and horizon, subject to
+   ``max_concurrent_positions`` (counted across all lots), optional ``max_positions_per_symbol``,
+   ``max_trades_per_day``, ``max_exposure_pct``, ``drawdown_halt_pct``, and available cash.
+   Duplicate signals (identical ``sample_id`` or duplicate ``(symbol, decision_ts)``) are skipped
+   with ``duplicate_signal`` so one prediction can never open multiple lots.
+
+2. Exits (settled on the actual exit bar T, strictly after T's open entries).
+   Every open lot is evaluated independently via ``trade_outcomes.resolve_outcome`` on its
+   symbol's bars (levels from that lot's raw entry open; SL checked first on ambiguous bars;
+   gaps through the stop fill at the open; horizon counted on that symbol's available bars).
+   Fill = exit price × (1 − slippage). Cash realised on T is never retrospectively available for
+   entries at T's open. Closing one lot releases only its own capital and never affects other
+   open lots in the same symbol.
+
+3. End-of-bar marking.
+   Remaining open lots are valued at T's close; when a symbol has no bar on T, its last close is
+   carried and counted as a stale mark. Exposure metrics reflect end-of-bar mark-to-market values,
+   not continuous intraday exposure.
 
 Costs: commission is a fraction of traded notional, charged on entry and on exit; slippage is an
 adverse price move on each side. Positions still open at the end are marked at the last close and
-reported as open (never booked as exits).
+reported as open (never booked as closed exits).
 """
 
 from __future__ import annotations
@@ -32,9 +47,14 @@ from app.services import trade_outcomes as to
 
 METHODOLOGY_ID = "price_sim_v2"
 METHODOLOGY_VERSION = 2
-ENGINE_VERSION = "2.0.0"
+ENGINE_VERSION = "2.1.0"
+
+POLICY_SINGLE_PER_SYMBOL = "single_position_per_symbol"
+POLICY_MULTIPLE_PER_SYMBOL = "multiple_positions_per_symbol"
+VALID_POSITION_POLICIES = (POLICY_SINGLE_PER_SYMBOL, POLICY_MULTIPLE_PER_SYMBOL)
 
 SKIP_SYMBOL_OPEN = "symbol_position_open"
+SKIP_SYMBOL_MAX_POSITIONS = "symbol_max_positions"
 SKIP_MAX_CONCURRENT = "max_concurrent_positions"
 SKIP_MAX_TRADES_DAY = "max_trades_per_day"
 SKIP_EXPOSURE = "exposure_cap"
@@ -44,6 +64,7 @@ SKIP_INVALID_DATA = "invalid_market_data"
 SKIP_DRAWDOWN_HALT = "drawdown_halt"
 SKIP_PURGED = "purged_by_leakage_audit"
 SKIP_BEFORE_START = "before_simulation_start"
+SKIP_DUPLICATE_SIGNAL = "duplicate_signal"
 
 
 @dataclass(frozen=True)
@@ -56,6 +77,8 @@ class SimConfig:
     commission_pct: float = 0.1  # per side, % of traded notional
     slippage_pct: float = 0.05  # per side, % adverse price move
     drawdown_halt_pct: Optional[float] = None  # stop opening new positions beyond this drawdown
+    position_policy: str = POLICY_SINGLE_PER_SYMBOL
+    max_positions_per_symbol: Optional[int] = None  # optional per-symbol cap under multiple_positions_per_symbol
 
     def validate(self) -> None:
         if not (self.starting_capital > 0):
@@ -72,6 +95,10 @@ class SimConfig:
             raise ValueError("costs must be non-negative")
         if self.drawdown_halt_pct is not None and not (0 < self.drawdown_halt_pct <= 100):
             raise ValueError("drawdown_halt_pct must be in (0, 100]")
+        if self.position_policy not in VALID_POSITION_POLICIES:
+            raise ValueError(f"position_policy must be one of {VALID_POSITION_POLICIES}")
+        if self.max_positions_per_symbol is not None and self.max_positions_per_symbol < 1:
+            raise ValueError("max_positions_per_symbol must be >= 1 when set")
 
     def as_dict(self) -> Dict[str, Any]:
         d = asdict(self)
@@ -93,8 +120,10 @@ class Signal:
 
 @dataclass
 class _Position:
+    position_id: str
     sig: Signal
     outcome: to.Outcome
+    horizon_bars: int
     entry_date: pd.Timestamp
     exit_date: Optional[pd.Timestamp]
     shares: float
@@ -150,10 +179,29 @@ def simulate(
 
     skipped: List[Dict[str, Any]] = []
     candidates: List[tuple] = []  # (entry_date, signal, outcome)
+    seen_sample_ids: set = set()
+    seen_symbol_decisions: set = set()
+    positive_signals = 0
     ambiguous = gap_stop = gap_target = irregular = 0
+
     for sig in signals:
         if sig.prob is None or not math.isfinite(sig.prob) or sig.prob < threshold:
             continue
+        positive_signals += 1
+        decision_key = (sig.symbol, _fmt(sig.decision_ts))
+        if sig.sample_id in seen_sample_ids or decision_key in seen_symbol_decisions:
+            skipped.append({
+                "sample_id": sig.sample_id,
+                "symbol": sig.symbol,
+                "entry_ts": None,
+                "prob": sig.prob,
+                "reason": SKIP_DUPLICATE_SIGNAL,
+                "detail": "Duplicate prediction row for the same sample or (symbol, decision_ts).",
+            })
+            continue
+        seen_sample_ids.add(sig.sample_id)
+        seen_symbol_decisions.add(decision_key)
+
         if sig.sample_id in purged:
             skipped.append({"sample_id": sig.sample_id, "symbol": sig.symbol, "entry_ts": None, "prob": sig.prob, "reason": SKIP_PURGED})
             continue
@@ -178,7 +226,16 @@ def simulate(
     )
     if day0 is None:
         empty = pd.DataFrame(columns=["date", "cash", "positions_value", "equity"])
-        return SimResult(cfg.as_dict(), [], skipped, empty, {"reason": "no signals"})
+        return SimResult(cfg.as_dict(), [], skipped, empty, {
+            "reason": "no signals",
+            "position_policy": cfg.position_policy,
+            "max_positions_per_symbol": cfg.max_positions_per_symbol,
+            "positive_signals": 0,
+            "candidates": 0,
+            "executed": 0,
+            "skipped_total": len(skipped),
+            "skipped_by_reason": _count(skipped, "reason"),
+        })
 
     last_needed = day0
     for d, _, out in candidates:
@@ -201,7 +258,9 @@ def simulate(
         by_day.setdefault(d, []).append((sig, out))
 
     cash = float(cfg.starting_capital)
+    # Independent trading lots keyed by stable position_id (never by symbol alone).
     positions: Dict[str, _Position] = {}
+    next_pos_seq = 1
     trades: List[Dict[str, Any]] = []
     rows: List[Dict[str, Any]] = []
     realized = costs_cum = commission_cum = slippage_cum = 0.0
@@ -212,6 +271,14 @@ def simulate(
     stale_total = 0
     traded_notional = 0.0
 
+    # Execution telemetry (both entry-time / post-admission and EOD mark-to-market).
+    peak_concurrent_intraday = 0
+    peak_symbol_concurrent_intraday = 0
+    peak_concurrent_eod = 0
+    peak_symbol_concurrent_eod = 0
+    exposure_above_cap_by_mark_days = 0
+    entries_admitted_above_cap = 0
+
     for i, d in enumerate(cal):
         day_comm = 0.0
         day_val = 0.0  # valuation change of positions (entry fill / previous mark -> exit fill / mark)
@@ -219,7 +286,9 @@ def simulate(
         equity_ref = prev_equity
         mv_ref = sum(p.shares * p.last_mark for p in positions.values())
         dd_now = 1.0 - prev_equity / peak if peak > 0 else 0.0
+        exposure_cap_frac = cfg.max_exposure_pct / 100.0
 
+        # 1. Entries at bar d's open (strictly before any bar-d exits settle into cash).
         if i > 0:
             todays = sorted(by_day.get(d, []), key=lambda so: (-so[0].prob, so[0].symbol, so[0].sample_id))
             for sig, out in todays:
@@ -228,9 +297,17 @@ def simulate(
                     halted_on = halted_on or d.date().isoformat()
                     skipped.append({**rec, "reason": SKIP_DRAWDOWN_HALT})
                     continue
-                if sig.symbol in positions:
-                    skipped.append({**rec, "reason": SKIP_SYMBOL_OPEN})
-                    continue
+
+                sym_open_count = sum(1 for p in positions.values() if p.sig.symbol == sig.symbol)
+                if cfg.position_policy == POLICY_SINGLE_PER_SYMBOL:
+                    if sym_open_count > 0:
+                        skipped.append({**rec, "reason": SKIP_SYMBOL_OPEN})
+                        continue
+                else:
+                    if cfg.max_positions_per_symbol is not None and sym_open_count >= cfg.max_positions_per_symbol:
+                        skipped.append({**rec, "reason": SKIP_SYMBOL_MAX_POSITIONS})
+                        continue
+
                 if len(positions) >= cfg.max_concurrent_positions:
                     skipped.append({**rec, "reason": SKIP_MAX_CONCURRENT})
                     continue
@@ -238,7 +315,7 @@ def simulate(
                     skipped.append({**rec, "reason": SKIP_MAX_TRADES_DAY})
                     continue
                 notional = equity_ref * cfg.position_size_pct / 100.0
-                if mv_ref + notional > equity_ref * cfg.max_exposure_pct / 100.0 + 1e-9:
+                if mv_ref + notional > equity_ref * exposure_cap_frac + 1e-9:
                     skipped.append({**rec, "reason": SKIP_EXPOSURE})
                     continue
                 comm = notional * c
@@ -254,14 +331,36 @@ def simulate(
                 traded_notional += notional
                 mv_ref += notional
                 entries_today += 1
-                positions[sig.symbol] = _Position(
-                    sig=sig, outcome=out, entry_date=d,
+                if equity_ref > 0 and mv_ref / equity_ref > exposure_cap_frac + 1e-7:
+                    entries_admitted_above_cap += 1
+
+                pid = f"pos_{next_pos_seq:06d}"
+                next_pos_seq += 1
+                positions[pid] = _Position(
+                    position_id=pid,
+                    sig=sig,
+                    outcome=out,
+                    horizon_bars=int(spec.horizon_bars),
+                    entry_date=d,
                     exit_date=_day(out.exit_ts) if out.exit_ts is not None else None,
-                    shares=shares, entry_fill=fill, notional=notional, entry_commission=comm, last_mark=fill,
+                    shares=shares,
+                    entry_fill=fill,
+                    notional=notional,
+                    entry_commission=comm,
+                    last_mark=fill,
                 )
 
-        for sym in sorted(list(positions)):
-            p = positions[sym]
+        # Record peak simultaneous positions after entries (before same-bar exits close).
+        if positions:
+            peak_concurrent_intraday = max(peak_concurrent_intraday, len(positions))
+            sym_counts_pre: Dict[str, int] = {}
+            for p in positions.values():
+                sym_counts_pre[p.sig.symbol] = sym_counts_pre.get(p.sig.symbol, 0) + 1
+            peak_symbol_concurrent_intraday = max(peak_symbol_concurrent_intraday, max(sym_counts_pre.values()))
+
+        # 2. Exits on bar d (each lot evaluated and settled independently).
+        for pid in sorted(list(positions)):
+            p = positions[pid]
             if p.exit_date is None or p.exit_date != d:
                 continue
             out = p.outcome
@@ -277,11 +376,15 @@ def simulate(
             net_pnl = proceeds - comm - p.notional - p.entry_commission
             realized += net_pnl
             trades.append(_trade_record(p, exit_fill, comm, net_pnl, "closed"))
-            del positions[sym]
+            del positions[pid]
 
+        # 3. End-of-bar mark-to-market across all remaining open lots.
         mv = 0.0
         stale_today = 0
-        for sym, p in positions.items():
+        sym_counts_eod: Dict[str, int] = {}
+        sym_mv_eod: Dict[str, float] = {}
+        for p in positions.values():
+            sym = p.sig.symbol
             s = closes.get(sym)
             px = s.get(d) if s is not None else None
             if px is None or not math.isfinite(float(px)):
@@ -291,7 +394,10 @@ def simulate(
             px = float(px)
             day_val += p.shares * (px - p.last_mark)
             p.last_mark = px
-            mv += p.shares * px
+            lot_mv = p.shares * px
+            mv += lot_mv
+            sym_counts_eod[sym] = sym_counts_eod.get(sym, 0) + 1
+            sym_mv_eod[sym] = sym_mv_eod.get(sym, 0.0) + lot_mv
         stale_total += stale_today
 
         if cash < -1e-6:
@@ -302,13 +408,24 @@ def simulate(
         costs_cum = commission_cum + slippage_cum
         peak = max(peak, equity)
         unrealized = sum(p.shares * p.last_mark - p.notional - p.entry_commission for p in positions.values())
+        gross_exposure = mv / equity if equity > 0 else None
+        max_sym_pos_today = max(sym_counts_eod.values()) if sym_counts_eod else 0
+        max_sym_exp_today = (max(sym_mv_eod.values()) / equity) if (sym_mv_eod and equity > 0) else 0.0
+
+        peak_concurrent_eod = max(peak_concurrent_eod, len(positions))
+        peak_symbol_concurrent_eod = max(peak_symbol_concurrent_eod, max_sym_pos_today)
+        if gross_exposure is not None and gross_exposure > exposure_cap_frac + 1e-7:
+            exposure_above_cap_by_mark_days += 1
+
         rows.append({
             "date": d.date().isoformat(),
             "cash": cash,
             "positions_value": mv,
             "equity": equity,
-            "gross_exposure": mv / equity if equity > 0 else None,
+            "gross_exposure": gross_exposure,
             "n_positions": len(positions),
+            "max_symbol_positions": max_sym_pos_today,
+            "max_symbol_exposure": max_sym_exp_today,
             "entries": entries_today,
             "realized_pnl": realized,
             "unrealized_pnl": unrealized,
@@ -320,8 +437,8 @@ def simulate(
         })
         prev_equity = equity
 
-    for sym in sorted(positions):
-        p = positions[sym]
+    for pid in sorted(positions):
+        p = positions[pid]
         trades.append(_trade_record(p, None, 0.0, None, "open_at_end"))
 
     for t in trades:
@@ -332,26 +449,45 @@ def simulate(
         irregular += to.FLAG_IRREGULAR_GAP in flags
 
     equity_df = pd.DataFrame(rows)
-    final = equity_df["equity"].iloc[-1] if len(equity_df) else cfg.starting_capital
-    tol = 1e-6 * cfg.starting_capital
-    open_value = sum(p.shares * p.last_mark for p in positions.values())
-    identity_err = abs(final - (cash + open_value))
-    pnl_err = abs((final - cfg.starting_capital) - (realized + sum(
-        p.shares * p.last_mark - p.notional - p.entry_commission for p in positions.values())))
+    final = float(equity_df["equity"].iloc[-1]) if len(equity_df) else float(cfg.starting_capital)
+    tol = 1e-6 * float(cfg.starting_capital)
+    open_value = float(sum(p.shares * p.last_mark for p in positions.values()))
+    identity_err = float(abs(final - (cash + open_value)))
+    pnl_err = float(abs((final - cfg.starting_capital) - (realized + sum(
+        p.shares * p.last_mark - p.notional - p.entry_commission for p in positions.values()))))
+    avg_concurrent = float(equity_df["n_positions"].mean()) if len(equity_df) else 0.0
+    eod_exposures = equity_df["gross_exposure"].dropna().astype(float) if len(equity_df) else pd.Series(dtype=float)
+    peak_gross_exposure_eod = float(eod_exposures.max()) if len(eod_exposures) else 0.0
+    peak_symbol_exposure_eod = float(equity_df["max_symbol_exposure"].max()) if len(equity_df) else 0.0
+
     diagnostics = {
         "accounting": {
-            "identity_equity_eq_cash_plus_positions": identity_err <= tol,
+            "identity_equity_eq_cash_plus_positions": bool(identity_err <= tol),
             "identity_max_abs_error": identity_err,
-            "daily_reconciliation_max_abs_error": max_recon_err,
-            "daily_reconciliation_ok": max_recon_err <= tol,
+            "daily_reconciliation_max_abs_error": float(max_recon_err),
+            "daily_reconciliation_ok": bool(max_recon_err <= tol),
             "pnl_reconciliation_abs_error": pnl_err,
-            "pnl_reconciliation_ok": pnl_err <= tol,
+            "pnl_reconciliation_ok": bool(pnl_err <= tol),
             "tolerance": tol,
         },
+        "position_policy": cfg.position_policy,
+        "max_positions_per_symbol": cfg.max_positions_per_symbol,
+        "positive_signals": positive_signals,
         "candidates": len(candidates),
-        "executed": sum(1 for t in trades),
+        "executed": len(trades),
         "open_at_end": len(positions),
+        "skipped_total": len(skipped),
         "skipped_by_reason": _count(skipped, "reason"),
+        "peak_concurrent_positions": max(peak_concurrent_intraday, peak_concurrent_eod),
+        "peak_concurrent_positions_eod": peak_concurrent_eod,
+        "peak_positions_per_symbol": max(peak_symbol_concurrent_intraday, peak_symbol_concurrent_eod),
+        "peak_positions_per_symbol_eod": peak_symbol_concurrent_eod,
+        "avg_concurrent_positions": avg_concurrent,
+        "peak_gross_exposure_eod": peak_gross_exposure_eod,
+        "peak_symbol_exposure_eod": peak_symbol_exposure_eod,
+        "exposure_above_cap_by_mark_days": exposure_above_cap_by_mark_days,
+        "entries_admitted_above_cap": entries_admitted_above_cap,
+        "exposure_measurement": "End-of-bar (daily close mark-to-market); not continuously measured intraday.",
         "ambiguous_same_bar_tp_sl": ambiguous,
         "gap_through_stop": gap_stop,
         "gap_through_target": gap_target,
@@ -373,6 +509,7 @@ def _trade_record(p: _Position, exit_fill: Optional[float], exit_comm: float, ne
     )
     unreal = p.shares * p.last_mark - entry_cost if not closed else None
     return {
+        "position_id": p.position_id,
         "sample_id": p.sig.sample_id,
         "symbol": p.sig.symbol,
         "prob": p.sig.prob,
@@ -385,6 +522,7 @@ def _trade_record(p: _Position, exit_fill: Optional[float], exit_comm: float, ne
         "notional": p.notional,
         "tp_price": out.tp_price,
         "sl_price": out.sl_price,
+        "horizon_bars": p.horizon_bars,
         "status": status,
         "exit_ts": _fmt(out.exit_ts) if closed else None,
         "exit_reason": out.exit_reason if closed else None,

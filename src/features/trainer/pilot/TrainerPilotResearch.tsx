@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { Download } from "lucide-react";
+import { resolveInstrumentExperimentId, withExperimentDestination } from "@/features/research/laboratory";
 import { trainerApi, type TrainingSession } from "@/lib/api";
 import { fmtInt, fmtNum, fmtPct, isFiniteNum, MISSING } from "@/lib/viz/format";
 import { cx } from "@/features/review/components/primitives";
@@ -26,6 +27,8 @@ function fmtCrit(metric: string, v: number | null | undefined): string {
 }
 
 export function TrainerPilotResearch({ session, runId }: { session: TrainingSession; runId: string }) {
+  const [searchParams] = useSearchParams();
+  const originatingExperimentId = resolveInstrumentExperimentId({ search: searchParams, runId });
   const research = session.research;
   const [busy, setBusy] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
@@ -194,7 +197,10 @@ export function TrainerPilotResearch({ session, runId }: { session: TrainingSess
                             {busy === `mat-${metric}` ? "Materialising…" : "Materialise"}
                           </button>
                           <Link
-                            to={`/tools/backtester?modelRunId=${encodeURIComponent(runId)}&researchEpoch=${epoch}&researchCriterion=${encodeURIComponent(metric)}`}
+                            to={withExperimentDestination(
+                              `/tools/backtester?modelRunId=${encodeURIComponent(runId)}&researchEpoch=${epoch}&researchCriterion=${encodeURIComponent(metric)}`,
+                              originatingExperimentId,
+                            )}
                             className={btn}
                           >
                             Backtest
@@ -243,7 +249,10 @@ export function TrainerPilotResearch({ session, runId }: { session: TrainingSess
             ) : null}
             {retro?.weight_available && retro.epoch != null ? (
               <Link
-                to={`/tools/backtester?modelRunId=${encodeURIComponent(runId)}&researchEpoch=${retro.epoch}&researchCriterion=${encodeURIComponent(retroMetric)}`}
+                to={withExperimentDestination(
+                  `/tools/backtester?modelRunId=${encodeURIComponent(runId)}&researchEpoch=${retro.epoch}&researchCriterion=${encodeURIComponent(retroMetric)}`,
+                  originatingExperimentId,
+                )}
                 className={btn}
               >
                 Backtest epoch {retro.epoch}

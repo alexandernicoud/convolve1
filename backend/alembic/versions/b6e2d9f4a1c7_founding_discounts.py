@@ -12,6 +12,8 @@ from typing import Sequence, Union
 from alembic import op
 import sqlalchemy as sa
 
+from app.migration_compat import has_table
+
 
 revision: str = "b6e2d9f4a1c7"
 down_revision: Union[str, Sequence[str], None] = "a3f8c1e5b902"
@@ -23,19 +25,20 @@ NOW = sa.text("(CURRENT_TIMESTAMP)")
 
 
 def upgrade() -> None:
-    op.create_table(
-        "founding_discounts",
-        sa.Column("user_id", sa.Uuid(), nullable=False),
-        sa.Column("percent", sa.Integer(), nullable=False),
-        sa.Column("checkout_session_id", sa.String(), nullable=True),
-        sa.Column("offered_at", sa.DateTime(timezone=True), nullable=True),
-        sa.Column("subscription_ref", sa.String(), nullable=True),
-        sa.Column("payment_ref", sa.String(), nullable=True),
-        sa.Column("redeemed_at", sa.DateTime(timezone=True), nullable=True),
-        sa.Column("created_at", sa.DateTime(timezone=True), server_default=NOW, nullable=False),
-        sa.ForeignKeyConstraint(["user_id"], ["profiles.id"], ondelete="CASCADE"),
-        sa.PrimaryKeyConstraint("user_id"),
-    )
+    if not has_table("founding_discounts"):
+        op.create_table(
+            "founding_discounts",
+            sa.Column("user_id", sa.Uuid(), nullable=False),
+            sa.Column("percent", sa.Integer(), nullable=False),
+            sa.Column("checkout_session_id", sa.String(), nullable=True),
+            sa.Column("offered_at", sa.DateTime(timezone=True), nullable=True),
+            sa.Column("subscription_ref", sa.String(), nullable=True),
+            sa.Column("payment_ref", sa.String(), nullable=True),
+            sa.Column("redeemed_at", sa.DateTime(timezone=True), nullable=True),
+            sa.Column("created_at", sa.DateTime(timezone=True), server_default=NOW, nullable=False),
+            sa.ForeignKeyConstraint(["user_id"], ["profiles.id"], ondelete="CASCADE"),
+            sa.PrimaryKeyConstraint("user_id"),
+        )
     bind = op.get_bind()
     if bind.dialect.name != "postgresql":
         return

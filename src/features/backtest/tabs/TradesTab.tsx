@@ -13,6 +13,7 @@ import { fmtDay, fmtMoney, fmtSignedPct } from "../ui";
 const PAGE = 50;
 
 const COLUMNS: { key: keyof Trade; label: string; render: (t: Trade) => string; align?: "right" }[] = [
+  { key: "position_id", label: "Lot", render: (t) => t.position_id ?? "—" },
   { key: "entry_ts", label: "Entry", render: (t) => fmtDay(t.entry_ts) },
   { key: "symbol", label: "Symbol", render: (t) => t.symbol },
   { key: "prob", label: "Prob.", render: (t) => fmtNum(t.prob, 3), align: "right" },
@@ -67,7 +68,7 @@ export default function TradesTab() {
     <div className="space-y-5">
       <Panel
         title="Executed trades"
-        description="One row per simulated position. Filters run on the server; the CSV export contains every trade."
+        description="One row per independent trading lot (overlapping same-symbol positions stay separate). Filters run on the server; the CSV export contains every lot."
         aside={
           <div className="flex gap-2">
             <button type="button" className={btnSm} onClick={() => void backtestApi.downloadArtifact(runId, "trades")}>
@@ -80,7 +81,7 @@ export default function TradesTab() {
         }
       >
         <div className="grid grid-cols-2 gap-2 px-4 pb-3 sm:grid-cols-3 lg:grid-cols-6">
-          <input className={inputCls} placeholder="Search sample or symbol" value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Search trades" />
+          <input className={inputCls} placeholder="Search lot, sample or symbol" value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Search trades" />
           <select className={inputCls} value={q.symbol ?? ""} onChange={(e) => set({ symbol: e.target.value || undefined })} aria-label="Symbol">
             <option value="">All symbols</option>
             {summary.dataset.symbols.map((s) => (
@@ -117,11 +118,14 @@ export default function TradesTab() {
               </tr>
             </thead>
             <tbody className="font-digits tabular-nums">
-              {(page?.rows ?? []).map((t) => (
+              {(page?.rows ?? []).map((t) => {
+                const rowKey = t.position_id || t.sample_id;
+                const isSelected = (open?.position_id || open?.sample_id) === rowKey;
+                return (
                 <tr
-                  key={t.sample_id}
+                  key={rowKey}
                   onClick={() => setOpen(t)}
-                  className={cx("cursor-pointer border-t border-white/[0.06] text-white/75 transition hover:bg-white/[0.03]", open?.sample_id === t.sample_id && "bg-white/[0.05]")}
+                  className={cx("cursor-pointer border-t border-white/[0.06] text-white/75 transition hover:bg-white/[0.03]", isSelected && "bg-white/[0.05]")}
                 >
                   {COLUMNS.map((c) => (
                     <td
@@ -133,7 +137,8 @@ export default function TradesTab() {
                     </td>
                   ))}
                 </tr>
-              ))}
+                );
+              })}
               {page && !page.rows.length ? (
                 <tr>
                   <td colSpan={COLUMNS.length} className="px-4 py-6 text-center font-sans text-white/40">No trades match these filters.</td>
@@ -190,12 +195,14 @@ function TradeDrawer({ trade: t, onClose }: { trade: Trade; onClose: () => void 
           <KV
             cols={2}
             rows={[
+              ...(t.position_id ? [["Position lot", t.position_id, "Stable identifier for this independent trading lot."] as [string, string, string]] : []),
               ["Decision", fmtDay(t.decision_ts), "Close of the last bar in the chart."],
               ["Entry", fmtDay(t.entry_ts), "Next bar's open."],
               ["Open / fill", `${fmtNum(t.entry_open, 2)} / ${fmtNum(t.entry_fill, 2)}`, "Fill includes slippage."],
               ["Shares", fmtNum(t.shares, 4)],
               ["Notional", fmtMoney(t.notional, 2)],
               ["Target / stop", `${fmtNum(t.tp_price, 2)} / ${fmtNum(t.sl_price, 2)}`],
+              ...(t.horizon_bars != null ? [["Max horizon", `${fmtInt(t.horizon_bars)} bars`, "Measured on this asset's stored bars."] as [string, string, string]] : []),
               ["Exit", t.status === "open_at_end" ? "Open at the end" : `${fmtDay(t.exit_ts)} · ${t.exit_reason?.toUpperCase() ?? "—"}`],
               ["Exit price / fill", t.exit_price != null ? `${fmtNum(t.exit_price, 2)} / ${fmtNum(t.exit_fill, 2)}` : "—"],
               ["Bars held", fmtInt(t.bars_held)],

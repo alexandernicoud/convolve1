@@ -1,26 +1,65 @@
-import { useEffect, useMemo, useRef, type FormEvent, type ReactNode, type RefObject } from "react";
-import { ArrowRight } from "lucide-react";
+import { useEffect, useMemo, useRef, useState, type FormEvent, type RefObject } from "react";
+import { ChevronDown, ChevronRight, FolderSearch, Plus, Upload } from "lucide-react";
 import { Link } from "react-router-dom";
-import type { Bot, InternalModel, ReviewRun } from "@/lib/api";
-import { lifecycleSuffix } from "@/lib/modelLifecycle";
+import {
+  paperWalletApi,
+  type Bot,
+  type DeployCapabilities,
+  type DeployPreflight,
+  type ExperimentFolder,
+  type InternalModel,
+  type PolicyCompatibilityReport,
+  type ReviewDataset,
+  type ReviewModel,
+  type ReviewRun,
+} from "@/lib/api";
 import type { BacktestAdvice } from "@/features/deploy/backtestAdvice";
 import { backtestTitle } from "@/features/deploy/backtestAdvice";
-import { IANA_TIMEZONES, TIMEFRAMES, libraryKey, libraryLabel, type Check, type Timeframe } from "@/features/deploy/shared";
-import { AllocationBar } from "@/features/workspace/evidence";
-import { fieldClass, fieldLabel, KeyValueGrid, OptionCard, SegmentedControl, WarningNote } from "@/features/workspace/fields";
+import type {
+  BacktestEvidenceRow,
+  EvaluationEvidenceSummary,
+  ExecutionPolicyAssessment,
+  ModelResearchProfile,
+  ReadinessDimension,
+  ReadinessState,
+} from "@/features/deploy/readiness";
+import {
+  IANA_TIMEZONES,
+  TIMEFRAMES,
+  type Check,
+  type Timeframe,
+} from "@/features/deploy/shared";
+import { ResearchArtifactPicker } from "@/features/research/ResearchArtifactPicker";
+import type { ResearchArtifactChoice } from "@/features/research/artifactIdentity";
+import { ExperimentContextBar } from "@/features/research/laboratory";
+import {
+  OptionCard,
+  SegmentedControl,
+  fieldClass,
+  fieldLabel,
+} from "@/features/workspace/fields";
 import { WorkspaceInfo } from "@/features/workspace/info";
 import { ConfigColumns, configPageClass, workspaceSurface } from "@/features/workspace/layout";
-import { ConfigSection } from "@/features/workspace/section";
 import { DeployAssistance, deployContext } from "./deployAssistance";
-import { useWorkflowPage } from "@/features/workflow/provider";
-import { WorkflowCue } from "@/features/workflow/navigator";
 
-const link = "text-[13px] text-[#FAFAFA]/55 transition hover:text-[#FAFAFA]";
-const selectClass = `${fieldClass} [&>option]:bg-[#141414]`;
-
-export type DeployPilotProps = {
-  wantedRun: string | null;
-  wantedModel: string | null;
+export interface DeployPilotProps {
+  experimentFolderId?: string | null;
+  experiments?: ExperimentFolder[];
+  reviewModels?: ReviewModel[];
+  reviewDatasets?: ReviewDataset[];
+  capabilities: DeployCapabilities | null;
+  preflight: DeployPreflight | null;
+  checkingInstrument: boolean;
+  onVerifyInstrument: () => void;
+  researchProfile: ModelResearchProfile | null;
+  evidenceRows?: BacktestEvidenceRow[];
+  selectedEvidenceRow?: BacktestEvidenceRow | null;
+  modelBacktests?: ReviewRun[];
+  evidenceSummary: EvaluationEvidenceSummary;
+  policyAssessment: ExecutionPolicyAssessment;
+  readinessDimensions: ReadinessDimension[];
+  acknowledgePolicyMismatch: boolean;
+  setAcknowledgePolicyMismatch: (v: boolean) => void;
   modelSource: "library" | "upload";
   setModelSource: (v: "library" | "upload") => void;
   library: InternalModel[] | null;
@@ -28,127 +67,185 @@ export type DeployPilotProps = {
   selectedKey: string;
   setSelectedKey: (v: string) => void;
   selectedModel: InternalModel | null;
+  wantedRun: string | null;
+  wantedModel: string | null;
   backtests: ReviewRun[] | null;
   backtestId: string;
   setBacktestId: (v: string) => void;
-  modelBacktests: ReviewRun[];
-  name: string;
-  setName: (v: string) => void;
+  advice: BacktestAdvice | null;
+  appliedSource: ReviewRun | null;
+  changeNote: string | null;
   modelFile: File | null;
   setModelFile: (f: File | null) => void;
+  name: string;
+  setName: (v: string) => void;
   symbol: string;
   setSymbol: (v: string) => void;
+  confidenceThreshold: number;
+  setConfidenceThreshold: (v: number) => void;
+  imgSize: number;
+  setImgSize: (v: number) => void;
   timeframe: Timeframe;
   setTimeframe: (v: Timeframe) => void;
-  imgSize: number;
-  setImgSize: (n: number) => void;
-  confidenceThreshold: number;
-  setConfidenceThreshold: (n: number) => void;
+  chartType: "candlestick" | "line";
+  setChartType: (v: "candlestick" | "line") => void;
+  chartSpanUnit: string;
+  setChartSpanUnit: (v: string) => void;
+  chartSpanCount: string;
+  setChartSpanCount: (v: string) => void;
+  chartSpanSource: "provenance" | "manual" | "missing";
   tpPct: string;
   setTpPct: (v: string) => void;
   slPct: string;
   setSlPct: (v: string) => void;
-  horizonDays: string;
-  setHorizonDays: (v: string) => void;
-  startingCapital: string;
-  setStartingCapital: (v: string) => void;
-  positionSizePct: string;
-  setPositionSizePct: (v: string) => void;
-  commissionPct: string;
-  setCommissionPct: (v: string) => void;
-  slippagePct: string;
-  setSlippagePct: (v: string) => void;
-  deployAvailable: number | null;
   runTime: string;
   setRunTime: (v: string) => void;
   timezone: string;
   setTimezone: (v: string) => void;
-  runUntilPaused: boolean;
-  setRunUntilPaused: (v: boolean) => void;
+  startingCapital: string;
+  setStartingCapital: (v: string) => void;
+  horizonDays: string;
+  setHorizonDays: (v: string) => void;
+  positionSizePct: string;
+  setPositionSizePct: (v: string) => void;
+  positionPolicy: "single_position_per_symbol" | "multiple_positions_per_symbol";
+  setPositionPolicy: (v: "single_position_per_symbol" | "multiple_positions_per_symbol") => void;
+  maxConcurrentPositions: string;
+  setMaxConcurrentPositions: (v: string) => void;
+  maxGrossExposurePct: string;
+  setMaxGrossExposurePct: (v: string) => void;
+  maxPositionsPerSymbol: string;
+  setMaxPositionsPerSymbol: (v: string) => void;
+  policyCompat: PolicyCompatibilityReport | null;
+  policyCompatError?: string | null;
+  onRetryPolicyCompat?: () => void;
+  onAdoptBacktestParams: () => void;
+  commissionPct: string;
+  setCommissionPct: (v: string) => void;
+  slippagePct: string;
+  setSlippagePct: (v: string) => void;
   runtimeDays: string;
   setRuntimeDays: (v: string) => void;
+  runUntilPaused: boolean;
+  setRunUntilPaused: (v: boolean) => void;
+  modelName: string | null;
   chartSpan: { unit: string; count: number } | null;
   checks: Check[];
-  advice: BacktestAdvice | null;
-  appliedSource: ReviewRun | null;
-  changeNote: string | null;
-  modelName: string | null;
+  deployAvailable: number | null;
+  walletCurrency?: string;
+  walletState?: "loading" | "unavailable" | "uninitialized" | "reconciliation_error" | "ready";
+  onRefreshWallet?: () => void;
   blockReason: string | null;
-  error: string | null;
   reviewing: boolean;
   isSubmitting: boolean;
+  error: string | null;
   successBot: Bot | null;
-  onSubmit: (event: FormEvent) => void;
-  onConfirm: () => void;
+  onSubmit: (e: FormEvent) => void;
   onEdit: () => void;
+  onConfirm: () => void;
   onDeployAnother: () => void;
+}
+
+const num = (v: string) => {
+  const n = Number(v);
+  return Number.isFinite(n) ? n : NaN;
 };
+const money = (v: number) =>
+  v.toLocaleString(undefined, { maximumFractionDigits: 2 });
+const sent = (v: string, fallback: string) =>
+  v.trim() === "" ? { text: fallback, fallback: true } : { text: v.trim(), fallback: false };
 
-function money(n: number): string {
-  return n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+function readinessLabel(state: ReadinessState): string {
+  switch (state) {
+    case "ready":
+      return "Ready";
+    case "warning":
+      return "Review";
+    case "requires_configuration":
+      return "Incomplete";
+    case "unsupported":
+      return "Blocked";
+    default:
+      return "Unavailable";
+  }
 }
 
-function sent(value: string, fallback: string): { text: string; fallback: boolean } {
-  return value ? { text: value, fallback: false } : { text: fallback, fallback: true };
-}
-
-function Origin({ kind }: { kind: "model" | "changed" | "deployment" }) {
-  const text = kind === "model" ? "Recorded on the model" : kind === "changed" ? "Changed from the model" : "Deployment setting";
-  const color = kind === "model" ? "text-[#FAFAFA]/70" : kind === "changed" ? "text-[#FCD34D]" : "text-[#FAFAFA]/45";
-  return <p className={`mt-1 text-[13px] ${color}`}>{text}</p>;
-}
-
-function recordedPct(fraction: number | null | undefined): number | null {
-  return fraction && fraction > 0 ? +(fraction * 100).toFixed(2) : null;
-}
-
-function num(value: string): number {
-  return parseFloat(value.replace(",", "."));
-}
-
-export function DeployPilotForm(props: DeployPilotProps) {
-  const p = props;
-  const deployReady = p.modelSource === "upload" ? Boolean(p.modelFile) : Boolean(p.selectedModel);
-  useWorkflowPage({
-    instrument: "deploy",
-    formAsset: p.selectedModel
-      ? {
-          kind: p.selectedModel.kind === "trained" ? "run" : "model",
-          id: p.selectedModel.kind === "trained" ? p.selectedModel.training_run_id || p.selectedModel.model_id : p.selectedModel.model_id,
-        }
-      : null,
-    requirement: deployReady ? null : { label: "Select a trained model.", to: "/tools/trainer" },
-    evidence: null,
-  });
+export function DeployPilotForm(p: DeployPilotProps) {
   const reviewRef = useRef<HTMLDivElement>(null);
+  const pickerTriggerRef = useRef<HTMLButtonElement>(null);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [fundingOpen, setFundingOpen] = useState(false);
+  const [fundAmount, setFundAmount] = useState("10000");
+  const [fundBusy, setFundBusy] = useState(false);
+  const [fundErr, setFundErr] = useState<string | null>(null);
+
   useEffect(() => {
     if (p.reviewing) reviewRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
   }, [p.reviewing]);
+
   const bar = TIMEFRAMES.find((t) => t.value === p.timeframe) ?? TIMEFRAMES[0];
   const warnings = p.checks.filter((c) => c.state === "warn");
-  const unrecorded = p.checks.length > 0 && p.checks.every((c) => c.state === "unknown");
   const capital = sent(p.startingCapital, "10000");
   const size = sent(p.positionSizePct, "10");
   const commission = sent(p.commissionPct, "0.1");
   const slippage = sent(p.slippagePct, "0.05");
   const capitalN = num(capital.text);
-  const sizeN = num(size.text);
-  const sized = Number.isFinite(capitalN) && capitalN > 0 && Number.isFinite(sizeN) && sizeN > 0 && sizeN <= 100 ? (capitalN * sizeN) / 100 : null;
-  const backtestTo =
-    p.selectedModel?.kind === "trained" && p.selectedModel.training_run_id
-      ? `/tools/backtester?modelRunId=${encodeURIComponent(p.selectedModel.training_run_id)}`
-      : `/tools/backtester?modelId=${encodeURIComponent(p.selectedModel?.model_id ?? "")}`;
+  const ccy = p.walletCurrency || "—";
+  const ws = p.walletState ?? (p.deployAvailable != null ? "ready" : "loading");
+  const reqCap = Number.isFinite(capitalN) && capitalN > 0 ? capitalN : 0;
+  const rem = p.deployAvailable != null ? p.deployAvailable - reqCap : null;
+  const insufficientWallet = ws === "ready" && rem != null && rem < -1e-6;
+
+  const hasModel = p.modelSource === "library" ? Boolean(p.selectedModel) : Boolean(p.modelFile);
+
+  // Compact contextual readiness status (Section 10)
+  const statusInfo = useMemo(() => {
+    if (!hasModel) {
+      return { label: "Select a model", tone: "neutral" as const, blocker: null as string | null };
+    }
+    if (p.checkingInstrument) {
+      return { label: "Checking configuration…", tone: "neutral" as const, blocker: null as string | null };
+    }
+    if (!p.walletCurrency) {
+      return {
+        label: "Verify instrument",
+        tone: "warn" as const,
+        blocker: "Verify the trading instrument so the paper-wallet currency can be resolved.",
+      };
+    }
+    if (ws === "uninitialized") {
+      return {
+        label: "Add virtual funds",
+        tone: "warn" as const,
+        blocker: `Fund your ${ccy} paper wallet before deploying.`,
+      };
+    }
+    if (insufficientWallet) {
+      return {
+        label: "Insufficient virtual funds",
+        tone: "bad" as const,
+        blocker: `Available ${ccy} balance (${money(p.deployAvailable ?? 0)}) is below allocated capital (${money(reqCap)}).`,
+      };
+    }
+    if (p.blockReason) {
+      const incomplete = !p.symbol.trim() || p.chartSpanSource === "missing";
+      return {
+        label: incomplete ? "Complete required fields" : "Action required",
+        tone: incomplete ? ("neutral" as const) : ("bad" as const),
+        blocker: p.blockReason,
+      };
+    }
+    return { label: "Ready to deploy", tone: "ok" as const, blocker: null as string | null };
+  }, [hasModel, p.checkingInstrument, p.walletCurrency, ws, ccy, insufficientWallet, p.deployAvailable, reqCap, p.blockReason, p.symbol, p.chartSpanSource]);
+
   const adviceText =
-    p.advice && p.advice.status !== "independent"
-      ? p.advice.status === "none"
-        ? "This model has no backtest yet. A paper bot would be its first test on unseen market data."
-        : "Recorded backtests were not an independent test, so they cannot show an edge."
-      : p.changeNote;
+    p.evidenceSummary.status !== "independent" ? p.evidenceSummary.explanation : p.changeNote;
 
   const context = useMemo(
     () =>
       deployContext({
-        title: p.name.trim() || p.modelName || p.symbol,
+        title: p.name.trim() || p.modelName || p.symbol || "Paper deployment",
         blockReason: p.blockReason,
         checks: p.checks,
         advice: adviceText,
@@ -157,506 +254,1010 @@ export function DeployPilotForm(props: DeployPilotProps) {
     [adviceText, p.blockReason, p.checks, p.modelName, p.name, p.symbol],
   );
 
-  const tpRecorded = recordedPct(p.selectedModel?.take_profit_fraction);
-  const slRecorded = recordedPct(p.selectedModel?.stop_loss_fraction);
-  const fieldOrigin = (recorded: number | string | null | undefined, current: string | number): "model" | "changed" | "deployment" => {
-    if (p.modelSource !== "library" || recorded == null || recorded === "") return "deployment";
-    return String(recorded) === String(current) ? "model" : "changed";
+  const handlePickerSelect = (choice: ResearchArtifactChoice) => {
+    if (choice.category !== "model") return;
+    p.setModelSource("library");
+    if (p.library) {
+      const match = p.library.find((m) =>
+        choice.trainingRunId
+          ? m.training_run_id === choice.trainingRunId || m.model_id === choice.trainingRunId
+          : m.model_id === choice.modelId,
+      );
+      if (match) {
+        p.setSelectedKey(
+          match.training_run_id ? `run:${match.training_run_id}` : `model:${match.model_id}`,
+        );
+        return;
+      }
+    }
+    p.setSelectedKey(choice.trainingRunId ? `run:${choice.trainingRunId}` : `model:${choice.modelId}`);
   };
+
+  const selectedPickerKeys = useMemo(() => {
+    if (!p.selectedModel) return [];
+    const keys: string[] = [];
+    if (p.selectedModel.model_id) keys.push(p.selectedModel.model_id);
+    if (p.selectedModel.training_run_id) keys.push(p.selectedModel.training_run_id);
+    return keys;
+  }, [p.selectedModel]);
+
+  const handleInlineFund = async () => {
+    const amt = Number(fundAmount);
+    if (!Number.isFinite(amt) || amt <= 0) {
+      setFundErr("Enter a positive virtual amount.");
+      return;
+    }
+    setFundBusy(true);
+    setFundErr(null);
+    try {
+      const key =
+        typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+          ? `deploy_fund_${crypto.randomUUID()}`
+          : `deploy_fund_${Date.now()}`;
+      await paperWalletApi.fund({
+        currency: ccy,
+        amount: amt,
+        idempotency_key: key,
+        reason: "Funded from Deploy",
+      });
+      setFundingOpen(false);
+      p.onRefreshWallet?.();
+    } catch (e) {
+      setFundErr(e instanceof Error ? e.message : "Could not add virtual funds.");
+    } finally {
+      setFundBusy(false);
+    }
+  };
+
+  const modelMetaLine = useMemo(() => {
+    if (p.modelSource === "upload") {
+      return p.modelFile ? `Local upload · ${(p.modelFile.size / 1024 / 1024).toFixed(1)} MB` : null;
+    }
+    if (!p.selectedModel) return null;
+    const parts: string[] = [];
+    if (p.selectedModel.symbols) parts.push(p.selectedModel.symbols);
+    if (p.selectedModel.timeframe) parts.push(p.selectedModel.timeframe.toUpperCase());
+    if (p.selectedModel.image_dimension) parts.push(`${p.selectedModel.image_dimension} px`);
+    if (p.evidenceRows && p.evidenceRows.length > 0) parts.push(`${p.evidenceRows.length} backtest${p.evidenceRows.length === 1 ? "" : "s"}`);
+    return parts.join(" · ");
+  }, [p.modelSource, p.modelFile, p.selectedModel, p.evidenceRows]);
+
+  const chartHistorySummary = p.chartSpan
+    ? `${p.chartSpan.count} ${p.chartSpan.unit}${p.chartSpanSource === "provenance" ? "" : " (manual)"}`
+    : "Not set";
+
+  const policySummary =
+    p.positionPolicy === "multiple_positions_per_symbol"
+      ? `Multiple lots (max ${p.maxConcurrentPositions || "10"}, ${p.maxGrossExposurePct || "100"}% exp.)`
+      : "Single position per asset";
 
   return (
     <div className={`cv-workspace ${configPageClass} font-sans text-[#FAFAFA]`}>
-      <div className="mb-4 flex shrink-0 flex-wrap items-center justify-between gap-3">
-        <p className="text-[13px] text-[#FAFAFA]/70">Nothing is created until you confirm, and confirmation does not run a prediction.</p>
-        <Link to="/tools/deploy/fleet" className={link}>Fleet</Link>
+      <ExperimentContextBar experimentFolderId={p.experimentFolderId} className="mb-2.5" />
+
+      {/* Compact status header bar */}
+      <div className="mb-3 flex shrink-0 flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <span
+            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[12px] font-medium ${
+              statusInfo.tone === "ok"
+                ? "border-[#A6ECC8]/40 bg-[#A6ECC8]/10 text-[#A6ECC8]"
+                : statusInfo.tone === "bad"
+                  ? "border-[#FCA5A5]/40 bg-[#FCA5A5]/10 text-[#FCA5A5]"
+                  : statusInfo.tone === "warn"
+                    ? "border-[#FCD34D]/40 bg-[#FCD34D]/10 text-[#FCD34D]"
+                    : "border-[#2E2E2E] bg-[#141414] text-[#FAFAFA]/75"
+            }`}
+          >
+            {statusInfo.label}
+          </span>
+          <WorkspaceInfo label="Deployment readiness checklist & execution methodology">
+            <p className="font-medium text-[#FAFAFA]">Readiness checks</p>
+            <ul className="mt-1 space-y-1">
+              {p.readinessDimensions.map((dim) => (
+                <li key={dim.id}>
+                  <span className="text-[#FAFAFA]/90">{dim.title}:</span> {readinessLabel(dim.state)} — {dim.summary}
+                </li>
+              ))}
+            </ul>
+            <p className="mt-2 font-medium text-[#FAFAFA]">Paper execution</p>
+            <p className="mt-0.5">
+              Long-only cash-backed simulated lots evaluated on completed bars using next-open entries and configured costs. No broker orders are ever sent.
+            </p>
+          </WorkspaceInfo>
+          {statusInfo.blocker ? (
+            <span className="text-[12px] text-[#FAFAFA]/65">{statusInfo.blocker}</span>
+          ) : null}
+        </div>
+        <Link to="/tools/deploy/fleet" className="text-[12.5px] text-[#FAFAFA]/60 transition hover:text-[#FAFAFA]">
+          Fleet
+        </Link>
       </div>
+
       <DeployAssistance context={context} />
+
+      <ResearchArtifactPicker
+        open={pickerOpen}
+        onOpenChange={setPickerOpen}
+        category="model"
+        title="Select a model to deploy"
+        description="Browse trained models, favourites, experiment folders, and uploaded models."
+        selectedKey={p.selectedModel?.training_run_id || p.selectedModel?.model_id || null}
+        selectedKeys={selectedPickerKeys}
+        initialExperimentId={p.experimentFolderId}
+        onSelect={handlePickerSelect}
+        emptyLabel="No models in your research library yet."
+        returnFocusRef={pickerTriggerRef}
+      />
 
       <form id="deploy-form" onSubmit={p.onSubmit} className="flex min-h-0 flex-1 flex-col">
         <ConfigColumns
-          action={<DeployRunActions p={p} reviewRef={reviewRef} />}
-          main={<div className="space-y-4">
-          <ConfigSection
-            id="deploy-model"
-            index="01"
-            title="Model and provenance"
-            description="A library model or a .keras file. The recorded training settings stay attached to the model."
-            tour="deploy-model"
-            help="deploy-model"
-            info={<WorkspaceInfo title="Provenance">Library selection stores the training run or model id, and the informing backtest when one is chosen. An upload is stored as a file, with no training record inferred.</WorkspaceInfo>}
-          >
-            <WorkflowCue active={!deployReady}>Select a trained model.</WorkflowCue>
-            <div className="grid gap-2 sm:grid-cols-2">
-              <OptionCard type="radio" name="model-source" checked={p.modelSource === "library"} onChange={() => p.setModelSource("library")} title="From library" detail="Uses a model already in your library." />
-              <OptionCard type="radio" name="model-source" checked={p.modelSource === "upload"} onChange={() => p.setModelSource("upload")} title="Upload .keras" detail="A file, with no recorded training settings." />
-            </div>
-            {p.wantedRun || p.wantedModel ? (
-              <p className="text-[13px] leading-relaxed text-[#FAFAFA]/70">
-                {p.wantedRun ? `Opened from training run ${p.wantedRun}.` : `Opened from model ${p.wantedModel}.`}
-                {p.modelSource === "library" && p.library && !p.selectedModel ? " That model is not in the library list." : ""}
-              </p>
-            ) : null}
-            {p.modelSource === "upload" ? (
-              <input
-                type="file"
-                accept=".keras"
-                aria-label="Model file"
-                onChange={(e) => p.setModelFile(e.target.files?.[0] || null)}
-                className="w-full text-[13.5px] text-[#FAFAFA]/70 file:mr-4 file:rounded-lg file:border-0 file:bg-[#141414] file:px-4 file:py-2 file:text-[13px] file:text-[#FAFAFA]"
-              />
-            ) : p.libraryError ? (
-              <WarningNote>{p.libraryError}</WarningNote>
-            ) : !p.library ? (
-              <p className="text-[13px] text-[#FAFAFA]/55">Loading model library…</p>
-            ) : p.library.length === 0 ? (
-              <p className="text-[13px] leading-relaxed text-[#FAFAFA]/70">
-                No models in your library yet. Train one in the{" "}
-                <Link to="/tools/trainer" className="text-[#FAFAFA] underline underline-offset-2">trainer</Link> or switch to upload.
-              </p>
-            ) : (
-              <div className="grid gap-4 sm:grid-cols-2">
-                <label>
-                  <span className={fieldLabel}>Model</span>
-                  <select value={p.selectedKey} onChange={(e) => p.setSelectedKey(e.target.value)} aria-label="Library model" className={selectClass}>
-                    {p.selectedKey && !p.selectedModel ? <option value={p.selectedKey}>Requested model not found in your library</option> : null}
-                    {p.library.map((m) => (
-                      <option key={libraryKey(m)} value={libraryKey(m)}>
-                        {libraryLabel(m)} ({m.kind}){lifecycleSuffix(m)}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <label>
-                  <span className={fieldLabel}>Informing backtest</span>
-                  <select value={p.backtestId} onChange={(e) => p.setBacktestId(e.target.value)} disabled={!p.modelBacktests.length} aria-label="Source backtest" className={`${selectClass} disabled:opacity-50`}>
-                    <option value="">{p.backtests == null ? "Loading…" : p.modelBacktests.length ? "None" : "No completed backtests"}</option>
-                    {p.modelBacktests.map((r) => {
-                      const ret = r.backtest?.performance?.return_pct;
-                      const cls = r.backtest?.methodology?.evaluation_class;
-                      return (
-                        <option key={r.id} value={r.id}>
-                          {backtestTitle(r)}
-                          {ret != null ? ` · net ${ret > 0 ? "+" : ""}${ret.toFixed(2)}%` : ""}
-                          {cls === "independent_test" ? " · independent" : cls === "exploratory" ? " · exploratory" : ""}
-                        </option>
-                      );
-                    })}
-                  </select>
-                </label>
-              </div>
-            )}
-            {p.advice && p.advice.status !== "independent" ? (
-              <WarningNote>
-                {p.advice.status === "none" ? "This model has no backtest yet. " : "This model has no independent backtest. "}
-                You can still create a paper bot. It trades simulated money only.{" "}
-                <Link to={backtestTo} className="underline underline-offset-2">Backtest this model first</Link>
-              </WarningNote>
-            ) : null}
-            <label className="block max-w-sm">
-              <span className={fieldLabel}>Bot name (optional)</span>
-              <input value={p.name} onChange={(e) => p.setName(e.target.value)} className={fieldClass} placeholder="Momentum v3" />
-              <Origin kind="deployment" />
-            </label>
-            {p.modelSource === "library" && p.selectedModel ? <RecordedModel model={p.selectedModel} span={p.chartSpan} /> : null}
-            {p.modelSource === "upload" ? (
-              <p className="text-[13px] leading-relaxed text-[#FAFAFA]/70">An uploaded file does not carry recorded training settings. Chart span is not sent.</p>
-            ) : null}
-          </ConfigSection>
+          action={<DeployRunActions p={p} reviewRef={reviewRef} ccy={ccy} policySummary={policySummary} />}
+          main={
+            <div className="space-y-3">
+              {/* 1. MODEL */}
+              <section id="deploy-model" className={`${workspaceSurface} space-y-3 p-4`} data-tour="deploy-model">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="text-[14px] font-semibold">Model</h2>
+                  <button
+                    type="button"
+                    onClick={() => p.setModelSource(p.modelSource === "library" ? "upload" : "library")}
+                    className="inline-flex items-center gap-1.5 text-[12px] text-[#FAFAFA]/55 transition hover:text-[#FAFAFA]"
+                  >
+                    <Upload className="h-3.5 w-3.5" aria-hidden />
+                    {p.modelSource === "library" ? "Upload local .keras" : "Use research library"}
+                  </button>
+                </div>
 
-          <ConfigSection
-            id="deploy-market"
-            index="02"
-            title="Market and signal"
-            description="The chart the model reads, and the score that becomes a BUY."
-            tour="deploy-market"
-            info={<WorkspaceInfo title="Score">The threshold compares the model’s label-1 output. A sigmoid head uses that unit. A two-class softmax uses column 1. Neither is a calibrated probability.</WorkspaceInfo>}
-          >
-            <div className="grid gap-4 sm:grid-cols-2">
-              <div data-help="deploy-symbol">
-                <label className={fieldLabel} htmlFor="deploy-symbol">Symbol</label>
-                <input id="deploy-symbol" value={p.symbol} onChange={(e) => p.setSymbol(e.target.value.toUpperCase())} aria-label="Symbol" className={`${fieldClass} font-digits`} />
-                <Origin kind={symbolOrigin(p)} />
-              </div>
-              <div data-help="deploy-timeframe">
-                <span className={fieldLabel}>Timeframe</span>
-                <SegmentedControl value={p.timeframe} options={TIMEFRAMES.map((t) => [t.value, t.label] as const)} onChange={p.setTimeframe} ariaLabel="Bar size" />
-                <Origin kind={fieldOrigin(p.selectedModel?.timeframe, p.timeframe)} />
-              </div>
-            </div>
-            <div>
-              <span className={fieldLabel}>Image size</span>
-              <SegmentedControl
-                value={String(p.imgSize)}
-                options={([128, 224, 256, 512] as const).map((n) => [String(n), `${n} px`] as const)}
-                onChange={(v) => p.setImgSize(Number(v))}
-                ariaLabel="Image size"
-              />
-              <Origin kind={fieldOrigin(p.selectedModel?.image_dimension, p.imgSize)} />
-            </div>
-            <p className="text-[13px] leading-relaxed text-[#FAFAFA]/70">{spanSentence(p)}</p>
-            {warnings.length ? (
-              <ul className="space-y-1 text-[13px] leading-relaxed text-[#FCD34D]">
-                {warnings.map((c) => (
-                  <li key={c.label}>
-                    {c.detail}
-                    {c.label === "Image size" && p.selectedModel?.image_dimension && [128, 224, 256, 512].includes(p.selectedModel.image_dimension) ? (
-                      <button type="button" className="ml-2 underline underline-offset-2" onClick={() => p.setImgSize(p.selectedModel!.image_dimension!)}>
-                        Use {p.selectedModel.image_dimension}px
+                {p.modelSource === "library" ? (
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#2E2E2E] bg-[#141414]/60 px-3.5 py-2.5">
+                    <div className="min-w-0">
+                      <p className="truncate text-[13.5px] font-medium text-[#FAFAFA]">
+                        {p.modelName || "No model selected"}
+                      </p>
+                      {modelMetaLine ? (
+                        <p className="mt-0.5 truncate text-[12px] text-[#FAFAFA]/55">{modelMetaLine}</p>
+                      ) : null}
+                      {p.appliedSource ? (
+                        <p className="mt-0.5 truncate text-[12px] text-[#FAFAFA]/55">
+                          Informing backtest · {backtestTitle(p.appliedSource)}
+                          {p.selectedEvidenceRow?.evaluationClassLabel
+                            ? ` · ${p.selectedEvidenceRow.evaluationClassLabel}`
+                            : ""}
+                        </p>
+                      ) : null}
+                    </div>
+                    <button
+                      ref={pickerTriggerRef}
+                      type="button"
+                      onClick={() => setPickerOpen(true)}
+                      className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-white/20 bg-[#0D0D0D] px-3 py-1.5 text-[12.5px] font-medium text-[#FAFAFA] transition hover:border-white/40"
+                    >
+                      <FolderSearch className="h-3.5 w-3.5" aria-hidden />
+                      {p.selectedModel ? "Change model" : "Select model"}
+                    </button>
+                  </div>
+                ) : (
+                  <label className="flex cursor-pointer items-center justify-between gap-3 rounded-lg border border-dashed border-[#2E2E2E] bg-[#141414]/50 px-3.5 py-2.5">
+                    <span className="truncate text-[13px] text-[#FAFAFA]/80">
+                      {p.modelFile ? p.modelFile.name : "Choose local .keras or .h5 model file"}
+                    </span>
+                    <input
+                      type="file"
+                      accept=".keras,.h5"
+                      className="sr-only"
+                      onChange={(e) => p.setModelFile(e.target.files?.[0] ?? null)}
+                    />
+                    <span className="shrink-0 rounded-md border border-[#2E2E2E] px-2.5 py-1 text-[12px] text-[#FAFAFA]/80">
+                      Browse
+                    </span>
+                  </label>
+                )}
+
+                {p.libraryError ? <p className="text-[12px] text-[#FCA5A5]">{p.libraryError}</p> : null}
+
+                {p.policyCompatError ? (
+                  <div className="rounded-lg border border-[#FCA5A5]/35 bg-[#FCA5A5]/[0.06] px-3 py-2.5 text-[12.5px] text-[#FCA5A5]">
+                    <p>{p.policyCompatError}</p>
+                    {p.onRetryPolicyCompat ? (
+                      <button
+                        type="button"
+                        onClick={p.onRetryPolicyCompat}
+                        className="mt-2 rounded-md border border-white/25 bg-[#0D0D0D] px-2.5 py-1 text-[12px] text-[#FAFAFA] hover:border-white/45"
+                      >
+                        Retry compatibility
                       </button>
                     ) : null}
-                  </li>
-                ))}
-              </ul>
-            ) : unrecorded ? (
-              <p className="text-[13px] text-[#FAFAFA]/55">This model has no recorded training settings, so they cannot be checked against these.</p>
-            ) : null}
-            <div>
-              <div className="mb-1.5 flex items-baseline justify-between">
-                <label className={fieldLabel} htmlFor="deploy-threshold">Confidence threshold</label>
-                <span className="font-digits text-[22px] tabular-nums text-[#FAFAFA]">{p.confidenceThreshold.toFixed(2)}</span>
-              </div>
-              <input
-                id="deploy-threshold"
-                type="range"
-                min={Math.min(0.4, p.advice?.threshold ?? 0.4)}
-                max={Math.max(0.9, p.advice?.threshold ?? 0.9)}
-                step={0.01}
-                value={p.confidenceThreshold}
-                onChange={(e) => p.setConfidenceThreshold(Number(e.target.value))}
-                aria-label="Confidence threshold"
-                className="w-full accent-[#FAFAFA]"
-              />
-              <p className="mt-1.5 text-[13px] leading-relaxed text-[#FAFAFA]/70">
-                BUY when the label-1 output is at least {p.confidenceThreshold.toFixed(2)}. Otherwise no new position. This output is not a calibrated probability.
-              </p>
-              <Origin kind="deployment" />
-            </div>
-            {p.advice?.source && p.advice.threshold != null && !(p.appliedSource?.id === p.advice.source.id && !p.changeNote) ? (
-              <div className={`${workspaceSurface} px-4 py-3 text-[13px] leading-relaxed text-[#FAFAFA]/75`}>
-                <p>
-                  Backtest <span className="text-[#FAFAFA]">{backtestTitle(p.advice.source)}</span> used {p.advice.threshold.toFixed(2)}
-                  {p.advice.thresholdLocked ? ", chosen on validation data and locked before the test period." : ", fixed by hand for that run."}
-                </p>
-                <button
-                  type="button"
-                  onClick={() => {
-                    p.setConfidenceThreshold(p.advice!.threshold!);
-                    p.setBacktestId(p.advice!.source!.id);
-                  }}
-                  className="mt-2 rounded-lg border border-[#2E2E2E] px-3 py-1.5 text-[13px] text-[#FAFAFA] hover:border-[#FAFAFA]/40"
-                >
-                  Use {p.advice.threshold.toFixed(2)} from this backtest
-                </button>
-              </div>
-            ) : null}
-            {p.changeNote ? <WarningNote>{p.changeNote}</WarningNote> : null}
-            {p.appliedSource && !p.changeNote ? (
-              <p className="text-[13px] text-[#FAFAFA]/55">Matches the threshold of backtest {backtestTitle(p.appliedSource)}. You can still change it.</p>
-            ) : null}
-            <div className="grid gap-4 sm:grid-cols-3">
-              <label>
-                <span className={fieldLabel}>Take profit %</span>
-                <input type="number" required min="0.01" step="0.01" value={p.tpPct} onChange={(e) => p.setTpPct(e.target.value)} className={fieldClass} />
-                <Origin kind={fieldOrigin(tpRecorded, num(p.tpPct))} />
-              </label>
-              <label>
-                <span className={fieldLabel}>Stop loss %</span>
-                <input type="number" required min="0.01" step="0.01" value={p.slPct} onChange={(e) => p.setSlPct(e.target.value)} className={fieldClass} />
-                <Origin kind={fieldOrigin(slRecorded, num(p.slPct))} />
-              </label>
-              <label data-help="deploy-horizon">
-                <span className={fieldLabel}>Horizon (bars)</span>
-                <input type="number" min="1" value={p.horizonDays} onChange={(e) => p.setHorizonDays(e.target.value)} className={fieldClass} />
-                <Origin kind={fieldOrigin(p.selectedModel?.horizon_bars, p.horizonDays.trim())} />
-              </label>
-            </div>
-          </ConfigSection>
-
-          <ConfigSection
-            id="deploy-capital"
-            index="03"
-            title="Capital and execution"
-            description="Simulated capital, one long position, and the costs applied at the fill."
-            help="deploy-capital"
-            info={<WorkspaceInfo title="Paper wallet">Available capital is the paper wallet stored in this browser, minus starting capital already assigned to non-archived bots. It is not a broker balance.</WorkspaceInfo>}
-          >
-            <div className="grid gap-4 sm:grid-cols-2">
-              <label>
-                <span className={fieldLabel}>Starting paper capital ($)</span>
-                <input type="number" min="1" step="any" value={p.startingCapital} onChange={(e) => p.setStartingCapital(e.target.value)} className={fieldClass} />
-                {capital.fallback ? <p className="mt-1 text-[13px] text-[#FAFAFA]/55">Empty is sent as 10000.</p> : <Origin kind="deployment" />}
-              </label>
-              <label>
-                <span className={fieldLabel}>Position size %</span>
-                <input type="number" step="0.1" value={p.positionSizePct} onChange={(e) => p.setPositionSizePct(e.target.value)} className={fieldClass} />
-                {size.fallback ? <p className="mt-1 text-[13px] text-[#FAFAFA]/55">Empty is sent as 10.</p> : <Origin kind="deployment" />}
-              </label>
-              <label>
-                <span className={fieldLabel}>Commission %</span>
-                <input type="number" step="0.01" value={p.commissionPct} onChange={(e) => p.setCommissionPct(e.target.value)} className={fieldClass} />
-                {commission.fallback ? <p className="mt-1 text-[13px] text-[#FAFAFA]/55">Empty is sent as 0.1.</p> : <Origin kind="deployment" />}
-              </label>
-              <label>
-                <span className={fieldLabel}>Slippage %</span>
-                <input type="number" step="0.01" value={p.slippagePct} onChange={(e) => p.setSlippagePct(e.target.value)} className={fieldClass} />
-                {slippage.fallback ? <p className="mt-1 text-[13px] text-[#FAFAFA]/55">Empty is sent as 0.05.</p> : <Origin kind="deployment" />}
-              </label>
-            </div>
-            {p.deployAvailable != null ? (
-              <p className="text-[13px] leading-relaxed text-[#FAFAFA]/70">
-                Paper wallet available: <span className="font-digits tabular-nums text-[#FAFAFA]">${money(p.deployAvailable)}</span>. This is not a broker balance.{" "}
-                <Link to="/dashboard/portfolio" className="underline underline-offset-2">My Portfolio</Link>
-              </p>
-            ) : (
-              <p className="text-[13px] leading-relaxed text-[#FAFAFA]/55">The paper wallet has not loaded, so this review does not apply that limit.</p>
-            )}
-          </ConfigSection>
-
-          <ConfigSection
-            id="deploy-schedule"
-            index="04"
-            title="Execution schedule"
-            description="One daily clock time. A run exists only when both execution flags are on."
-            info={<WorkspaceInfo title="Flags">Creation does not check LIVE_DEPLOY_ENABLED. Scheduled runs and Run now do, and they also require SCHEDULED_BOTS_ENABLED. Both default on outside the cloud profile and off in the cloud profile. This page does not read the live values.</WorkspaceInfo>}
-          >
-            <div className="grid gap-4 sm:grid-cols-[10rem_minmax(0,1fr)]">
-              <label>
-                <span className={fieldLabel}>Daily run time</span>
-                <input type="time" required value={p.runTime} onChange={(e) => p.setRunTime(e.target.value)} className={`${fieldClass} font-digits`} />
-              </label>
-              <label>
-                <span className={fieldLabel}>Timezone</span>
-                <select value={p.timezone} onChange={(e) => p.setTimezone(e.target.value)} aria-label="Timezone" className={selectClass}>
-                  {IANA_TIMEZONES.map((tz) => (
-                    <option key={tz} value={tz}>{tz.replace(/_/g, " ")}</option>
-                  ))}
-                </select>
-              </label>
-            </div>
-            <div className="grid gap-2 sm:grid-cols-2">
-              <OptionCard type="radio" name="runtime" checked={p.runUntilPaused} onChange={() => p.setRunUntilPaused(true)} title="Run until paused" detail="No runtime cap is sent." />
-              <OptionCard type="radio" name="runtime" checked={!p.runUntilPaused} onChange={() => p.setRunUntilPaused(false)} title="Runtime-day cap" detail="Uses the existing day-count field." />
-            </div>
-            {!p.runUntilPaused ? (
-              <label className="block max-w-[12rem]">
-                <span className={fieldLabel}>Runtime days</span>
-                <input type="number" min="1" value={p.runtimeDays} onChange={(e) => p.setRuntimeDays(e.target.value)} className={fieldClass} placeholder="30" />
-                {!p.runtimeDays ? <p className="mt-1 text-[13px] text-[#FAFAFA]/55">Empty sends no cap, so the bot runs until paused or closed.</p> : null}
-              </label>
-            ) : null}
-            <p className="text-[13px] leading-relaxed text-[#FAFAFA]/70">
-              Each run reads the latest completed {bar.bar}. Days without a new bar record nothing. Creating the bot does not execute that run.
-            </p>
-          </ConfigSection>
-        </div>}
-          overview={<div className="space-y-3">
-          <Panel title="Selected model">
-            <p className="font-digits text-[22px] leading-tight text-[#FAFAFA]">{p.modelName ?? "None selected"}</p>
-            <p className="mt-1 text-[13px] leading-relaxed text-[#FAFAFA]/70">
-              {p.modelSource === "library"
-                ? p.selectedModel
-                  ? p.selectedModel.kind === "trained"
-                    ? "Trained in Convolve. Deployment settings below can differ from the recorded model settings."
-                    : "Uploaded library file. Only settings recorded on that file can be compared."
-                  : "Choose a library model."
-                : p.modelFile
-                  ? "Direct .keras upload. No training settings are recorded on the file."
-                  : "Choose a .keras file."}
-            </p>
-          </Panel>
-
-          <Panel title="Configuration">
-            <dl className="space-y-2.5">
-              <Row k="Asset" v={`${p.symbol || "—"} · ${bar.label} bars · ${p.imgSize}px`} />
-              <Row k="Chart span" v={p.chartSpan ? `${p.chartSpan.count} ${p.chartSpan.unit}, recorded on the model` : "Not recorded. The engine uses 6 months."} />
-              <Row k="Signal" v={`Label-1 output ≥ ${p.confidenceThreshold.toFixed(2)}`} />
-              <Row k="Exits" v={`TP +${p.tpPct || "—"}% · SL −${p.slPct || "—"}% · horizon ${p.horizonDays || "—"} bars`} />
-              <Row k="Size" v={`${size.text}% of cash · one long position`} />
-              <Row k="Costs" v={`${commission.text}% commission per side · ${slippage.text}% slippage`} />
-              <Row k="Capital" v={`$${Number(capital.text || 0).toLocaleString()} simulated`} />
-            </dl>
-          </Panel>
-
-          <Panel title="Capital allocation">
-            {sized != null ? (
-              <>
-                <div className="mb-3 grid grid-cols-2 gap-3">
-                  <div>
-                    <p className="text-[13px] text-[#FAFAFA]/55">First position</p>
-                    <p className="font-digits text-[22px] tabular-nums text-[#FAFAFA]">${money(sized)}</p>
                   </div>
-                  <div>
-                    <p className="text-[13px] text-[#FAFAFA]/55">Cash at start</p>
-                    <p className="font-digits text-[22px] tabular-nums text-[#FAFAFA]">${money(capitalN - sized)}</p>
+                ) : null}
+
+                {/* Surface inline compatibility mismatch ONLY when an actual conflict exists */}
+                {p.policyCompat?.unsupported_features?.length ? (
+                  <div className="rounded-lg border border-[#FCD34D]/35 bg-[#FCD34D]/[0.06] px-3 py-2.5 text-[12.5px] text-[#FCD34D]">
+                    <p className="font-medium">Unsupported informing-backtest policies</p>
+                    <ul className="mt-1 space-y-0.5">
+                      {p.policyCompat.unsupported_features.map((feat) => (
+                        <li key={feat}>{feat}</li>
+                      ))}
+                    </ul>
+                  </div>
+                ) : null}
+
+                {p.policyAssessment.selectedBacktestParity === "incompatible" ||
+                p.policyCompat?.requires_acknowledgement ? (
+                  <div className="rounded-lg border border-[#FCD34D]/35 bg-[#FCD34D]/[0.06] px-3 py-2.5 text-[12.5px] text-[#FCD34D]">
+                    <p className="font-medium">
+                      {p.policyAssessment.selectedBacktestParity === "incompatible"
+                        ? p.policyAssessment.parityHeadline
+                        : "This deployment differs from the informing backtest. Parity is not claimed."}
+                    </p>
+                    <div className="mt-2 flex flex-wrap items-center gap-3">
+                      {p.policyCompat?.available && Object.keys(p.policyCompat.inheritable_params).length > 0 ? (
+                        <button
+                          type="button"
+                          onClick={p.onAdoptBacktestParams}
+                          className="rounded-md border border-white/25 bg-[#0D0D0D] px-2.5 py-1 text-[12px] text-[#FAFAFA] hover:border-white/45"
+                        >
+                          Match backtest parameters
+                        </button>
+                      ) : null}
+                      {!p.policyCompat?.blocks_deployment ? (
+                        <label className="flex cursor-pointer items-center gap-2 text-[12px] text-[#FAFAFA]/90">
+                          <input
+                            type="checkbox"
+                            checked={p.acknowledgePolicyMismatch}
+                            onChange={(e) => p.setAcknowledgePolicyMismatch(e.target.checked)}
+                            className="h-3.5 w-3.5 accent-[#FAFAFA]"
+                          />
+                          Acknowledge deviation
+                        </label>
+                      ) : null}
+                    </div>
+                  </div>
+                ) : null}
+              </section>
+
+              {/* 2. INSTRUMENT & STRATEGY */}
+              <section id="deploy-market" className={`${workspaceSurface} space-y-3.5 p-4`} data-tour="deploy-market">
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="text-[14px] font-semibold">Instrument &amp; strategy</h2>
+                  {p.advice?.source &&
+                  p.advice.threshold != null &&
+                  !(p.appliedSource?.id === p.advice.source.id && !p.changeNote) ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        p.setConfidenceThreshold(p.advice!.threshold!);
+                        p.setBacktestId(p.advice!.source!.id);
+                      }}
+                      className="text-[12px] text-[#A6ECC8] underline underline-offset-2 hover:text-white"
+                    >
+                      Apply backtest threshold ({p.advice.threshold.toFixed(2)})
+                    </button>
+                  ) : null}
+                </div>
+
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div data-help="deploy-symbol">
+                    <label className={fieldLabel} htmlFor="deploy-symbol">
+                      Instrument
+                    </label>
+                    <div className="flex gap-2">
+                      <input
+                        id="deploy-symbol"
+                        value={p.symbol}
+                        placeholder="e.g. QQQ"
+                        onChange={(e) => p.setSymbol(e.target.value.toUpperCase())}
+                        aria-label="Symbol"
+                        className={`${fieldClass} font-digits flex-1`}
+                      />
+                      <button
+                        type="button"
+                        onClick={p.onVerifyInstrument}
+                        disabled={!p.symbol.trim() || p.checkingInstrument}
+                        className="shrink-0 rounded-lg border border-[#2E2E2E] bg-[#141414] px-3 py-2 text-[12px] font-medium text-[#FAFAFA]/80 transition hover:border-white/30 disabled:opacity-45"
+                      >
+                        {p.checkingInstrument ? "…" : "Verify"}
+                      </button>
+                    </div>
+                    {p.preflight?.instrument && p.preflight.instrument.resolution_status !== "unchecked" ? (
+                      <p
+                        className={`mt-1 text-[11.5px] ${
+                          p.preflight.instrument.resolution_status === "resolved"
+                            ? "text-[#A6ECC8]"
+                            : p.preflight.instrument.resolution_status === "unsupported_calendar"
+                              ? "text-[#FCA5A5]"
+                              : "text-[#FCD34D]"
+                        }`}
+                      >
+                        {p.preflight.instrument.resolution_status === "resolved"
+                          ? `${p.preflight.instrument.exchange_name ?? p.preflight.instrument.exchange_code}`
+                          : p.preflight.instrument.note || "Exchange could not be verified."}
+                      </p>
+                    ) : null}
+                  </div>
+
+                  <div data-help="deploy-timeframe">
+                    <span className={fieldLabel}>Timeframe</span>
+                    <SegmentedControl
+                      value={p.timeframe}
+                      options={TIMEFRAMES.map((t) => [t.value, t.label] as const)}
+                      onChange={p.setTimeframe}
+                      ariaLabel="Bar size"
+                    />
                   </div>
                 </div>
-                <AllocationBar left={capitalN - sized} right={sized} leftLabel="Unallocated start" rightLabel="One position" />
-                <p className="mt-2 text-[13px] leading-relaxed text-[#FAFAFA]/70">This split is the starting capital only. Each later fill uses {size.text}% of cash then. A second BUY is recorded and not traded.</p>
-              </>
-            ) : (
-              <p className="text-[13px] leading-relaxed text-[#FAFAFA]/70">
-                The bar uses the capital and position size that would be sent. It needs positive capital and a position size in (0, 100%].
-              </p>
-            )}
-          </Panel>
 
-          <Panel title="Execution">
-            <ol className="space-y-2">
-              <Step n="1" title="Decision" body="Close of the latest completed bar." />
-              <Step n="2" title="Score" body="BUY if the label-1 output meets the threshold." />
-              <Step n="3" title="Next open" body={`Fill once that bar has completed, at open × (1 + ${slippage.text}% slippage).`} />
-              <Step n="4" title="Hold" body="Take-profit and stop from the entry open. The stop wins if both touch one bar." />
-              <Step n="5" title="Exit" body={`Horizon close, or a target, at price × (1 − ${slippage.text}% slippage). Commission on both sides.`} />
-            </ol>
-          </Panel>
+                {/* Only request missing chart lookback inline when provenance is absent */}
+                {hasModel && p.chartSpanSource === "missing" ? (
+                  <div className="rounded-lg border border-[#FCD34D]/35 bg-[#FCD34D]/[0.05] p-3">
+                    <div className="mb-1.5 flex items-center justify-between gap-2">
+                      <span className="text-[12px] font-medium text-[#FCD34D]">Chart history required</span>
+                      <WorkspaceInfo label="Chart history lookback">
+                        This model did not record its training chart lookback. Specify the window length used during training.
+                      </WorkspaceInfo>
+                    </div>
+                    <div className="flex gap-2">
+                      <input
+                        type="number"
+                        min="1"
+                        max="520"
+                        step="1"
+                        placeholder="6"
+                        value={p.chartSpanCount}
+                        onChange={(e) => p.setChartSpanCount(e.target.value)}
+                        aria-label="Chart history count"
+                        className={`${fieldClass} font-digits w-24`}
+                      />
+                      <select
+                        value={p.chartSpanUnit}
+                        onChange={(e) => p.setChartSpanUnit(e.target.value)}
+                        aria-label="Chart history unit"
+                        className={`${fieldClass} flex-1`}
+                      >
+                        <option value="">Select unit…</option>
+                        <option value="days">Days</option>
+                        <option value="weeks">Weeks</option>
+                        <option value="months">Months</option>
+                        <option value="years">Years</option>
+                      </select>
+                    </div>
+                  </div>
+                ) : null}
 
-          <Panel title="Schedule">
-            <p className="font-digits text-[22px] leading-tight text-[#FAFAFA]">{p.runTime || "—"}</p>
-            <p className="mt-1 text-[13px] leading-relaxed text-[#FAFAFA]/70">
-              Every day at {p.runTime || "—"} {p.timezone.replace(/_/g, " ")}, on the latest completed {bar.bar}.{" "}
-              {p.runUntilPaused || !p.runtimeDays ? "Until paused or closed." : `${p.runtimeDays} days.`}
-            </p>
-            <p className="mt-2 text-[13px] leading-relaxed text-[#FAFAFA]/55">
-              Scheduled execution and Run now require both execution flags. This page does not know whether they are on.
-            </p>
-          </Panel>
+                <div className="grid gap-3 sm:grid-cols-3">
+                  <label>
+                    <span className={fieldLabel}>Take profit (%)</span>
+                    <input
+                      type="number"
+                      required
+                      min="0.01"
+                      step="0.01"
+                      value={p.tpPct}
+                      onChange={(e) => p.setTpPct(e.target.value)}
+                      className={fieldClass}
+                    />
+                  </label>
+                  <label>
+                    <span className={fieldLabel}>Stop loss (%)</span>
+                    <input
+                      type="number"
+                      required
+                      min="0.01"
+                      step="0.01"
+                      value={p.slPct}
+                      onChange={(e) => p.setSlPct(e.target.value)}
+                      className={fieldClass}
+                    />
+                  </label>
+                  <label data-help="deploy-horizon">
+                    <span className={fieldLabel}>Max hold (bars)</span>
+                    <input
+                      type="number"
+                      min="1"
+                      value={p.horizonDays}
+                      onChange={(e) => p.setHorizonDays(e.target.value)}
+                      className={fieldClass}
+                    />
+                  </label>
+                </div>
 
-          <Panel title="Readiness">
-            {p.blockReason ? <p className="text-[13px] leading-relaxed text-[#FCA5A5]">{p.blockReason}</p> : <p className="text-[13px] leading-relaxed text-[#FAFAFA]/70">The checks that block review are clear.</p>}
-            {p.checks.length ? (
-              <ul className="mt-2 space-y-1">
-                {p.checks.map((c) => (
-                  <li key={c.label} className={`text-[13px] leading-snug ${c.state === "warn" ? "text-[#FCD34D]" : c.state === "ok" ? "text-[#FAFAFA]/80" : "text-[#FAFAFA]/45"}`}>
-                    {c.label}: {c.detail}
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <p className="mt-2 text-[13px] text-[#FAFAFA]/55">No library model is selected, so training settings are not compared.</p>
-            )}
-            <p className="mt-2 text-[13px] leading-relaxed text-[#FAFAFA]/55">No credit price is shown. The confirm step uses the existing credit gate, and the server defaults leave charging off.</p>
-          </Panel>
+                {warnings.length > 0 ? (
+                  <div className="rounded-lg border border-[#FCD34D]/30 bg-[#FCD34D]/[0.05] px-3 py-2 text-[12px] text-[#FCD34D]">
+                    {warnings.map((w) => (
+                      <p key={w.label}>
+                        <strong>{w.label}:</strong> {w.detail}
+                      </p>
+                    ))}
+                  </div>
+                ) : null}
+              </section>
 
-        </div>}
+              {/* 3. CAPITAL & BOT NAME */}
+              <section id="deploy-capital" className={`${workspaceSurface} space-y-3 p-4`} data-help="deploy-capital">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="text-[14px] font-semibold">Capital &amp; identity</h2>
+                  <div className="flex items-center gap-2 text-[12px]">
+                    <span className="text-[#FAFAFA]/60">
+                      Available:{" "}
+                      <strong className="font-digits tabular-nums text-[#FAFAFA]">
+                        {ws === "ready" ? `${ccy} ${money(p.deployAvailable ?? 0)}` : ws === "uninitialized" ? `${ccy} 0 (unfunded)` : "—"}
+                      </strong>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFundErr(null);
+                        setFundingOpen((v) => !v);
+                      }}
+                      className="inline-flex items-center gap-1 rounded-md border border-[#2E2E2E] bg-[#141414] px-2 py-0.5 text-[11.5px] font-medium text-[#FAFAFA]/85 hover:border-white/30"
+                    >
+                      <Plus className="h-3 w-3" aria-hidden />
+                      Add virtual funds
+                    </button>
+                  </div>
+                </div>
+
+                {fundingOpen ? (
+                  <div className="rounded-lg border border-white/15 bg-[#141414] p-3 text-[12.5px]">
+                    <div className="flex flex-wrap items-end gap-2">
+                      <label className="flex-1 min-w-[10rem]">
+                        <span className={fieldLabel}>Add virtual {ccy} funds</span>
+                        <input
+                          type="number"
+                          min="1"
+                          step="any"
+                          value={fundAmount}
+                          onChange={(e) => setFundAmount(e.target.value)}
+                          className={fieldClass}
+                        />
+                      </label>
+                      <button
+                        type="button"
+                        disabled={fundBusy}
+                        onClick={() => void handleInlineFund()}
+                        className="h-10 rounded-lg bg-[#FAFAFA] px-3.5 text-[12.5px] font-semibold text-black disabled:opacity-50"
+                      >
+                        {fundBusy ? "Adding…" : "Add funds"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setFundingOpen(false)}
+                        className="h-10 rounded-lg border border-[#2E2E2E] px-3 text-[12.5px] text-[#FAFAFA]/70"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                    {fundErr ? <p className="mt-1.5 text-[12px] text-[#FCA5A5]">{fundErr}</p> : null}
+                  </div>
+                ) : null}
+
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <label>
+                    <span className={fieldLabel}>Allocated capital ({ccy})</span>
+                    <input
+                      type="number"
+                      min="1"
+                      step="any"
+                      value={p.startingCapital}
+                      onChange={(e) => p.setStartingCapital(e.target.value)}
+                      className={fieldClass}
+                    />
+                  </label>
+                  <label>
+                    <span className={fieldLabel}>Bot name</span>
+                    <input
+                      value={p.name}
+                      onChange={(e) => p.setName(e.target.value)}
+                      className={fieldClass}
+                      placeholder={p.symbol ? `${p.symbol} ${bar.label}` : "Optional"}
+                    />
+                  </label>
+                </div>
+
+                {ws === "ready" && rem != null ? (
+                  <p className={`text-[12px] ${insufficientWallet ? "text-[#FCA5A5]" : "text-[#FAFAFA]/55"}`}>
+                    Projected wallet balance after deployment:{" "}
+                    <strong className={`font-digits tabular-nums ${insufficientWallet ? "text-[#FCA5A5]" : "text-[#A6ECC8]"}`}>
+                      {insufficientWallet ? `−${ccy} ${money(Math.abs(rem))}` : `${ccy} ${money(rem)}`}
+                    </strong>
+                  </p>
+                ) : ws === "unavailable" ? (
+                  <p className="text-[12px] text-[#FCA5A5]">
+                    Paper wallet temporarily unavailable.{" "}
+                    {p.onRefreshWallet ? (
+                      <button type="button" onClick={p.onRefreshWallet} className="underline">
+                        Retry
+                      </button>
+                    ) : null}
+                  </p>
+                ) : null}
+              </section>
+
+              {/* 4. ADVANCED SETTINGS (Collapsed by default — closing preserves all edits!) */}
+              <section className={`${workspaceSurface} overflow-hidden`}>
+                <button
+                  type="button"
+                  aria-expanded={advancedOpen}
+                  onClick={() => setAdvancedOpen((v) => !v)}
+                  className="flex w-full items-center justify-between gap-2 px-4 py-3 text-left text-[13.5px] font-medium text-[#FAFAFA]/85 transition hover:text-[#FAFAFA]"
+                >
+                  <span className="inline-flex items-center gap-2">
+                    {advancedOpen ? <ChevronDown className="h-4 w-4 text-[#FAFAFA]/55" /> : <ChevronRight className="h-4 w-4 text-[#FAFAFA]/55" />}
+                    Advanced settings
+                  </span>
+                  <span className="text-[12px] font-normal text-[#FAFAFA]/45">
+                    Costs, threshold, sizing, position policy, schedule
+                  </span>
+                </button>
+
+                {advancedOpen ? (
+                  <div className="space-y-4 border-t border-[#2E2E2E] px-4 py-4">
+                    <div>
+                      <div className="mb-1 flex items-center justify-between">
+                        <div className="flex items-center gap-1.5">
+                          <label className={fieldLabel} htmlFor="deploy-threshold">
+                            Signal threshold override
+                          </label>
+                          <WorkspaceInfo label="Confidence threshold">
+                            BUY signal triggers when the model score meets or exceeds this threshold. The score is not a calibrated probability. Leave the inherited model or backtest value unless you intend an override.
+                          </WorkspaceInfo>
+                        </div>
+                        <span className="font-digits text-[15px] font-semibold tabular-nums text-[#FAFAFA]">
+                          {p.confidenceThreshold.toFixed(2)}
+                        </span>
+                      </div>
+                      <input
+                        id="deploy-threshold"
+                        type="range"
+                        min={Math.min(0.4, p.advice?.threshold ?? 0.4)}
+                        max={Math.max(0.9, p.advice?.threshold ?? 0.9)}
+                        step={0.01}
+                        value={p.confidenceThreshold}
+                        onChange={(e) => p.setConfidenceThreshold(Number(e.target.value))}
+                        aria-label="Confidence threshold"
+                        className="w-full accent-[#FAFAFA]"
+                      />
+                    </div>
+                    <label>
+                      <span className={fieldLabel}>Position size (%)</span>
+                      <input
+                        type="number"
+                        step="0.1"
+                        value={p.positionSizePct}
+                        onChange={(e) => p.setPositionSizePct(e.target.value)}
+                        className={fieldClass}
+                      />
+                    </label>
+                    {/* Costs */}
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <label>
+                        <span className={fieldLabel}>Commission (% per side)</span>
+                        <input
+                          type="number"
+                          step="0.01"
+                          value={p.commissionPct}
+                          onChange={(e) => p.setCommissionPct(e.target.value)}
+                          className={fieldClass}
+                        />
+                      </label>
+                      <label>
+                        <span className={fieldLabel}>Slippage (% per side)</span>
+                        <input
+                          type="number"
+                          step="0.01"
+                          value={p.slippagePct}
+                          onChange={(e) => p.setSlippagePct(e.target.value)}
+                          className={fieldClass}
+                        />
+                      </label>
+                    </div>
+
+                    {/* Position policy */}
+                    <div className="space-y-3 border-t border-white/[0.06] pt-3">
+                      <div className="flex items-center gap-1.5">
+                        <span className={fieldLabel}>Position policy</span>
+                        <WorkspaceInfo label="Position policy">
+                          Single position holds at most one active lot. Multiple positions opens independent lots per qualifying signal up to concurrency and exposure caps.
+                        </WorkspaceInfo>
+                      </div>
+                      <SegmentedControl
+                        value={p.positionPolicy}
+                        options={[
+                          ["single_position_per_symbol", "Single position"] as const,
+                          ["multiple_positions_per_symbol", "Multiple positions"] as const,
+                        ]}
+                        onChange={p.setPositionPolicy}
+                        ariaLabel="Position management policy"
+                      />
+                      {p.positionPolicy === "multiple_positions_per_symbol" ? (
+                        <div className="grid gap-3 sm:grid-cols-3">
+                          <label>
+                            <span className={fieldLabel}>Max simultaneous</span>
+                            <input
+                              type="number"
+                              min="1"
+                              max="500"
+                              value={p.maxConcurrentPositions}
+                              onChange={(e) => p.setMaxConcurrentPositions(e.target.value)}
+                              className={fieldClass}
+                            />
+                          </label>
+                          <label>
+                            <span className={fieldLabel}>Max exposure (%)</span>
+                            <input
+                              type="number"
+                              min="1"
+                              max="100"
+                              step="any"
+                              value={p.maxGrossExposurePct}
+                              onChange={(e) => p.setMaxGrossExposurePct(e.target.value)}
+                              className={fieldClass}
+                            />
+                          </label>
+                          <label>
+                            <span className={fieldLabel}>Max per asset</span>
+                            <input
+                              type="number"
+                              min="1"
+                              max="500"
+                              placeholder="Same as max"
+                              value={p.maxPositionsPerSymbol}
+                              onChange={(e) => p.setMaxPositionsPerSymbol(e.target.value)}
+                              className={fieldClass}
+                            />
+                          </label>
+                        </div>
+                      ) : null}
+                    </div>
+
+                    {/* Schedule & Duration */}
+                    <div id="deploy-schedule" className="space-y-3 border-t border-white/[0.06] pt-3">
+                      <div className="grid gap-3 sm:grid-cols-[9rem_minmax(0,1fr)]">
+                        <label>
+                          <span className={fieldLabel}>Evaluation time</span>
+                          <input
+                            type="time"
+                            required
+                            value={p.runTime}
+                            onChange={(e) => p.setRunTime(e.target.value)}
+                            className={`${fieldClass} font-digits`}
+                          />
+                        </label>
+                        <label>
+                          <span className={fieldLabel}>Timezone</span>
+                          <select
+                            value={p.timezone}
+                            onChange={(e) => p.setTimezone(e.target.value)}
+                            aria-label="Timezone"
+                            className={fieldClass}
+                          >
+                            {(IANA_TIMEZONES.includes(p.timezone) ? IANA_TIMEZONES : [p.timezone, ...IANA_TIMEZONES]).map((tz) => (
+                              <option key={tz} value={tz}>
+                                {tz.replace(/_/g, " ")}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      </div>
+                      <div className="grid gap-2 sm:grid-cols-2">
+                        <OptionCard
+                          type="radio"
+                          name="runtime"
+                          checked={p.runUntilPaused}
+                          onChange={() => p.setRunUntilPaused(true)}
+                          title="Run until paused"
+                          detail="Evaluates scheduled bars until paused or closed."
+                        />
+                        <OptionCard
+                          type="radio"
+                          name="runtime"
+                          checked={!p.runUntilPaused}
+                          onChange={() => p.setRunUntilPaused(false)}
+                          title="Fixed duration"
+                          detail="Automatically expires after N calendar days."
+                        />
+                      </div>
+                      {!p.runUntilPaused ? (
+                        <label className="block max-w-[11rem]">
+                          <span className={fieldLabel}>Duration (days)</span>
+                          <input
+                            type="number"
+                            min="1"
+                            value={p.runtimeDays}
+                            onChange={(e) => p.setRuntimeDays(e.target.value)}
+                            className={fieldClass}
+                            placeholder="30"
+                          />
+                        </label>
+                      ) : null}
+                    </div>
+
+                    {/* Chart input & Historical backtest reference */}
+                    <div className="space-y-3 border-t border-white/[0.06] pt-3">
+                      <div className="grid gap-3 sm:grid-cols-2">
+                        <div>
+                          <span className={fieldLabel}>Chart type</span>
+                          <SegmentedControl
+                            value={p.chartType}
+                            options={[
+                              ["candlestick", "Candlestick"] as const,
+                              ["line", "Line"] as const,
+                            ]}
+                            onChange={p.setChartType}
+                            ariaLabel="Chart type"
+                          />
+                        </div>
+                        <div>
+                          <span className={fieldLabel}>Image size</span>
+                          <SegmentedControl
+                            value={String(p.imgSize)}
+                            options={([128, 224, 256, 512] as const).map((n) => [String(n), `${n}`] as const)}
+                            onChange={(v) => p.setImgSize(Number(v))}
+                            ariaLabel="Image size"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="grid gap-3 sm:grid-cols-2">
+                        <div>
+                          <span className={fieldLabel}>Chart history lookback</span>
+                          <div className="flex gap-2">
+                            <input
+                              type="number"
+                              min="1"
+                              max="520"
+                              step="1"
+                              placeholder="e.g. 6"
+                              value={p.chartSpanCount}
+                              onChange={(e) => p.setChartSpanCount(e.target.value)}
+                              aria-label="Chart history count"
+                              className={`${fieldClass} font-digits w-20`}
+                            />
+                            <select
+                              value={p.chartSpanUnit}
+                              onChange={(e) => p.setChartSpanUnit(e.target.value)}
+                              aria-label="Chart history unit"
+                              className={`${fieldClass} flex-1`}
+                            >
+                              <option value="">Unit…</option>
+                              <option value="days">Days</option>
+                              <option value="weeks">Weeks</option>
+                              <option value="months">Months</option>
+                              <option value="years">Years</option>
+                            </select>
+                          </div>
+                        </div>
+
+                        {(p.modelBacktests ?? []).length > 0 ? (
+                          <label>
+                            <span className={fieldLabel}>Reference backtest</span>
+                            <select
+                              value={p.backtestId}
+                              onChange={(e) => p.setBacktestId(e.target.value)}
+                              className={fieldClass}
+                            >
+                              <option value="">None</option>
+                              {(p.modelBacktests ?? []).map((bt) => (
+                                <option key={bt.id} value={bt.id}>
+                                  {backtestTitle(bt)}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                        ) : null}
+                      </div>
+                    </div>
+
+                    {/* Notifications (account-default inheritance) */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.06] pt-3 text-[12.5px]">
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-medium text-[#FAFAFA]/85">Notifications</span>
+                        <WorkspaceInfo label="Bot notifications">
+                          New bots inherit your account notification defaults. Per-bot overrides can be configured in
+                          Bot Monitor after deployment.
+                        </WorkspaceInfo>
+                      </div>
+                      <div className="flex items-center gap-3">
+                        <span className="text-[#FAFAFA]/55">Account defaults</span>
+                        <Link
+                          to="/account?tab=preferences#notifications"
+                          className="text-[#FAFAFA]/80 underline underline-offset-2 hover:text-[#FAFAFA]"
+                        >
+                          Manage
+                        </Link>
+                      </div>
+                    </div>
+                  </div>
+                ) : null}
+              </section>
+            </div>
+          }
+          overview={
+            <section className={`${workspaceSurface} space-y-3 p-4`}>
+              <h2 className="text-[13.5px] font-semibold text-[#FAFAFA]">Deployment summary</h2>
+              <dl className="space-y-2 text-[12.5px]">
+                <SummaryRow k="Model" v={p.modelName || "—"} />
+                <SummaryRow
+                  k="Informing backtest"
+                  v={
+                    p.appliedSource
+                      ? `${backtestTitle(p.appliedSource)}${p.selectedEvidenceRow?.evaluationClassLabel ? ` · ${p.selectedEvidenceRow.evaluationClassLabel}` : ""}`
+                      : "None selected"
+                  }
+                />
+                <SummaryRow k="Instrument" v={p.symbol || "—"} />
+                <SummaryRow k="Timeframe" v={`${bar.label} · ${chartHistorySummary}`} />
+                <SummaryRow k="Signal threshold" v={p.confidenceThreshold.toFixed(2)} mono />
+                <SummaryRow
+                  k="Exits"
+                  v={`TP ${p.tpPct || "—"}% / SL ${p.slPct || "—"}% / ${p.horizonDays || "—"} bars`}
+                  mono
+                />
+                <SummaryRow k="Policy" v={policySummary} />
+                <SummaryRow
+                  k="Allocated capital"
+                  v={Number.isFinite(capitalN) && capitalN > 0 ? `${ccy} ${money(capitalN)}` : "—"}
+                  mono
+                />
+                <SummaryRow k="Position size" v={`${size.text}%`} mono />
+                <SummaryRow k="Costs" v={`${commission.text}% comm. · ${slippage.text}% slip.`} mono />
+                <SummaryRow k="Status" v={statusInfo.label} />
+              </dl>
+            </section>
+          }
         />
       </form>
     </div>
   );
 }
 
-function RecordedModel({ model, span }: { model: InternalModel; span: { unit: string; count: number } | null }) {
-  const pct = (f: number | null | undefined) => (f && f > 0 ? `${+(f * 100).toFixed(2)}%` : "Not recorded");
-  const rows: [string, ReactNode][] = [
-    ["Source", model.kind === "trained" ? "Trained in Convolve" : "Uploaded file"],
-    ["Id", model.training_run_id || model.model_id],
-    ["Symbols", model.symbols || "Not recorded"],
-    ["Bar size", model.timeframe || "Not recorded"],
-    ["Image", model.image_dimension ? `${model.image_dimension}px` : "Not recorded"],
-    ["Horizon", model.horizon_bars ? `${model.horizon_bars} bars` : "Not recorded"],
-    ["Take profit", pct(model.take_profit_fraction)],
-    ["Stop", pct(model.stop_loss_fraction)],
-    ["Chart span", span ? `${span.count} ${span.unit}` : "Not recorded"],
-  ];
-  if (model.metrics?.val_accuracy != null) rows.push(["Validation accuracy", `${(model.metrics.val_accuracy * 100).toFixed(1)}%`]);
-  if (model.metrics?.epochs_trained != null) rows.push(["Epochs", String(model.metrics.epochs_trained)]);
-  return (
-    <div>
-      <p className="mb-2 text-[13px] font-medium text-[#FAFAFA]/70">Recorded model settings</p>
-      <KeyValueGrid rows={rows} cols={3} />
-    </div>
-  );
-}
-
-function spanSentence(p: DeployPilotProps): string {
-  if (p.chartSpan) return `Chart span recorded on the model: ${p.chartSpan.count} ${p.chartSpan.unit}. That span is sent with the bot.`;
-  if (p.modelSource === "library") return "This model has no recorded chart span. The span is not sent, and chart_span_of uses six months. Those six months were not recorded on the model.";
-  return "An upload has no recorded chart span. The span is not sent, and chart_span_of uses six months.";
-}
-
-function symbolOrigin(p: DeployPilotProps): "model" | "changed" | "deployment" {
-  if (p.modelSource !== "library" || !p.selectedModel) return "deployment";
-  const symbols = (p.selectedModel.symbols ?? "").toUpperCase().split(/[\s,;]+/).filter(Boolean);
-  if (!symbols.length) return "deployment";
-  return symbols.includes(p.symbol) ? "model" : "changed";
-}
-
 function DeployRunActions({
   p,
   reviewRef,
+  ccy,
+  policySummary,
 }: {
   p: DeployPilotProps;
   reviewRef: RefObject<HTMLDivElement | null>;
+  ccy: string;
+  policySummary: string;
 }) {
+  const compatibilityWarnings = p.checks.filter((c) => c.state === "warn");
+
   return (
-    <div ref={reviewRef} className={`${workspaceSurface} px-4 py-4`} data-tour="deploy-run">
-      <WarningNote>Execution is simulated. No order reaches a broker. <Link to="/risk-disclosure" className="underline underline-offset-2">Risk disclosure</Link></WarningNote>
+    <div ref={reviewRef} className={`${workspaceSurface} space-y-3 px-4 py-3.5`} data-tour="deploy-run">
       {p.successBot ? <Success bot={p.successBot} onAnother={p.onDeployAnother} /> : null}
-      {p.error ? <p className="mt-3 text-[13px] leading-relaxed text-[#FCA5A5]">{p.error}</p> : null}
+      {p.error ? <p className="text-[12.5px] text-[#FCA5A5]">{p.error}</p> : null}
+
       {p.successBot ? null : p.reviewing ? (
-        <div className="mt-3 flex flex-wrap gap-2">
-          <button type="button" onClick={p.onEdit} className="min-h-11 rounded-lg border border-[#2E2E2E] px-4 py-2 text-[13px] text-[#FAFAFA]/80">Edit</button>
-          <button type="button" data-help="deploy-run" onClick={p.onConfirm} disabled={p.isSubmitting} className="min-h-11 rounded-lg bg-[#FAFAFA] px-4 py-2 text-[13px] font-semibold text-black disabled:opacity-60">
-            {p.isSubmitting ? "Creating…" : "Confirm and deploy"}
-          </button>
+        <div className="space-y-3 rounded-xl border border-white/15 bg-[#080808] p-3.5">
+          <h3 className="text-[13.5px] font-semibold text-[#FAFAFA]">Confirm paper deployment</h3>
+          <dl className="space-y-1.5 text-[12px]">
+            <SummaryRow k="Model" v={p.modelName || "—"} />
+            <SummaryRow
+              k="Informing backtest"
+              v={
+                p.appliedSource
+                  ? `${backtestTitle(p.appliedSource)}${p.selectedEvidenceRow?.evaluationClassLabel ? ` · ${p.selectedEvidenceRow.evaluationClassLabel}` : ""}`
+                  : "None selected"
+              }
+            />
+            <SummaryRow k="Instrument" v={`${p.symbol} · ${TIMEFRAMES.find((t) => t.value === p.timeframe)?.label ?? p.timeframe}`} />
+            <SummaryRow k="Strategy" v={`Score ≥ ${p.confidenceThreshold.toFixed(2)} · TP ${p.tpPct}% / SL ${p.slPct}% / ${p.horizonDays} bars`} mono />
+            <SummaryRow k="Policy" v={policySummary} />
+            <SummaryRow
+              k="Virtual capital"
+              v={`${ccy} ${Number(p.startingCapital || 10000).toLocaleString()} (${p.positionSizePct || "10"}% / lot)`}
+              mono
+            />
+            <SummaryRow k="Costs" v={`${p.commissionPct || "0.1"}% comm. · ${p.slippagePct || "0.05"}% slip.`} mono />
+            <SummaryRow k="Schedule" v={`${p.runTime} ${p.timezone.replace(/_/g, " ")}`} />
+          </dl>
+
+          {compatibilityWarnings.length > 0 ? (
+            <div className="rounded-lg border border-[#FCD34D]/30 bg-[#FCD34D]/[0.06] px-2.5 py-2 text-[11.5px] text-[#FCD34D]">
+              {compatibilityWarnings.map((w) => (
+                <p key={w.label}>
+                  <strong>{w.label}:</strong> {w.detail}
+                </p>
+              ))}
+            </div>
+          ) : null}
+
+          {p.policyCompat?.unsupported_features?.length ? (
+            <div className="rounded-lg border border-[#FCD34D]/30 bg-[#FCD34D]/[0.06] px-2.5 py-2 text-[11.5px] text-[#FCD34D]">
+              {p.policyCompat.unsupported_features.map((feat) => (
+                <p key={feat}>{feat}</p>
+              ))}
+            </div>
+          ) : null}
+
+          {p.appliedSource ? (
+            <p className="text-[11.5px] leading-snug text-[#FAFAFA]/55">
+              Historical backtest results are research evidence, not a forecast of future paper or live performance.
+            </p>
+          ) : null}
+
+          <p className="text-[11.5px] text-[#FAFAFA]/55">
+            Simulated paper trading only — no brokerage orders or real capital.{" "}
+            <Link to="/risk-disclosure" className="underline underline-offset-2">
+              Risk disclosure
+            </Link>
+          </p>
+
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={p.onEdit}
+              className="min-h-10 rounded-lg border border-[#2E2E2E] px-3 py-2 text-[12.5px] text-[#FAFAFA]/80 hover:border-white/30"
+            >
+              Back
+            </button>
+            <button
+              type="button"
+              data-help="deploy-run"
+              onClick={p.onConfirm}
+              disabled={p.isSubmitting}
+              className="min-h-10 flex-1 rounded-full bg-[#FAFAFA] px-4 py-2 text-[13px] font-semibold text-black disabled:opacity-60"
+            >
+              {p.isSubmitting ? "Deploying…" : "Deploy paper bot"}
+            </button>
+          </div>
         </div>
       ) : (
-        <button type="submit" data-help="deploy-run" disabled={p.isSubmitting} className="mt-3 min-h-11 rounded-lg bg-[#FAFAFA] px-4 py-2 text-[13px] font-semibold text-black disabled:opacity-60">
-          Review deployment
-        </button>
+        <div className="space-y-2">
+          <p className="text-[11.5px] leading-snug text-[#FAFAFA]/55">
+            Paper trading only — virtual funds, no brokerage connection.{" "}
+            <Link to="/risk-disclosure" className="underline underline-offset-2">
+              Risk disclosure
+            </Link>
+          </p>
+          <button
+            type="submit"
+            data-help="deploy-run"
+            disabled={p.isSubmitting || Boolean(p.blockReason)}
+            className="min-h-11 w-full rounded-full bg-[#FAFAFA] px-4 py-2 text-[13.5px] font-semibold text-black transition hover:bg-white disabled:opacity-45"
+          >
+            Review deployment
+          </button>
+        </div>
       )}
     </div>
   );
 }
 
-function Panel({ title, children }: { title: string; children: ReactNode }) {
+function SummaryRow({ k, v, mono }: { k: string; v: string; mono?: boolean }) {
   return (
-    <section className={`${workspaceSurface} px-4 py-3.5`}>
-      <h2 className="mb-2 text-[13px] font-medium text-[#FAFAFA]">{title}</h2>
-      {children}
-    </section>
-  );
-}
-
-function Row({ k, v }: { k: string; v: string }) {
-  return (
-    <div>
-      <dt className="text-[13px] text-[#FAFAFA]/45">{k}</dt>
-      <dd className="text-[13px] leading-snug text-[#FAFAFA]/85">{v}</dd>
+    <div className="flex items-baseline justify-between gap-3">
+      <dt className="shrink-0 text-[#FAFAFA]/50">{k}</dt>
+      <dd className={`min-w-0 truncate text-right text-[#FAFAFA]/90 ${mono ? "font-digits tabular-nums" : ""}`}>
+        {v}
+      </dd>
     </div>
-  );
-}
-
-function Step({ n, title, body }: { n: string; title: string; body: string }) {
-  return (
-    <li className="grid grid-cols-[1.25rem_minmax(0,1fr)] gap-2">
-      <span className="font-digits text-[13px] text-[#FAFAFA]/45">{n}</span>
-      <span>
-        <span className="text-[13px] font-medium text-[#FAFAFA]">{title}</span>
-        <span className="mt-0.5 block text-[13px] leading-snug text-[#FAFAFA]/70">{body}</span>
-      </span>
-    </li>
   );
 }
 
 function Success({ bot, onAnother }: { bot: Bot; onAnother: () => void }) {
   return (
-    <div className="mt-3 space-y-2">
-      <p className="text-[13px] leading-relaxed text-[#FAFAFA]/85">
-        {bot.name || bot.symbol} is created. The record does not mean a prediction has run.
-        {bot.next_scheduled_run_iso ? ` Next scheduled slot: ${new Date(bot.next_scheduled_run_iso).toLocaleString()}. That slot executes only when scheduled execution is enabled.` : ""}
-      </p>
-      <p className="text-[13px] text-[#FAFAFA]/55">
-        Provenance:{" "}
-        {bot.provenance === "library"
-          ? `library model ${bot.source_training_run_id || bot.source_model_id}${bot.source_backtest_run_id ? `, informed by backtest ${bot.source_backtest_run_id}` : ""}`
-          : bot.provenance === "upload"
-            ? "direct file upload"
-            : "not recorded"}
-        . <Link to="/tools/run-log?tab=lineage" className="underline underline-offset-2">View lineage</Link>
+    <div className="space-y-2.5 rounded-xl border border-[#A6ECC8]/30 bg-[#A6ECC8]/[0.05] p-3.5">
+      <p className="text-[13px] text-[#FAFAFA]">
+        Paper bot <strong>{bot.name || bot.symbol}</strong> deployed.
       </p>
       <div className="flex flex-wrap gap-2">
-        <button type="button" onClick={onAnother} className="rounded-lg border border-[#2E2E2E] px-4 py-2 text-[13px] text-[#FAFAFA]/80">Deploy another</button>
-        <Link to={`/tools/deploy/bots/${bot.id}`} className="rounded-lg bg-[#FAFAFA] px-4 py-2 text-[13px] font-semibold text-black">Monitor deployment</Link>
+        <button
+          type="button"
+          onClick={onAnother}
+          className="rounded-lg border border-[#2E2E2E] px-3 py-1.5 text-[12.5px] text-[#FAFAFA]/80 hover:border-white/30"
+        >
+          Deploy another
+        </button>
+        <Link
+          to={`/tools/deploy/bots/${bot.id}`}
+          className="rounded-full bg-[#FAFAFA] px-4 py-1.5 text-[12.5px] font-semibold text-black"
+        >
+          Open bot monitor
+        </Link>
       </div>
     </div>
   );

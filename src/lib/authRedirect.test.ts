@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  authContinuation,
   canonicalDevOrigin,
   confirmCallbackPath,
+  isOrdinaryOverviewDestination,
   LOCAL_DEV_ORIGIN,
   oauthCallbackPath,
   oauthRedirectTo,
@@ -24,6 +26,7 @@ test("dev OAuth redirect keeps the tab's port and never uses the production site
   assert.equal(oauthRedirectTo("http://127.0.0.1:5174", "/account", true), "http://localhost:5174/auth/callback?next=%2Faccount");
   assert.equal(canonicalDevOrigin("http://localhost:5173"), "http://localhost:5173");
   assert.equal(canonicalDevOrigin("http://[::1]:5173"), "http://localhost:5173");
+  assert.equal(oauthRedirectTo("http://localhost:5173", "/dashboard", true).includes("tradeconvolve.com"), false);
   assert.equal(oauthRedirectTo("http://localhost:5173", "/dashboard", true).includes("we-convolve.com"), false);
 });
 
@@ -67,6 +70,30 @@ test("urlHasAuthCallbackParams detects PKCE code and implicit tokens", () => {
   assert.equal(urlHasAuthCallbackParams("", "#access_token=tok"), true);
   assert.equal(urlHasAuthCallbackParams("?error=access_denied"), true);
   assert.equal(urlHasAuthCallbackParams("?next=/dashboard"), false);
+});
+
+test("ordinary sign-in lands on Overview, and a public page is not a continuation", () => {
+  assert.equal(authContinuation(null), "/dashboard");
+  assert.equal(authContinuation(""), "/dashboard");
+  assert.equal(authContinuation("/"), "/dashboard");
+  assert.equal(authContinuation("/about"), "/dashboard");
+  assert.equal(authContinuation("/products"), "/dashboard");
+  assert.equal(authContinuation("https://evil.example/dashboard"), "/dashboard");
+  assert.equal(authContinuation("//evil.example"), "/dashboard");
+  assert.equal(authContinuation("/\\evil"), "/dashboard");
+});
+
+test("explicit research, account, and first-model destinations survive sign-in", () => {
+  assert.equal(authContinuation("/account"), "/account");
+  assert.equal(authContinuation("/tools/trainer?datasetId=ds1"), "/tools/trainer?datasetId=ds1");
+  assert.equal(authContinuation("/tools/backtester/runs/run-1"), "/tools/backtester/runs/run-1");
+  assert.equal(authContinuation("/first-model/launch?symbol=MSFT&years=2"), "/first-model/launch?symbol=MSFT&years=2");
+  assert.equal(authContinuation("/help#tour"), "/help#tour");
+  assert.equal(authContinuation("/dashboard?source=pwa"), "/dashboard?source=pwa");
+  assert.equal(isOrdinaryOverviewDestination("/dashboard"), true);
+  assert.equal(isOrdinaryOverviewDestination("/dashboard?source=pwa"), true);
+  assert.equal(isOrdinaryOverviewDestination("/tools/generator"), false);
+  assert.equal(isOrdinaryOverviewDestination("/first-model/launch"), false);
 });
 
 test("sign-up confirmation links land on the callback, flagged as a confirmation", () => {

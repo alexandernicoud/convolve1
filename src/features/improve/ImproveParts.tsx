@@ -6,6 +6,7 @@ import { improveApi, internalModelsApi, type ImproveExperiment, type ImproveSess
 import { RunCost } from "@/components/RunCostHint";
 import { btn, btnSm, cx, EmptyState, surface } from "@/features/review/components/primitives";
 import { labelingTag, modelListLabel } from "@/features/review/lib/naming";
+import { LazyResearchArtifactPicker, resolveInternalModel } from "@/features/research";
 import { fmtInt, fmtNum, fmtPct, MISSING } from "@/lib/viz/format";
 import { ToolIntro } from "@/components/workspace/ToolUI";
 import { VARIANT_COPY, type Variant, type VariantKey } from "./variants";
@@ -78,11 +79,20 @@ function quickHealth(m: InternalModel): { text: string; tone: "ok" | "warn" | "m
   return { text: `Validation accuracy ${fmtPct(va, 1)}`, tone: "ok" };
 }
 
-export function ModelPicker({ onPick, pilot = false }: { onPick: (runId: string) => void; pilot?: boolean }) {
+export function ModelPicker({
+  onPick,
+  pilot = false,
+  experimentId = null,
+}: {
+  onPick: (runId: string) => void;
+  pilot?: boolean;
+  experimentId?: string | null;
+}) {
   const [models, setModels] = useState<InternalModel[] | null>(null);
   const [q, setQ] = useState("");
   const [limit, setLimit] = useState(9);
   const [technical, setTechnical] = useState(false);
+  const [libraryOpen, setLibraryOpen] = useState(false);
   useEffect(() => {
     internalModelsApi.list().then(({ models }) => setModels(models)).catch(() => setModels([]));
   }, []);
@@ -101,21 +111,54 @@ export function ModelPicker({ onPick, pilot = false }: { onPick: (runId: string)
   const originals = trained.filter((m) => m.lifecycle !== "candidate" && match(m));
   const candidates = trained.filter((m) => m.lifecycle === "candidate" && match(m));
 
+  const researchPicker = (
+    <LazyResearchArtifactPicker
+      open={libraryOpen}
+      onOpenChange={setLibraryOpen}
+      category="model"
+      initialExperimentId={experimentId}
+      title="Select source model for Improve"
+      description="Only Convolve-trained models with a recorded training run can be improved. Experiment membership does not change methodology inheritance."
+      eligibility={(item) => {
+        if (item.category !== "model") return { ok: false, reason: "Not a model." };
+        if (!item.trainingRunId) {
+          return { ok: false, reason: "Improve needs a Convolve-trained model with a recorded training run." };
+        }
+        const matched = resolveInternalModel(trained, item);
+        if (!matched?.training_run_id) {
+          return { ok: false, reason: "Not available as an Improve source model in this workspace." };
+        }
+        return { ok: true };
+      }}
+      onSelect={(item) => {
+        if (item.category !== "model") return;
+        const matched = resolveInternalModel(trained, item);
+        const runId = matched?.training_run_id ?? item.trainingRunId;
+        if (runId) onPick(runId);
+      }}
+      emptyLabel="No Improve-compatible models found."
+    />
+  );
+
   if (pilot) {
     return (
-      <PilotLibrary
-        models={models}
-        trained={trained}
-        originals={originals}
-        candidates={candidates}
-        q={q}
-        setQ={setQ}
-        limit={limit}
-        setLimit={setLimit}
-        technical={technical}
-        setTechnical={setTechnical}
-        onPick={onPick}
-      />
+      <>
+        <PilotLibrary
+          models={models}
+          trained={trained}
+          originals={originals}
+          candidates={candidates}
+          q={q}
+          setQ={setQ}
+          limit={limit}
+          setLimit={setLimit}
+          technical={technical}
+          setTechnical={setTechnical}
+          onPick={onPick}
+          onBrowseLibrary={() => setLibraryOpen(true)}
+        />
+        {researchPicker}
+      </>
     );
   }
 
@@ -156,7 +199,11 @@ export function ModelPicker({ onPick, pilot = false }: { onPick: (runId: string)
             <label className="flex items-center gap-2 text-[12.5px] text-white/45">
               <input type="checkbox" checked={technical} onChange={(e) => setTechnical(e.target.checked)} /> Show technical details
             </label>
+            <button type="button" className={cx(btnSm)} onClick={() => setLibraryOpen(true)}>
+              Browse research library
+            </button>
           </div>
+          {researchPicker}
 
           <section aria-label="Your models">
             <p className="mb-3 text-[12px] uppercase tracking-wide text-white/40">{q ? `${originals.length} matching models` : "Recent models"}</p>
@@ -270,6 +317,7 @@ function PilotLibrary({
   technical,
   setTechnical,
   onPick,
+  onBrowseLibrary,
 }: {
   models: InternalModel[] | null;
   trained: InternalModel[];
@@ -282,6 +330,7 @@ function PilotLibrary({
   technical: boolean;
   setTechnical: (v: boolean) => void;
   onPick: (runId: string) => void;
+  onBrowseLibrary: () => void;
 }) {
   return (
     <Shell className="cv-workspace" intro={<></>}>
@@ -292,9 +341,14 @@ function PilotLibrary({
       ) : !trained.length ? (
         <div className={cx(workspaceSurface, "flex flex-wrap items-center justify-between gap-3 px-4 py-3")}>
           <p className="text-[13px] text-[#FAFAFA]/70">No trained models yet. Train a model, then improve it here.</p>
-          <Link to={scopedPath(true, "/tools/trainer")} className={fieldSubtle}>
-            Open the Trainer
-          </Link>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" className={fieldSubtle} onClick={onBrowseLibrary}>
+              Browse research library
+            </button>
+            <Link to={scopedPath(true, "/tools/trainer")} className={fieldSubtle}>
+              Open the Trainer
+            </Link>
+          </div>
         </div>
       ) : (
         <>
@@ -312,6 +366,9 @@ function PilotLibrary({
             <label className="flex items-center gap-2 text-[13px] text-[#FAFAFA]/70">
               <input type="checkbox" checked={technical} onChange={(e) => setTechnical(e.target.checked)} /> Show technical details
             </label>
+            <button type="button" className={fieldSubtle} onClick={onBrowseLibrary}>
+              Browse research library
+            </button>
             <span className="inline-flex items-center gap-1.5 text-[13px] text-[#FAFAFA]/55">
               {q ? `${originals.length} matching` : `${originals.length} models`}
               <WorkspaceInfo label="How to read these measurements">
@@ -415,7 +472,9 @@ function LibraryCard({
   if (precision != null) numbers.push([precisionLabel, recorded(precision)]);
   if (prAuc != null) numbers.push([prLabel, fmtNum(prAuc, 3)]);
   if (valRecall != null) numbers.push(["Validation recall", recorded(valRecall)]);
-  if (labelRecall != null) numbers.push([labelRecallName, recorded(labelRecall)]);
+  if (labelRecall != null && (valRecall == null || Math.abs(valRecall - labelRecall) > 1e-6)) {
+    numbers.push([labelRecallName, recorded(labelRecall)]);
+  }
   if (f1 != null) numbers.push(["Validation F1", recorded(f1)]);
   if (valLoss != null) numbers.push(["Validation loss", fmtNum(valLoss, 3)]);
   if (trainLoss != null) numbers.push(["Training loss", fmtNum(trainLoss, 3)]);

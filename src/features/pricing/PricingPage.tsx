@@ -19,6 +19,7 @@ import {
 } from "@/features/billing/model";
 import { Container, Reveal, SectionHead } from "@/features/marketing2/ui";
 import { BetaLimitsList, foundingOfferText, useBetaInfo } from "@/features/beta/BetaUI";
+import { isClosedBeta } from "@/features/beta/model";
 
 function TierAction({ tier, signedIn, beta }: { tier: Tier; signedIn: boolean; beta: boolean }) {
   if (beta) {
@@ -111,6 +112,7 @@ export function PricingSection({ index = "03" }: { index?: string }) {
   const { user } = useAuth();
   const [catalog, setCatalog] = useState<BillingCatalog | null>(null);
   const [runCosts, setRunCosts] = useState<PlanCatalogue["run_costs"]>([]);
+  const [chargingEnabled, setChargingEnabled] = useState(false);
   const [failed, setFailed] = useState(false);
   const [tick, setTick] = useState(0);
 
@@ -123,7 +125,11 @@ export function PricingSection({ index = "03" }: { index?: string }) {
       .catch(() => live && setFailed(true));
     fetchApi("/api/plans")
       .then((r) => (r.ok ? (r.json() as Promise<PlanCatalogue>) : null))
-      .then((p) => live && p && setRunCosts(p.run_costs))
+      .then((p) => {
+        if (!live || !p) return;
+        setRunCosts(p.run_costs);
+        setChargingEnabled(p.charging_enabled === true);
+      })
       .catch(() => undefined);
     return () => {
       live = false;
@@ -131,6 +137,9 @@ export function PricingSection({ index = "03" }: { index?: string }) {
   }, [tick]);
 
   const { beta, offer } = useBetaInfo();
+  const closed = isClosedBeta(beta);
+  const checkoutOn = catalog?.checkout_enabled === true || beta?.checkout_enabled === true;
+  const chargingOn = chargingEnabled || beta?.charging_enabled === true;
   const marketData = useCreditsStore((s) => s.marketData);
   const tiers = catalog?.tiers ?? [];
   const rate = catalog?.refunds.voluntary_rate_bps ?? 5000;
@@ -142,45 +151,53 @@ export function PricingSection({ index = "03" }: { index?: string }) {
           index={index}
           label="Pricing"
           title={
-            beta ? (
+            closed ? (
               <>
-                Free during the public beta. <span className="text-white/40">Planned pricing below.</span>
+                Closed beta access. <span className="text-white/40">Planned pricing below.</span>
+              </>
+            ) : checkoutOn ? (
+              <>
+                Pay for the research you run. <span className="text-white/40">Nothing else.</span>
               </>
             ) : (
               <>
-                Pay for the research you run. <span className="text-white/40">Nothing else.</span>
+                Commercial pricing. <span className="text-white/40">Checkout is not available yet.</span>
               </>
             )
           }
           intro={
-            beta ? (
+            closed ? (
               <>
-                Creating an account and running experiments are free during the public beta, within the limits below. The plans, credit
-                packs and credit rules on this page describe planned pricing for the full launch; nothing can be bought yet.
+                Admitted beta participants receive a one-time grant of {beta?.initial_beta_credits ?? 100} research credits within the
+                workload limits below. Paid subscriptions and credit packs are not yet active.
               </>
-            ) : (
+            ) : checkoutOn ? (
               <>
                 Creating an account and browsing are free. A subscription includes monthly credits for computation; extra credits can be
                 bought when you need more.
+              </>
+            ) : (
+              <>
+                Creating an account and browsing are free. Paid checkout stays unavailable until payment infrastructure is ready.
               </>
             )
           }
         />
       </Container>
 
-        {beta && (
-          <section id="beta-limits" aria-label="Public beta" className="scroll-mt-24 pt-12">
+        {closed && beta && (
+          <section id="beta-limits" aria-label="Closed beta" className="scroll-mt-24 pt-12">
             <Container>
               <div className="grid gap-8 rounded-2xl border border-white/[0.1] bg-white/[0.02] p-6 sm:p-8 md:grid-cols-12">
                 <div className="md:col-span-5">
-                  <SubHead>Public beta</SubHead>
+                  <SubHead>Closed beta</SubHead>
                   <h3 className="mt-5 text-[clamp(1.4rem,2.2vw,1.9rem)] font-normal leading-[1.15] tracking-[-0.02em] text-white">
-                    Free during the public beta.
+                    Starter research credits and workload limits.
                   </h3>
                   <p className="mt-4 text-[14.5px] leading-relaxed text-white/60">
-                    Convolve is currently free while we develop and improve the platform with our early users. Computational limits
-                    exist because Convolve is currently provided at no cost; they apply to experiment sizes and daily usage. No
-                    subscription required. No automatic charges.
+                    Admitted beta participants receive {beta.initial_beta_credits ?? 100} research credits on admission with no
+                    automatic replenishment. Workload limits protect shared compute capacity. No subscription required and no automatic
+                    billing.
                   </p>
                   {offer?.open && <p className="mt-4 text-[14px] leading-relaxed text-[#a6ecc8]/85">{foundingOfferText(offer)}</p>}
                   <p className="mt-4 text-[13.5px] leading-relaxed text-white/55">
@@ -225,15 +242,17 @@ export function PricingSection({ index = "03" }: { index?: string }) {
                         tier={t}
                         featured={tiers.length >= 3 ? i === 1 : i === tiers.length - 1}
                         signedIn={Boolean(user)}
-                        beta={Boolean(beta)}
+                        beta={!checkoutOn}
                       />
                     </Reveal>
                   ))}
                 </div>
                 <p className="mt-6 max-w-3xl text-[13px] leading-relaxed text-white/40">
-                  {beta
-                    ? "Planned prices in US dollars. Nothing can be bought during the public beta and nothing is charged automatically. Paid plans are not yet available in the United States."
-                    : "Prices in US dollars. Subscriptions renew monthly until cancelled; cancel at any time in your account and keep access until the end of the paid month. Have a discount code? Enter it on the payment page. Taxes may apply depending on your country. Paid plans are not yet available in the United States."}
+                  {checkoutOn
+                    ? "Prices in US dollars. Subscriptions renew monthly until cancelled; cancel at any time in your account and keep access until the end of the paid month. Have a discount code? Enter it on the payment page. Taxes may apply depending on your country. Paid plans are not yet available in the United States."
+                    : closed
+                      ? "Planned prices in US dollars. Nothing can be bought while closed beta mode is on, and nothing is charged automatically. Paid plans are not yet available in the United States."
+                      : "Planned prices in US dollars. Checkout is not available until payment infrastructure is ready. Nothing is charged automatically. Paid plans are not yet available in the United States."}
                 </p>
               </>
             )}
@@ -245,7 +264,7 @@ export function PricingSection({ index = "03" }: { index?: string }) {
             <Container>
               <div className="grid gap-12 border-t border-white/[0.08] pt-12 md:grid-cols-12">
                 <Reveal className="md:col-span-4">
-                  <SubHead>{beta ? "Extra credits · planned" : "Extra credits"}</SubHead>
+                  <SubHead>{checkoutOn ? "Extra credits" : "Extra credits · planned"}</SubHead>
                   <h3 className="mt-5 text-[clamp(1.6rem,2.4vw,2.2rem)] font-normal leading-[1.1] tracking-[-0.03em] text-white">
                     More computation, same plan.
                   </h3>
@@ -292,14 +311,18 @@ export function PricingSection({ index = "03" }: { index?: string }) {
             <Container>
               <div className="grid gap-12 border-t border-white/[0.08] pt-12 md:grid-cols-12">
                 <Reveal className="md:col-span-4">
-                  <SubHead>{beta ? "Credits · planned" : "Credits"}</SubHead>
+                  <SubHead>{checkoutOn ? "Credits" : "Credits · planned"}</SubHead>
                   <h3 className="mt-5 text-[clamp(1.6rem,2.4vw,2.2rem)] font-normal leading-[1.1] tracking-[-0.03em] text-white">
                     How credits work.
                   </h3>
                 </Reveal>
                 <Reveal className="md:col-span-7 md:col-start-6" delay={0.06}>
                   <ul className="space-y-5 text-[15.5px] leading-relaxed text-white/60">
-                    <li>A run is charged once, when the server accepts it. The price depends on the run's size and is set by Convolve, never by your browser.</li>
+                    <li>
+                      {chargingOn
+                        ? "A run is charged once, when the server accepts it. The price depends on the run's size and is set by Convolve, never by your browser."
+                        : "Credit charging is currently off. Run prices below are the configured estimates and are not deducted until enforcement is on."}
+                    </li>
                     <li>A run that fails or is interrupted is refunded automatically. A run cancelled before it starts is refunded too.</li>
                     <li>If your balance does not cover a run, it is not started and nothing is charged.</li>
                     <li>Your balance and every charge and refund are listed under Account, Usage &amp; credits.</li>

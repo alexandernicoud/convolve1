@@ -1,4 +1,4 @@
-/** Public founder profile — same as About / Founders. Links back to we-convolve.com from LinkedIn. */
+/** Public founder profile — same as About / Founders. Links back to tradeconvolve.com from LinkedIn. */
 export const FOUNDER_LINKEDIN_URL = "https://www.linkedin.com/in/alexander-nicoud-11a707398/";
 
 /**

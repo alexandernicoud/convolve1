@@ -47,7 +47,7 @@ export function Panel({ title, aside, link, children, className, bodyClassName, 
 export function Segmented<T extends string>({ value, options, onChange, label }: { value: T; options: { value: T; label: string; title?: string }[]; onChange: (v: T) => void; label: string }) {
   const skin = useFleetWorkspaceSkin();
   return (
-    <div role="radiogroup" aria-label={label} className={cn("flex items-center rounded-md border p-[2px]", skin ? "h-7 border-[#2E2E2E]" : "h-[22px] border-white/[0.1]")}>
+    <div role="radiogroup" aria-label={label} className={cn("flex items-center rounded-md border p-[2px]", skin ? "h-7 border-[#2E2E2E] bg-[#141414]" : "h-[22px] border-white/[0.1]")}>
       {options.map((o) => (
         <button
           key={o.value}
@@ -59,7 +59,11 @@ export function Segmented<T extends string>({ value, options, onChange, label }:
           className={cn(
             "h-full whitespace-nowrap rounded-[4px] px-2 font-medium tabular-nums transition",
             skin ? "text-[12px]" : "text-[11px]",
-            value === o.value ? "bg-white/[0.12] text-white" : "text-white/45 hover:text-white/80",
+            value === o.value
+              ? skin
+                ? "bg-[#A6ECC8]/15 text-[#A6ECC8] ring-1 ring-[#A6ECC8]/35"
+                : "bg-white/[0.12] text-white"
+              : "text-white/45 hover:text-white/80",
           )}
         >
           {o.label}
@@ -98,10 +102,16 @@ export function Unavailable({ children }: { children: ReactNode }) {
 
 /** Annotation laid over an empty chart frame; the frame itself (axes, grid, baseline) stays visible underneath. */
 export function FrameNote({ title, sub, className }: { title: ReactNode; sub?: ReactNode; className?: string }) {
+  const skin = useFleetWorkspaceSkin();
   return (
     <div className={cn("pointer-events-none absolute inset-0 z-[2] flex items-center justify-center px-3", className)}>
-      <div className="max-w-[92%] rounded-md border border-[#8FB3E0]/20 bg-black/80 px-2.5 py-1 text-center">
-        <p className="truncate text-[11px] font-medium leading-[15px] text-[#C9DBF1]/85">{title}</p>
+      <div
+        className={cn(
+          "max-w-[92%] rounded-md border px-2.5 py-1 text-center",
+          skin ? "border-[#2E2E2E] bg-[#0D0D0D]/90" : "border-[#8FB3E0]/20 bg-black/80",
+        )}
+      >
+        <p className={cn("truncate text-[11px] font-medium leading-[15px]", skin ? "text-[#FAFAFA]/85" : "text-[#C9DBF1]/85")}>{title}</p>
         {sub ? <p className="truncate text-[10.5px] leading-[14px] text-white/40">{sub}</p> : null}
       </div>
     </div>
@@ -111,6 +121,16 @@ export function FrameNote({ title, sub, className }: { title: ReactNode; sub?: R
 export const BASELINE_STROKE = "rgba(143,179,224,0.55)";
 
 export function Dot({ tone }: { tone: "ok" | "warn" | "error" | "muted" }) {
-  const c = tone === "ok" ? "bg-[#8FB3E0]" : tone === "warn" ? "bg-[#FCD34D]" : tone === "error" ? "bg-[#F87171]" : "bg-white/30";
+  const skin = useFleetWorkspaceSkin();
+  const c =
+    tone === "ok"
+      ? skin
+        ? "bg-[#A6ECC8]"
+        : "bg-[#8FB3E0]"
+      : tone === "warn"
+        ? "bg-[#FCD34D]"
+        : tone === "error"
+          ? "bg-[#F87171]"
+          : "bg-white/30";
   return <span className={cn("inline-block h-1.5 w-1.5 shrink-0 rounded-full", c)} aria-hidden />;
 }

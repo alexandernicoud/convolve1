@@ -24,7 +24,7 @@ from fastapi import HTTPException, UploadFile
 
 from app.config import MAX_KERAS_UPLOAD_BYTES, MODEL_BUCKET
 from app.paths import keras_storage_key
-from app.storage.local import KERAS_ARCHIVE_MAGIC, NOT_KERAS_DETAIL
+from app.storage.local import KERAS_ARCHIVE_MAGIC, NOT_KERAS_DETAIL, assert_keras_archive_processable
 from app.storage.types import StoredKerasModel
 
 logger = logging.getLogger(__name__)
@@ -116,6 +116,7 @@ class GcsKerasModelStorage:
                 status_code=413,
                 detail=f"File size exceeds {MAX_KERAS_UPLOAD_BYTES // (1024 * 1024)}MB limit",
             )
+        assert_keras_archive_processable(src)
         key = keras_storage_key(model_id, user_id)
         self._ensure_bucket().blob(key).upload_from_filename(str(src), content_type=ct)
         return StoredKerasModel(
@@ -172,6 +173,8 @@ class GcsKerasModelStorage:
                 buf.seek(0)
                 if buf.read(len(KERAS_ARCHIVE_MAGIC)) != KERAS_ARCHIVE_MAGIC:
                     raise HTTPException(status_code=400, detail=NOT_KERAS_DETAIL)
+                buf.seek(0)
+                assert_keras_archive_processable(buf)
                 buf.seek(0)
                 bucket = self._ensure_bucket()
                 blob = bucket.blob(key)

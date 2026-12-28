@@ -455,7 +455,7 @@ function measureNavMark(): DOMRect | null {
 
 function strokeContourField(
   ctx: CanvasRenderingContext2D,
-  segs: number[],
+  segs: ArrayLike<number>,
   w: number,
   h: number,
   cx: number,
@@ -494,8 +494,8 @@ function strokeContourField(
 
 function drawContours(
   ctx: CanvasRenderingContext2D,
-  primary: number[],
-  secondary: number[],
+  primary: ArrayLike<number>,
+  secondary: ArrayLike<number>,
   w: number,
   h: number,
   cx: number,
@@ -746,7 +746,7 @@ export function BrandIntro() {
           markRef.current.style.filter = `blur(${(1 - e) * 10}px)`;
           markRef.current.style.transform = `scale(${0.88 + e * 0.12})`;
           markRef.current.style.clipPath = "none";
-          markRef.current.style.webkitClipPath = "none";
+          markRef.current.style.setProperty("-webkit-clip-path", "none");
         }
         const letters = letterRefs.current;
         for (let i = 0; i < letters.length; i++) {

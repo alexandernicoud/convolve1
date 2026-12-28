@@ -1,11 +1,14 @@
-import { Archive, ArrowRight, FolderPlus, Plus } from "lucide-react";
-import { useMemo, useState, type FormEvent } from "react";
+import { Archive, ArrowRight, ChevronDown, ChevronRight, MoreHorizontal } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import type { ExperimentFolder } from "@/lib/api";
 import { reviewApi } from "@/lib/api";
+import { buildFolderForest, displayCounts, folderPathLabel, type FolderTreeNode } from "@/features/research/laboratory";
 import { useReview } from "../ReviewContext";
 import { formatRelative, int } from "../lib/format";
-import { btn, cx, EmptyState, Panel, surface } from "../components/primitives";
+import { ExperimentCreatePanel, NewExperimentButton, type ExperimentCreationMode } from "../components/ExperimentCreate";
+import { ExperimentDeleteDialog } from "../components/ExperimentDeleteDialog";
+import { btn, btnSm, cx, EmptyState, Panel } from "../components/primitives";
 import { ExperimentDetailView } from "./ExperimentDetailView";
 
 /** Dedicated experiment folder management (membership, notes, lineage). */
@@ -13,6 +16,22 @@ export function ExperimentsView() {
   const { data, names, reload } = useReview();
   const [params, setParams] = useSearchParams();
   const experimentId = params.get("experiment");
+  const createParam = params.get("create");
+  const [createOpen, setCreateOpen] = useState(
+    createParam === "guided" || createParam === "independent" || createParam === "1",
+  );
+  const [createMode, setCreateMode] = useState<ExperimentCreationMode>(
+    createParam === "independent" ? "independent" : "guided",
+  );
+
+  useEffect(() => {
+    if (createParam === "guided" || createParam === "independent" || createParam === "1") {
+      setCreateMode(createParam === "independent" ? "independent" : "guided");
+      setCreateOpen(true);
+    }
+  }, [createParam]);
+
+  const forest = useMemo(() => buildFolderForest(data?.experiments ?? []), [data?.experiments]);
 
   if (!data) return null;
 
@@ -23,6 +42,7 @@ export function ExperimentsView() {
         onBack={() =>
           setParams((p) => {
             p.delete("experiment");
+            p.delete("create");
             p.set("tab", "experiments");
             return p;
           })
@@ -32,55 +52,86 @@ export function ExperimentsView() {
   }
 
   const experiments = (data.experiments ?? []).filter((e) => !e.archived);
+  const roots = experiments.filter((e) => !e.parent_id || !experiments.some((x) => x.id === e.parent_id));
   const archived = (data.experiments ?? []).filter((e) => e.archived);
   const unassigned = data.unassigned ?? { runs: 0, models: 0, datasets: 0, total: 0 };
 
   const openExperiment = (id: string) =>
     setParams((p) => {
+      p.delete("create");
       p.set("tab", "experiments");
       p.set("experiment", id);
       return p;
     });
 
+  const openCreate = (mode: ExperimentCreationMode = "guided") => {
+    setCreateMode(mode);
+    setCreateOpen(true);
+  };
+
+  const closeCreate = () => {
+    setCreateOpen(false);
+    if (params.has("create")) {
+      setParams(
+        (p) => {
+          p.delete("create");
+          return p;
+        },
+        { replace: true },
+      );
+    }
+  };
+
   return (
     <div className="space-y-4">
-      <header className="flex flex-wrap items-end justify-between gap-3">
+      <header
+        data-tour="experiments-header"
+        className="flex flex-wrap items-center justify-between gap-3"
+      >
         <div className="min-w-0">
           <h1 className="text-[18px] font-semibold tracking-tight text-white">Experiments</h1>
           <p className="mt-1 text-[13px] text-white/45">
-            Soft folders for related assets. Membership never copies or deletes files.
+            Hierarchical research workspaces. Membership never copies or deletes files.
           </p>
         </div>
-        <NewExperimentButton
-          onCreated={(id) => {
-            void reload();
-            openExperiment(id);
-          }}
-        />
+        {!createOpen ? <NewExperimentButton onClick={() => openCreate("guided")} /> : null}
       </header>
 
-      <div className="grid gap-4 xl:grid-cols-12">
+      <ExperimentCreatePanel
+        open={createOpen}
+        initialMode={createMode}
+        onClose={closeCreate}
+        onCreated={async (id) => {
+          await reload();
+          openExperiment(id);
+        }}
+      />
+
+      <div data-tour="experiments-workspaces" className="grid gap-4 xl:grid-cols-12">
         <div className="min-w-0 space-y-4 xl:col-span-8">
-          <Panel title={`Folders · ${experiments.length}`} bodyClassName="px-0 pb-1">
+          <Panel title={`Workspaces · ${roots.length} root · ${experiments.length} folders`} bodyClassName="px-0 pb-1">
             {experiments.length === 0 ? (
               <div className="px-5 pb-5">
                 <EmptyState
                   title="No experiments yet"
-                  body="Create a folder, then assign existing runs, models and datasets from Unassigned."
-                  action={
-                    <NewExperimentButton
-                      onCreated={(id) => {
-                        void reload();
-                        openExperiment(id);
-                      }}
-                    />
-                  }
+                  body="Create a guided or independent experiment, then assign existing runs, models and datasets from Unassigned."
+                  action={<NewExperimentButton onClick={() => openCreate("guided")} />}
                 />
               </div>
             ) : (
               <ul>
-                {experiments.map((exp) => (
-                  <ExperimentRow key={exp.id} exp={exp} onOpen={() => openExperiment(exp.id)} />
+                {forest.map((node) => (
+                  <FolderTreeRows
+                    key={node.folder.id}
+                    node={node}
+                    depth={0}
+                    allFolders={data.experiments ?? []}
+                    onOpen={openExperiment}
+                    onDeleted={async (parentId) => {
+                      await reload();
+                      if (parentId) openExperiment(parentId);
+                    }}
+                  />
                 ))}
               </ul>
             )}
@@ -121,111 +172,128 @@ export function ExperimentsView() {
   );
 }
 
-function NewExperimentButton({ onCreated }: { onCreated: (id: string) => void }) {
-  const [open, setOpen] = useState(false);
-  const [name, setName] = useState("");
-  const [description, setDescription] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  const submit = async (e: FormEvent) => {
-    e.preventDefault();
-    setBusy(true);
-    setError(null);
-    try {
-      const row = await reviewApi.createExperiment({
-        name: name.trim() || "Untitled experiment",
-        description: description.trim() || undefined,
-      });
-      setOpen(false);
-      setName("");
-      setDescription("");
-      onCreated(row.id);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not create experiment");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  if (!open) {
-    return (
-      <button type="button" className={cx(btn, "bg-white text-black hover:bg-white/90")} onClick={() => setOpen(true)}>
-        <FolderPlus className="h-4 w-4" />
-        New Experiment
-      </button>
-    );
-  }
-
+function FolderTreeRows({
+  node,
+  depth,
+  allFolders,
+  onOpen,
+  onDeleted,
+}: {
+  node: FolderTreeNode;
+  depth: number;
+  allFolders: ExperimentFolder[];
+  onOpen: (id: string) => void;
+  onDeleted: (parentId: string | null) => void | Promise<void>;
+}) {
+  const [expanded, setExpanded] = useState(depth < 2);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const exp = node.folder;
+  const direct = displayCounts(exp, "direct");
+  const recursive = displayCounts(exp, "recursive");
+  const hasChildren = node.children.length > 0;
   return (
-    <form onSubmit={(e) => void submit(e)} className={cx(surface, "w-full max-w-md space-y-3 border border-white/15 px-4 py-4")}>
-      <div className="flex items-center justify-between">
-        <h2 className="text-[15px] font-medium text-white">New experiment</h2>
-        <button type="button" className="text-[13px] text-white/45 hover:text-white" onClick={() => setOpen(false)}>
-          Cancel
-        </button>
-      </div>
-      <label className="block space-y-1.5">
-        <span className="text-[12.5px] text-white/50">Name</span>
-        <input
-          autoFocus
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-          placeholder="e.g. CR-001 momentum baseline"
-          className="h-9 w-full rounded-lg border border-white/15 bg-black px-3 text-[14px] text-white placeholder:text-white/30 focus:border-white/35 focus:outline-none"
-        />
-      </label>
-      <label className="block space-y-1.5">
-        <span className="text-[12.5px] text-white/50">Description (optional)</span>
-        <textarea
-          value={description}
-          onChange={(e) => setDescription(e.target.value)}
-          rows={2}
-          className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-[13.5px] text-white placeholder:text-white/30 focus:outline-none"
-        />
-      </label>
-      {error ? <p className="text-[13px] text-red-300/80">{error}</p> : null}
-      <button type="submit" disabled={busy} className={cx(btn, "bg-white text-black hover:bg-white/90 disabled:opacity-50")}>
-        <Plus className="h-4 w-4" />
-        {busy ? "Creating…" : "Create experiment"}
-      </button>
-    </form>
-  );
-}
-
-function ExperimentRow({ exp, onOpen }: { exp: ExperimentFolder; onOpen: () => void }) {
-  const c = exp.counts;
-  return (
-    <li>
-      <button
-        type="button"
-        onClick={onOpen}
-        className="group flex w-full items-start gap-4 border-t border-white/[0.06] px-5 py-3.5 text-left transition hover:bg-white/[0.03] focus:outline-none focus-visible:bg-white/[0.05]"
-      >
-        <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-            <span className="text-[15px] font-medium text-white">{exp.name}</span>
-            {(c.active || 0) > 0 ? <span className="text-[12px] text-emerald-300/80">{c.active} active</span> : null}
-            {(c.interrupted || 0) > 0 ? <span className="text-[12px] text-amber-200/75">{c.interrupted} interrupted</span> : null}
+    <>
+      <li>
+        <div
+          className="group flex w-full items-start gap-2 border-t border-white/[0.06] px-5 py-3 text-left transition hover:bg-white/[0.03]"
+          style={{ paddingLeft: `${20 + depth * 16}px` }}
+        >
+          {hasChildren ? (
+            <button
+              type="button"
+              className="mt-1 shrink-0 rounded p-0.5 text-white/45 hover:text-white"
+              aria-expanded={expanded}
+              aria-label={expanded ? "Collapse" : "Expand"}
+              onClick={() => setExpanded((v) => !v)}
+            >
+              {expanded ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
+            </button>
+          ) : (
+            <span className="mt-1 w-5 shrink-0" aria-hidden />
+          )}
+          <button type="button" onClick={() => onOpen(exp.id)} className="min-w-0 flex-1 text-left focus:outline-none">
+            <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+              <span className="text-[15px] font-medium text-white">{exp.name}</span>
+              {hasChildren ? (
+                <span className="text-[12px] text-white/40">{node.children.length} subfolder{node.children.length === 1 ? "" : "s"}</span>
+              ) : null}
+              {(exp.counts.active || 0) > 0 ? <span className="text-[12px] text-emerald-300/80">{exp.counts.active} active</span> : null}
+            </div>
+            {exp.description ? <p className="mt-1 line-clamp-2 text-[13px] text-white/45">{exp.description}</p> : null}
+            <p className="mt-1.5 font-digits text-[12.5px] tabular-nums text-white/40">
+              Direct {direct.total || "empty"}
+              {hasChildren ? ` · Recursive ${recursive.total}` : ""}
+              {direct.datasets ? ` · ${direct.datasets} datasets` : ""}
+              {direct.models ? ` · ${direct.models} models` : ""}
+              {direct.runs ? ` · ${direct.runs} runs` : ""}
+            </p>
+          </button>
+          <div className="relative shrink-0 text-right">
+            <div className="text-[12.5px] text-white/40">{formatRelative(exp.last_activity_at ?? exp.updated_at)}</div>
+            <div className="mt-1 flex items-center justify-end gap-1">
+              <button
+                type="button"
+                className={cx(btnSm, "px-1.5")}
+                aria-label={`Manage ${exp.name}`}
+                aria-expanded={menuOpen}
+                onClick={() => setMenuOpen((v) => !v)}
+              >
+                <MoreHorizontal className="h-4 w-4" />
+              </button>
+              <ArrowRight className="h-4 w-4 text-white/25 group-hover:text-white/70" />
+            </div>
+            {menuOpen ? (
+              <div className="absolute right-0 z-20 mt-1 w-44 rounded-xl border border-[#2E2E2E] bg-[#0D0D0D] p-1.5 shadow-[0_12px_40px_rgba(0,0,0,0.5)]">
+                <button
+                  type="button"
+                  className="flex w-full rounded-lg px-2.5 py-2 text-left text-[13px] text-[#FAFAFA]/80 hover:bg-[#141414]"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onOpen(exp.id);
+                  }}
+                >
+                  Open
+                </button>
+                <button
+                  type="button"
+                  className="flex w-full rounded-lg px-2.5 py-2 text-left text-[13px] text-[#FCA5A5] hover:bg-[#141414]"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    setDeleteOpen(true);
+                  }}
+                >
+                  Delete…
+                </button>
+              </div>
+            ) : null}
           </div>
-          {exp.description ? <p className="mt-1 line-clamp-2 text-[13px] text-white/45">{exp.description}</p> : null}
-          <p className="mt-1.5 font-digits text-[12.5px] tabular-nums text-white/40">
-            {[
-              c.datasets ? `${c.datasets} dataset${c.datasets === 1 ? "" : "s"}` : null,
-              c.training_runs ? `${c.training_runs} training` : null,
-              c.models ? `${c.models} model${c.models === 1 ? "" : "s"}` : null,
-              c.backtests ? `${c.backtests} backtest${c.backtests === 1 ? "" : "s"}` : null,
-            ]
-              .filter(Boolean)
-              .join(" · ") || "Empty"}
-          </p>
         </div>
-        <div className="shrink-0 text-right">
-          <div className="text-[12.5px] text-white/40">{formatRelative(exp.last_activity_at ?? exp.updated_at)}</div>
-          <ArrowRight className="ml-auto mt-2 h-4 w-4 text-white/25 group-hover:text-white/70" />
-        </div>
-      </button>
-    </li>
+      </li>
+      {deleteOpen ? (
+        <ExperimentDeleteDialog
+          folder={exp}
+          allFolders={allFolders}
+          onCancel={() => setDeleteOpen(false)}
+          onDeleted={(parentId) => {
+            setDeleteOpen(false);
+            void onDeleted(parentId);
+          }}
+        />
+      ) : null}
+      {expanded
+        ? node.children.map((child) => (
+            <FolderTreeRows
+              key={child.folder.id}
+              node={child}
+              depth={depth + 1}
+              allFolders={allFolders}
+              onOpen={onOpen}
+              onDeleted={onDeleted}
+            />
+          ))
+        : null}
+    </>
   );
 }
 
@@ -338,12 +406,12 @@ function UnassignedPanel({
           >
             {experiments.map((e) => (
               <option key={e.id} value={e.id}>
-                {e.name}
+                {folderPathLabel(e) || e.name}
               </option>
             ))}
           </select>
           <button type="button" disabled={!assetId || !target || busy} className={btn} onClick={() => void assign()}>
-            Add to experiment
+            Add to folder
           </button>
           {msg ? <p className="text-[12px] text-white/50">{msg}</p> : null}
         </div>

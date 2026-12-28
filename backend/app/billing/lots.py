@@ -118,6 +118,36 @@ def restore(db: Session, charge_key: str, refund_key: str, run_id: Optional[str]
     return expired_back
 
 
+def restore_amount(db: Session, charge_key: str, refund_key: str, run_id: Optional[str], amount: int) -> int:
+    """Return up to ``amount`` credits from a charge to the lots they came from."""
+    left = max(0, int(amount))
+    expired_back = 0
+    if left <= 0:
+        return 0
+    moves = (
+        db.query(CreditLotMove)
+        .filter(CreditLotMove.ledger_key == charge_key, CreditLotMove.delta < 0)
+        .all()
+    )
+    for move in reversed(moves):
+        if left <= 0:
+            break
+        lot = db.get(CreditLot, move.lot_id)
+        if lot is None:
+            continue
+        n = min(left, -int(move.delta))
+        if n <= 0:
+            continue
+        db.add(CreditLotMove(lot_id=lot.id, ledger_key=refund_key, run_id=run_id, delta=n))
+        if lot.expired_at is not None:
+            expired_back += n
+        else:
+            lot.credits_remaining += n
+        left -= n
+    db.flush()
+    return expired_back
+
+
 def debit_balance(db: Session, uid: uuid.UUID, amount: int) -> int:
     """Remove up to ``amount`` from the balance without going negative. Returns the amount removed."""
     if amount <= 0:

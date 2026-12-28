@@ -3,6 +3,8 @@
  * The drawer does not fetch, poll, or score anything itself.
  */
 
+import type { AssistantContextRef } from "@/lib/api";
+
 export type AssistanceTool = "trainer" | "generator" | "analysis" | "backtester" | "labeling" | "improve" | "review" | "deploy";
 
 export type AssistancePage = "configuration" | "live" | "completed" | "other";
@@ -72,4 +74,6 @@ export type AssistanceContext = {
   /** Passed checks, collapsed so they do not look like new findings. */
   passed?: AssistanceFinding[];
   recommendations: AssistanceRecommendation[];
+  /** Authoritative typed reference for A2 context-aware assistant retrieval. */
+  researchRef?: AssistantContextRef;
 };

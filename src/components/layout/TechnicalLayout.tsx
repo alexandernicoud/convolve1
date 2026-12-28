@@ -9,7 +9,8 @@ import { getPipelineTitle } from "@/components/layout/pipelineTitle";
 import { SITE_NAME } from "@/lib/seoRoutes";
 import { BetaLimitsNote } from "@/features/beta/BetaUI";
 import { AssistanceDrawer } from "@/features/assistance/AssistanceDrawer";
-import { GuidedHeaderSlots, GuidedNextAction } from "@/features/workspace/guided";
+import { useAssistance } from "@/features/assistance/store";
+import { GuidedHeaderSlots } from "@/features/workspace/guided";
 
 type Props = {
   children: ReactNode;
@@ -27,6 +28,7 @@ export function TechnicalLayout({ children, variant = "scroll" }: Props) {
   const { compactShellTopPx } = useHeaderReveal();
   const pipelineBarTitle = getPipelineTitle(pathname);
   const archive = pathname.startsWith("/archive");
+  const assistantOpen = useAssistance((s) => s.open);
   const toolPageScroll = variant !== "dashboard";
   const showHeader = !(variant === "dashboard" && archive);
 
@@ -44,18 +46,22 @@ export function TechnicalLayout({ children, variant = "scroll" }: Props) {
 
   return (
     <div
-      className="fixed left-0 right-0 z-40 flex max-w-[100vw] flex-col overflow-hidden bg-black font-sans text-white transition-[top,height] duration-200 ease-out"
+      className="fixed left-0 right-0 z-40 flex max-w-[100vw] flex-col overflow-hidden bg-[#050505] font-sans text-white transition-[top,height] duration-200 ease-out"
       style={{
         top: `calc(${compactShellTopPx}px + env(safe-area-inset-top))`,
         height: `calc(100dvh - ${compactShellTopPx}px - env(safe-area-inset-top))`,
       }}
     >
-      <div className="flex min-h-0 min-w-0 flex-1 items-stretch gap-2.5 overflow-hidden px-1.5 pb-[calc(var(--cv-mobile-nav)+0.5rem+env(safe-area-inset-bottom))] pt-0 md:px-2.5 md:pb-2.5">
+      <div className="flex min-h-0 min-w-0 flex-1 items-stretch gap-2.5 overflow-hidden px-1.5 pb-[calc(var(--cv-mobile-nav)+1.25rem+env(safe-area-inset-bottom))] pt-0 md:px-2.5 md:pb-2.5">
         <div className="hidden md:flex">
           <DashboardSidebar />
         </div>
         <MobileNav />
-        <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+        <div
+          className={`flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden transition-[padding-right] duration-200 ease-out ${
+            showHeader && !archive && assistantOpen ? "min-[1440px]:pr-[420px]" : ""
+          }`}
+        >
           {showHeader ? (
             <div className="shrink-0 pb-2 pt-0">
               <DashboardTopBar title={pipelineBarTitle} assistance={!archive} />
@@ -79,7 +85,6 @@ export function TechnicalLayout({ children, variant = "scroll" }: Props) {
               </div>
             )}
           </div>
-          {showHeader && !archive ? <GuidedNextAction /> : null}
         </div>
       </div>
     </div>

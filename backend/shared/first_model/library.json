@@ -1,0 +1,147 @@
+{
+  "version": "first-model-library-v1",
+  "preset": {
+    "id": "beginner-v1",
+    "version": "1",
+    "architecture": "convolve-cnn-compact-v1",
+    "epochs": 12,
+    "batch_size": 16,
+    "image_height": 224,
+    "image_width": 224,
+    "val_split": 0.2,
+    "validation_method": "chronological",
+    "purge_chart_windows": true,
+    "random_seed": 7,
+    "use_standard_config": false,
+    "selection_metric": "val_loss",
+    "early_stopping": { "enabled": true, "patience": 4, "min_delta": 0.0, "monitor": "val_loss" }
+  },
+  "generator": {
+    "timeframe": "1d",
+    "lookback_unit": "months",
+    "lookback_count": 6,
+    "horizon_bars": 7,
+    "take_profit_fraction": 0.02,
+    "stop_loss_fraction": 0.01,
+    "image_dimension": 224,
+    "use_candles": true,
+    "balance_mode": "keep_all",
+    "volume_mode": "by_period",
+    "end_offset": 0,
+    "indicators": [],
+    "label_method": "tp_first_else_zero_v2",
+    "notes": "Chart defaults match the Generator UI. balance_mode is keep_all so chronological year subsets remain well-defined; do not apply global match_minority on the master dataset."
+  },
+  "instruments": [
+    {
+      "ticker": "AAPL",
+      "name": "Apple",
+      "market_max_years": 40,
+      "ready": false,
+      "dataset_id": null,
+      "coverage_start": "1980-12-12",
+      "coverage_end": "2026-12-08",
+      "years_ready": [],
+      "notes": "OHLCV cache provisioned. Prepared chart images required before enabling training."
+    },
+    {
+      "ticker": "MSFT",
+      "name": "Microsoft",
+      "market_max_years": 40,
+      "ready": false,
+      "dataset_id": null,
+      "coverage_start": "1986-03-13",
+      "coverage_end": "2026-12-08",
+      "years_ready": [],
+      "notes": "OHLCV cache provisioned. Prepared chart images required before enabling training."
+    },
+    {
+      "ticker": "NVDA",
+      "name": "NVIDIA",
+      "market_max_years": 27,
+      "ready": false,
+      "dataset_id": null,
+      "coverage_start": "1999-01-22",
+      "coverage_end": "2026-12-08",
+      "years_ready": [],
+      "notes": "OHLCV cache provisioned. Prepared chart images required before enabling training."
+    },
+    {
+      "ticker": "AMZN",
+      "name": "Amazon",
+      "market_max_years": 29,
+      "ready": false,
+      "dataset_id": null,
+      "coverage_start": "1997-05-15",
+      "coverage_end": "2026-12-08",
+      "years_ready": [],
+      "notes": "OHLCV cache provisioned. Prepared chart images required before enabling training."
+    },
+    {
+      "ticker": "GOOGL",
+      "name": "Alphabet",
+      "market_max_years": 22,
+      "ready": false,
+      "dataset_id": null,
+      "coverage_start": "2004-08-19",
+      "coverage_end": "2026-12-08",
+      "years_ready": [],
+      "notes": "OHLCV cache provisioned. Prepared chart images required before enabling training."
+    },
+    {
+      "ticker": "META",
+      "name": "Meta",
+      "market_max_years": 14,
+      "ready": false,
+      "dataset_id": null,
+      "coverage_start": "2012-05-18",
+      "coverage_end": "2026-12-08",
+      "years_ready": [],
+      "notes": "OHLCV cache provisioned. Prepared chart images required before enabling training."
+    },
+    {
+      "ticker": "TSLA",
+      "name": "Tesla",
+      "market_max_years": 16,
+      "ready": false,
+      "dataset_id": null,
+      "coverage_start": "2010-06-29",
+      "coverage_end": "2026-12-08",
+      "years_ready": [],
+      "notes": "OHLCV cache provisioned. Prepared chart images required before enabling training."
+    },
+    {
+      "ticker": "AMD",
+      "name": "AMD",
+      "market_max_years": 40,
+      "ready": false,
+      "dataset_id": null,
+      "coverage_start": "1980-03-17",
+      "coverage_end": "2026-12-08",
+      "years_ready": [],
+      "notes": "OHLCV cache provisioned. Prepared chart images required before enabling training."
+    },
+    {
+      "ticker": "JPM",
+      "name": "JPMorgan",
+      "market_max_years": 40,
+      "ready": false,
+      "dataset_id": null,
+      "coverage_start": "1980-03-17",
+      "coverage_end": "2026-12-08",
+      "years_ready": [],
+      "notes": "OHLCV cache provisioned. Prepared chart images required before enabling training."
+    },
+    {
+      "ticker": "COST",
+      "name": "Costco",
+      "market_max_years": 40,
+      "ready": false,
+      "dataset_id": null,
+      "coverage_start": "1986-07-09",
+      "coverage_end": "2026-12-08",
+      "years_ready": [],
+      "notes": "OHLCV cache provisioned. Prepared chart images required before enabling training."
+    }
+  ]
+}

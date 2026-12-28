@@ -12,22 +12,22 @@ const STATUS_TEXT: Record<FoundingDiscountState["status"], string> = {
 };
 
 /** Account, Plan: founding member offer and the questionnaire bonus, as the server records them. */
-export function BetaBenefitsCard({ freeBeta }: { freeBeta: boolean }) {
+export function BetaBenefitsCard({ closedBeta }: { closedBeta: boolean }) {
   const founding = useApi<FoundingDiscountState>("/api/rewards/founding-discount");
   const feedback = useApi<FeedbackStatus>("/api/feedback");
   const f = founding.data;
   const reward = feedback.data?.reward;
-  if (!freeBeta && (!f || f.status === "not_eligible") && !reward) return null;
+  if (!closedBeta && (!f || f.status === "not_eligible") && !reward) return null;
   return (
     <Card
-      title={freeBeta ? "Free public beta" : "Beta benefits"}
+      title={closedBeta ? "Closed beta" : "Beta benefits"}
       description={
-        freeBeta
-          ? "Convolve is free during the public beta. No subscription required. No automatic charges."
+        closedBeta
+          ? "Admitted accounts use the one-time beta credit allowance. Paid checkout stays disabled. No automatic charges."
           : undefined
       }
       action={
-        freeBeta ? (
+        closedBeta ? (
           <Link to={BETA_LIMITS_HREF} className="shrink-0 text-sm text-white/55 underline-offset-4 hover:text-white hover:underline">
             Beta limits
           </Link>

@@ -13,9 +13,11 @@ import hashlib
 import io
 import json
 import uuid
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Mapping, Optional
 
 from fastapi import HTTPException
+from sqlalchemy import bindparam, inspect, text
 from sqlalchemy.exc import IntegrityError
 
 from app import config
@@ -25,6 +27,16 @@ from app.services.unlimited import is_unlimited
 from app.models import CreditAccount, CreditLot, FeedbackResponse, PipelineRun, Profile
 
 SURVEY_VERSION = "2026-11-01"
+# Separate from the questionnaire version. Stored only when this choice was actually offered.
+CONTACT_DISCLOSURE_VERSION = "2026-12-14"
+CONTACT_PROMPT = "You may contact me about my feedback."
+CONTACT_EXPLANATION = (
+    "If selected, an authorized Convolve administrator may use your account email to discuss your feedback. "
+    "This is optional. It does not change the questionnaire or the credits, and it is not consent to newsletters or promotions."
+)
+PERMISSION_TABLE = "feedback_contact_permissions"
+# Addresses minted by tests or reserved by the specs. Never offered as a real contact.
+_FIXTURE_DOMAINS = frozenset({"test.local", "example.com", "example.org", "example.net", "example.invalid"})
 BONUS_CREDITS = 5
 TEXT_MAX = 2000
 
@@ -266,6 +278,149 @@ def gate(db, uid: uuid.UUID, completed: bool) -> Dict[str, Any]:
     }
 
 
+def permission_schema_ready(db) -> bool:
+    """True only after the contact-permission migration has been applied."""
+    try:
+        return PERMISSION_TABLE in set(inspect(db.bind).get_table_names())
+    except Exception:
+        return False
+
+
+def usable_contact_email(email: Optional[str]) -> Optional[str]:
+    """A single ordinary address. Fixture and reserved domains are not contact opportunities."""
+    if not isinstance(email, str):
+        return None
+    address = email.strip()
+    if not address or any(c in address for c in "\r\n\t ,;<>\"'") or address.count("@") != 1:
+        return None
+    local, domain = address.split("@")
+    if not local or "." not in domain or domain.lower() in _FIXTURE_DOMAINS:
+        return None
+    return address
+
+
+def describe_contact(
+    *,
+    recorded: bool,
+    permitted: bool = False,
+    granted_at: Any = None,
+    disclosure_version: Optional[str] = None,
+    profile_exists: bool = False,
+    email: Optional[str] = None,
+) -> Dict[str, Any]:
+    """What an administrator may see. An address is returned only for an explicit grant."""
+    view: Dict[str, Any] = {"granted_at": None, "disclosure_version": None, "email": None}
+    if not recorded:
+        view["status"] = "historical"
+        return view
+    view["disclosure_version"] = disclosure_version
+    if not permitted:
+        view["status"] = "not_granted"
+        return view
+    view["granted_at"] = _iso(granted_at)
+    if not profile_exists:
+        view["status"] = "account_unavailable"
+        return view
+    usable = usable_contact_email(email)
+    if usable is None:
+        view["status"] = "granted_unavailable"
+        return view
+    view["status"] = "granted"
+    view["email"] = usable
+    return view
+
+
+def _iso(value: Any) -> Optional[str]:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value.isoformat()
+    return str(value)
+
+
+def _as_bool(value: Any) -> bool:
+    if isinstance(value, str):
+        return value.strip().lower() in {"1", "true", "t", "yes"}
+    return value is True or value == 1
+
+
+def _load_permissions(db, user_ids: List[uuid.UUID]) -> Dict[str, Mapping[str, Any]]:
+    if not user_ids or not permission_schema_ready(db):
+        return {}
+    stmt = text(
+        "SELECT user_id, permitted, permitted_at, disclosure_version "
+        f"FROM {PERMISSION_TABLE} WHERE user_id IN :ids"
+    ).bindparams(bindparam("ids", expanding=True))
+    found: Dict[str, Mapping[str, Any]] = {}
+    for row in db.execute(stmt, {"ids": [str(u) for u in user_ids]}).mappings():
+        found[str(row["user_id"])] = row
+    return found
+
+
+def _record_permission(db, uid: uuid.UUID, permitted: bool) -> None:
+    db.execute(
+        text(
+            f"INSERT INTO {PERMISSION_TABLE} (user_id, permitted, permitted_at, disclosure_version) "
+            "VALUES (:user_id, :permitted, :permitted_at, :disclosure_version)"
+        ),
+        {
+            "user_id": str(uid),
+            "permitted": bool(permitted),
+            "permitted_at": datetime.now(timezone.utc) if permitted else None,
+            "disclosure_version": CONTACT_DISCLOSURE_VERSION,
+        },
+    )
+
+
+def delete_contact_permission(db, uid: uuid.UUID) -> int:
+    """Drop a stored choice when the account's feedback is deleted. No-op before the migration."""
+    if not permission_schema_ready(db):
+        return 0
+    result = db.execute(text(f"DELETE FROM {PERMISSION_TABLE} WHERE user_id = :user_id"), {"user_id": str(uid)})
+    return int(result.rowcount or 0)
+
+
+def _follow_up(db, uid: uuid.UUID, completed: bool) -> Dict[str, Any]:
+    """The signed-in author's own choice. Never includes an email address."""
+    ready = permission_schema_ready(db)
+    granted: Optional[bool] = None
+    if ready and completed:
+        row = _load_permissions(db, [uid]).get(str(uid))
+        if row is not None:
+            granted = _as_bool(row["permitted"])
+    out: Dict[str, Any] = {"available": ready, "granted": granted}
+    if ready:
+        out["prompt"] = CONTACT_PROMPT
+        out["explanation"] = CONTACT_EXPLANATION
+        out["disclosure_version"] = CONTACT_DISCLOSURE_VERSION
+    return out
+
+
+def _admin_contacts(db, rows: List[FeedbackResponse]) -> Dict[str, Dict[str, Any]]:
+    """Permission state for an admin page. Profile email is read only for an explicit grant."""
+    perms = _load_permissions(db, [r.user_id for r in rows])
+    granted_ids = [r.user_id for r in rows if (perm := perms.get(str(r.user_id))) is not None and _as_bool(perm["permitted"])]
+    profiles = {
+        p.id: p for p in (db.query(Profile).filter(Profile.id.in_(granted_ids)).all() if granted_ids else [])
+    }
+    views: Dict[str, Dict[str, Any]] = {}
+    for row in rows:
+        perm = perms.get(str(row.user_id))
+        if perm is None:
+            views[str(row.user_id)] = describe_contact(recorded=False)
+            continue
+        profile = profiles.get(row.user_id)
+        views[str(row.user_id)] = describe_contact(
+            recorded=True,
+            permitted=_as_bool(perm["permitted"]),
+            granted_at=perm["permitted_at"],
+            disclosure_version=perm["disclosure_version"],
+            profile_exists=profile is not None,
+            email=getattr(profile, "email", None),
+        )
+    return views
+
+
 def status(user_id: str) -> Dict[str, Any]:
     uid = uuid.UUID(user_id)
     db = SessionLocal()
@@ -277,6 +432,7 @@ def status(user_id: str) -> Dict[str, Any]:
             "credits_granted": row.credits_granted if row is not None else 0,
             "reward": _reward(db, uid),
             "gate": gate(db, uid, row is not None),
+            "contact_follow_up": _follow_up(db, uid, row is not None),
             **definition(),
         }
     finally:
@@ -309,10 +465,17 @@ def check_gate(user_id: Optional[str], tool: str) -> None:
         })
 
 
-def submit(user_id: str, answers: Mapping[str, Any]) -> Dict[str, Any]:
+def submit(user_id: str, answers: Mapping[str, Any], *, contact_permission: bool = False) -> Dict[str, Any]:
+    """One grant per account. Contact permission is recorded only when its table exists.
+
+    A checked box cannot be stored before that migration. The questionnaire and its credits
+    still complete, and the response says the permission was not recorded.
+    """
     clean = validate(answers)
+    permitted = bool(contact_permission)
     uid = uuid.UUID(user_id)
     db = SessionLocal()
+    recorded = False
     try:
         if db.get(Profile, uid) is None:
             raise HTTPException(status_code=401, detail="Not authenticated")
@@ -325,6 +488,9 @@ def submit(user_id: str, answers: Mapping[str, Any]) -> Dict[str, Any]:
         db.add(FeedbackResponse(user_id=uid, survey_version=SURVEY_VERSION, answers_json=json.dumps(clean),
                                 credits_granted=BONUS_CREDITS))
         db.flush()
+        if permission_schema_ready(db):
+            _record_permission(db, uid, permitted)
+            recorded = True
         lot = lots.add_lot(
             db, uid, kind="grant", source_key=f"feedback:{uid}", credits=BONUS_CREDITS, reason="grant",
             note=f"Feedback questionnaire bonus: {BONUS_CREDITS} promotional credits (non-refundable)",
@@ -340,7 +506,10 @@ def submit(user_id: str, answers: Mapping[str, Any]) -> Dict[str, Any]:
         raise
     finally:
         db.close()
-    return {"completed": True, "credits_granted": BONUS_CREDITS}
+    result = {"completed": True, "credits_granted": BONUS_CREDITS}
+    if permitted and not recorded:
+        result["contact_permission"] = "unavailable"
+    return result
 
 
 def _already() -> HTTPException:
@@ -354,12 +523,13 @@ def _respondent(uid: uuid.UUID) -> str:
 
 
 def admin_list(limit: int = 200, offset: int = 0) -> Dict[str, Any]:
-    """Answers without names, emails or account ids (data minimisation)."""
+    """Answers for an administrator. An email is included only when that response granted contact."""
     db = SessionLocal()
     try:
         q = db.query(FeedbackResponse)
         total = q.count()
         rows = q.order_by(FeedbackResponse.created_at.desc()).offset(offset).limit(limit).all()
+        contacts = _admin_contacts(db, rows)
         return {
             "total": total,
             "questions": definition()["questions"],
@@ -367,7 +537,8 @@ def admin_list(limit: int = 200, offset: int = 0) -> Dict[str, Any]:
             "responses": [
                 {"respondent": _respondent(r.user_id), "survey_version": r.survey_version,
                  "answers": json.loads(r.answers_json), "credits_granted": r.credits_granted,
-                 "created_at": r.created_at.isoformat() if r.created_at else None}
+                 "created_at": r.created_at.isoformat() if r.created_at else None,
+                 "contact": contacts[str(r.user_id)]}
                 for r in rows
             ],
         }
@@ -389,11 +560,12 @@ def admin_csv() -> str:
     ids = [q["id"] for q in data["questions"]]
     buf = io.StringIO()
     writer = csv.writer(buf)
-    writer.writerow(["respondent", "submitted_at", "survey_version", *ids])
+    writer.writerow(["respondent", "submitted_at", "survey_version", *ids, "contact_status", "contact_email"])
     for r in data["responses"]:
         if r["survey_version"] != SURVEY_VERSION:
             continue
         answers = r["answers"]
+        contact = r.get("contact") or {}
 
         def label(i: str) -> Any:
             v = answers.get(i, "")
@@ -401,7 +573,10 @@ def admin_csv() -> str:
                 return "; ".join(labels[i].get(x, x) for x in v)
             return labels[i].get(v, v) if isinstance(v, str) else v
 
-        writer.writerow([r["respondent"], r["created_at"], r["survey_version"], *[_cell(label(i)) for i in ids]])
+        writer.writerow([
+            r["respondent"], r["created_at"], r["survey_version"], *[_cell(label(i)) for i in ids],
+            contact.get("status") or "historical", _cell(contact.get("email") or ""),
+        ])
     return buf.getvalue()
 
 
@@ -409,5 +584,14 @@ def export_for(db, uid: uuid.UUID) -> Optional[Dict[str, Any]]:
     row = db.query(FeedbackResponse).filter(FeedbackResponse.user_id == uid).first()
     if row is None:
         return None
-    return {"survey_version": row.survey_version, "answers": json.loads(row.answers_json),
-            "credits_granted": row.credits_granted, "created_at": row.created_at.isoformat() if row.created_at else None}
+    perm = _load_permissions(db, [uid]).get(str(uid)) if permission_schema_ready(db) else None
+    return {
+        "survey_version": row.survey_version,
+        "answers": json.loads(row.answers_json),
+        "credits_granted": row.credits_granted,
+        "created_at": row.created_at.isoformat() if row.created_at else None,
+        # The author's own record of the choice. The account email is already in the profile export.
+        "contact_permission": None if perm is None else _as_bool(perm["permitted"]),
+        "contact_permission_at": _iso(perm["permitted_at"]) if perm else None,
+        "contact_disclosure_version": perm["disclosure_version"] if perm else None,
+    }

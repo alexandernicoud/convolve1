@@ -14,6 +14,7 @@ export type OverviewRecord = {
 };
 
 const EMPTY: OverviewRecord = { accountId: null, data: null, error: null, loading: false };
+const OVERVIEW_TIMEOUT_MS = 20_000;
 
 let record: OverviewRecord = EMPTY;
 let flight: Promise<void> | null = null;
@@ -40,21 +41,25 @@ async function load(accountId: string, force: boolean): Promise<void> {
   const previous = record.accountId === accountId ? record.data : null;
   record = { accountId, data: previous, error: null, loading: true };
   emit();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), OVERVIEW_TIMEOUT_MS);
   const run = (async () => {
     try {
-      const data = await reviewApi.getOverview();
+      const data = await reviewApi.getOverview(controller.signal);
       if (flightAccount !== accountId || !sessionOwns(stamp)) return;
       record = { accountId, data, error: null, loading: false };
     } catch (error) {
       if (flightAccount !== accountId || !sessionOwns(stamp)) return;
+      const timedOut = error instanceof DOMException && error.name === "AbortError";
       record = {
         accountId,
         data: record.accountId === accountId ? record.data : null,
-        error: error instanceof Error ? error.message : "Overview could not be loaded",
+        error: timedOut ? "Recorded research took too long to respond." : error instanceof Error ? error.message : "Overview could not be loaded",
         loading: false,
       };
     } finally {
-      if (flightAccount === accountId) {
+      clearTimeout(timer);
+      if (flight === run) {
         flight = null;
         flightAccount = null;
         emit();

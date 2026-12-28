@@ -1,18 +1,18 @@
-"""CNN training in a dedicated Cloud Run Job.
+"""CNN training outside the API request path (Cloud Run Job or local detached process).
 
 The API records the run (status queued) with everything the worker needs in
-pipeline_runs.extra_json["trainer_job"], then starts one job execution whose only
+pipeline_runs.extra_json["trainer_job"], then starts one execution whose only
 input is CONVOLVE_RUN_ID. The worker claims the row, restores the dataset from the
-artifact store, runs the unchanged trainer, and reports progress to the same row.
-Succeeded is written only after publish_completed_run has stored the model.
+artifact store (or local disk), runs the unchanged trainer, and reports progress
+to the same row. Succeeded is written only after publish_completed_run has stored the model.
 
 Queue: a run over the concurrency limits waits as status queued with worker_id
 "job/waiting" and no execution. pump_queue() starts waiting runs oldest first as capacity
 frees up; flipping waiting -> pending is a conditional UPDATE, so a run is dispatched once.
 
-Checkpoints: the worker saves one after every epoch and uploads it under
-checkpoints/{user}/{run}/. A retried attempt of the same execution, or a resume the user asks
-for after a failure, continues from it. The trainer refuses checkpoints of another run, user or
+Checkpoints: the worker saves one after every epoch under runs/<id>/checkpoint/ (and, in
+cloud mode, also records URIs for optional remote restore). A retried attempt or a user
+resume continues from it. The trainer refuses checkpoints of another run, user or
 experiment configuration.
 """
 
@@ -20,13 +20,19 @@ from __future__ import annotations
 
 import json
 import logging
-import time
-from typing import Any, Dict, List, Optional, Protocol, Tuple
-
+import os
+import signal
+import socket
+import subprocess
+import sys
 import threading
+import time
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Protocol, Tuple
 
 from app import config as app_config
 from app.config import (
+    APP_PROFILE,
     TRAINER_EXECUTION,
     TRAINER_JOB_NAME,
     TRAINER_JOB_PROJECT,
@@ -81,19 +87,53 @@ _EXTRA_EPOCH_KEYS = (
     "auc",
     "pr_auc",
     "balanced_accuracy",
+    "precision",
+    "recall",
+    "f1",
+    "tp",
+    "tn",
+    "fp",
+    "fn",
+    "positive_predictions",
+    "positive_rate",
     "val_auc",
     "val_pr_auc",
     "val_balanced_accuracy",
     "val_precision",
     "val_recall",
     "val_f1",
+    "val_tp",
+    "val_tn",
+    "val_fp",
+    "val_fn",
+    "val_positive_predictions",
+    "val_positive_rate",
     "learning_rate",
+    "val_asv",
+    "val_asv_gross",
+    "val_signal_return_gross",
+    "val_signal_return_net",
+    "val_signal_costs",
+    "val_positive_signals",
+    "val_econ_positive_signals",
+    "val_econ_negative_signals",
+    "val_econ_breakeven_signals",
+    "val_signal_tp",
+    "val_signal_sl",
+    "val_signal_timeout",
+    "val_asf",
+    "val_nse",
+    "val_incremental_asv",
 )
 _RUN_API = "https://run.googleapis.com/v2"
 
 
 def job_mode_enabled() -> bool:
-    return TRAINER_EXECUTION == "cloud_run_job"
+    return TRAINER_EXECUTION in ("cloud_run_job", "local_process")
+
+
+def local_process_mode() -> bool:
+    return TRAINER_EXECUTION == "local_process"
 
 
 # --- Dispatch -------------------------------------------------------------------
@@ -104,10 +144,116 @@ class JobDispatcher(Protocol):
         """Start one execution for run_id. Return the execution resource name."""
 
     def cancel(self, execution: str) -> None:
-        """Ask Cloud Run to stop the execution."""
+        """Ask the worker host to stop the execution."""
 
     def finished(self, execution: str) -> Optional[bool]:
         """True when the execution has ended, False when still active, None if unknown."""
+
+
+_BACKEND_DIR = Path(__file__).resolve().parents[2]
+_TRAIN_WORKER_MARKER = "app.jobs.train_worker"
+
+
+class LocalProcessDispatcher:
+    """One detached ``train_worker`` process per run on this machine.
+
+    Survives API restart and uvicorn --reload (new session). Execution id is
+    ``local/<host>/<pid>``. ``finished`` checks both PID liveness and command line so a
+    recycled PID is not mistaken for the original worker.
+    """
+
+    def __init__(self) -> None:
+        self._children: Dict[int, subprocess.Popen] = {}
+        self._lock = threading.Lock()
+
+    def run(self, run_id: str) -> str:
+        from app.paths import runs_root
+
+        log_dir = runs_root() / "_worker_logs"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        env = dict(os.environ)
+        env[RUN_ID_ENV] = run_id
+        env.setdefault("APP_MODE", "job")
+        nice = int(getattr(app_config, "RESEARCH_WORKER_NICE", 10) or 10)
+
+        def _lower_priority() -> None:
+            current = os.nice(0)
+            if nice > current:
+                os.nice(nice - current)
+
+        with open(log_dir / f"trainer_{run_id}.log", "ab") as log:
+            proc = subprocess.Popen(
+                [sys.executable, "-m", "app.jobs.train_worker", run_id],
+                cwd=str(_BACKEND_DIR),
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+                preexec_fn=_lower_priority,
+            )
+        with self._lock:
+            self._children[proc.pid] = proc
+        return f"local/{socket.gethostname()}/{proc.pid}"
+
+    def _pid(self, execution: str) -> Optional[int]:
+        parts = str(execution).split("/")
+        if len(parts) != 3 or parts[0] != "local" or parts[1] != socket.gethostname():
+            return None
+        try:
+            return int(parts[2])
+        except ValueError:
+            return None
+
+    def _cmdline_is_ours(self, pid: int) -> bool:
+        try:
+            out = subprocess.run(
+                ["ps", "-o", "command=", "-p", str(pid)],
+                capture_output=True,
+                text=True,
+                timeout=5,
+            ).stdout
+        except Exception:
+            return False
+        return _TRAIN_WORKER_MARKER in (out or "")
+
+    def cancel(self, execution: str) -> None:
+        pid = self._pid(execution)
+        if pid is None:
+            return
+        try:
+            os.killpg(pid, signal.SIGTERM)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+    def finished(self, execution: str) -> Optional[bool]:
+        pid = self._pid(execution)
+        if pid is None:
+            # Another host's local execution — unknown here.
+            if str(execution).startswith("local/"):
+                return None
+            return None
+        with self._lock:
+            child = self._children.get(pid)
+            if child is not None:
+                if child.poll() is None:
+                    return False if self._cmdline_is_ours(pid) else True
+                self._children.pop(pid, None)
+                return True
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        except PermissionError:
+            return False
+        # PID exists: confirm it is still our worker (OS may reuse PIDs).
+        return False if self._cmdline_is_ours(pid) else True
+
+    def reap(self) -> None:
+        with self._lock:
+            for pid, child in list(self._children.items()):
+                if child.poll() is not None:
+                    self._children.pop(pid, None)
 
 
 def _authorized_session():
@@ -243,6 +389,8 @@ def gpu_enabled() -> bool:
 def get_dispatcher(accelerator: str = "cpu") -> JobDispatcher:
     if accelerator not in _dispatchers:
         if accelerator == "gpu":
+            if local_process_mode():
+                raise RuntimeError("GPU training is not available with TRAINER_EXECUTION=local_process")
             if not gpu_enabled():
                 raise RuntimeError("GPU training is not configured (TRAINER_GPU_EXECUTION, TRAINER_GPU_REGION)")
             if app_config.TRAINER_GPU_EXECUTION == "batch":
@@ -253,6 +401,8 @@ def get_dispatcher(accelerator: str = "cpu") -> JobDispatcher:
                 _dispatchers["gpu"] = CloudRunJobsDispatcher(
                     TRAINER_JOB_PROJECT, app_config.TRAINER_GPU_REGION, app_config.TRAINER_GPU_JOB_NAME
                 )
+        elif local_process_mode():
+            _dispatchers["cpu"] = LocalProcessDispatcher()
         else:
             _dispatchers["cpu"] = CloudRunJobsDispatcher(TRAINER_JOB_PROJECT, TRAINER_JOB_REGION, TRAINER_JOB_NAME)
     return _dispatchers[accelerator]
@@ -292,8 +442,12 @@ def save_job_payload(
             "accelerator": accelerator,
             "requested_at": time.time(),
         }
+        # Durable intent: WAITING until pump_queue claims PENDING for dispatch.
+        # PENDING before submit made a crash look "dispatched" without an execution.
         row.extra_json = json.dumps(extra)
-        row.worker_id = PENDING
+        row.worker_id = WAITING
+        row.stage = "queued"
+        row.message = "Waiting in the training queue"
         db.add(row)
         db.commit()
     except Exception:
@@ -349,6 +503,10 @@ def _user_limits(db, user_id: str) -> Dict[str, int]:
 
 def _capacity_blocker(db, user_id: str, accelerator: str = "cpu") -> Optional[str]:
     """None when one more job may start for user_id, else why not ("global", "gpu" or "user")."""
+    from app.services import beta_policy
+
+    if beta_policy.tensorflow_execution_blocked(db):
+        return "global"
     global_cap = app_config.TRAINER_MAX_ACTIVE_JOBS
     if global_cap and _active_filter(db.query(PipelineRun)).count() >= global_cap:
         return "global"
@@ -551,36 +709,50 @@ def queue_message(status: Dict[str, Any]) -> str:
 
 
 def store_checkpoint(run_id: str, user_id: str, ckpt_dir, state: Dict[str, Any]) -> None:
-    """Upload the checkpoint files (state.json last) and record where they are."""
-    from pathlib import Path
-
+    """Record checkpoint files. Local profile keeps them on disk; cloud also stores remote URIs."""
     from app.paths import canonical_user_id
     from app.services.durable_outputs import get_artifact_store
     from runners.trainer_checkpoint import checkpoint_files
 
-    store = get_artifact_store()
-    uid = canonical_user_id(user_id)
+    root = Path(ckpt_dir)
     files = []
-    for path in checkpoint_files(Path(ckpt_dir), state):
-        uri = store.put_file(f"checkpoints/{uid}/{run_id}/{path.name}", path)
-        files.append({"rel": path.name, "uri": uri})
+    # Local disk is already authoritative under run_dir/checkpoint/; record file URIs for the registry.
+    if APP_PROFILE == "local" or local_process_mode():
+        for path in checkpoint_files(root, state):
+            files.append({"rel": path.name, "uri": path.resolve().as_uri()})
+    else:
+        store = get_artifact_store()
+        uid = canonical_user_id(user_id)
+        for path in checkpoint_files(root, state):
+            uri = store.put_file(f"checkpoints/{uid}/{run_id}/{path.name}", path)
+            files.append({"rel": path.name, "uri": uri})
     merge_run_extra(
         run_id,
-        {CHECKPOINT_KEY: {"epochs_completed": state["epochs_completed"], "files": files, "saved_at": time.time()}},
+        {
+            CHECKPOINT_KEY: {
+                "epochs_completed": state["epochs_completed"],
+                "files": files,
+                "saved_at": time.time(),
+                "continuation_mode": state.get("continuation_mode") or "approximate",
+            }
+        },
     )
 
 
 def restore_checkpoint(run_id: str, ckpt_dir) -> Optional[int]:
-    """Download the recorded checkpoint into ckpt_dir. Returns its epoch count, or None."""
-    from pathlib import Path
-
+    """Ensure ckpt_dir holds the latest recovery checkpoint. Returns its epoch count, or None."""
     from app.services.durable_outputs import _safe_rel, get_artifact_store
+    from runners.trainer_checkpoint import load_state
+
+    dest = Path(ckpt_dir)
+    existing = load_state(dest)
+    if existing and existing.get("model_file") and (dest / str(existing["model_file"])).is_file():
+        return int(existing.get("epochs_completed") or 0) or None
 
     row = _load_row(run_id)
     meta = (row or {}).get("extra", {}).get(CHECKPOINT_KEY)
     if not isinstance(meta, dict) or not meta.get("files"):
         return None
-    dest = Path(ckpt_dir)
     store = get_artifact_store()
     try:
         for item in meta["files"]:
@@ -591,22 +763,47 @@ def restore_checkpoint(run_id: str, ckpt_dir) -> Optional[int]:
     return int(meta.get("epochs_completed") or 0) or None
 
 
+def disk_checkpoint_epochs(run_id: str, user_id: Optional[str] = None) -> Optional[int]:
+    """Epochs completed in the on-disk recovery checkpoint, if present and intact."""
+    from app.paths import run_dir_for
+    from runners.trainer_checkpoint import load_state
+
+    state = load_state(run_dir_for(run_id, user_id) / "checkpoint")
+    if not state:
+        return None
+    model = state.get("model_file")
+    if not model or not (run_dir_for(run_id, user_id) / "checkpoint" / str(model)).is_file():
+        return None
+    return int(state.get("epochs_completed") or 0) or None
+
+
 def checkpoint_epochs(row: Dict[str, Any]) -> Optional[int]:
-    """Epochs a resume would continue after, or None. A day of margin before the bucket deletes it."""
+    """Epochs a resume would continue after, or None.
+
+    Prefers the local ``checkpoint/state.json`` (authoritative for MacBook research). Remote
+    registry metadata is used when local files are absent; cloud rows still respect retention.
+    """
+    rid = row.get("id")
+    uid = row.get("user_id")
+    if rid:
+        local = disk_checkpoint_epochs(str(rid), str(uid) if uid else None)
+        if local:
+            return local
     meta = row.get("extra", {}).get(CHECKPOINT_KEY)
-    if not isinstance(meta, dict) or not meta.get("files"):
+    if not isinstance(meta, dict) or not (meta.get("files") or meta.get("epochs_completed")):
         return None
-    max_age = (app_config.TRAINER_CHECKPOINT_RETENTION_DAYS - 1) * 86400
-    if time.time() - float(meta.get("saved_at") or 0) > max_age:
-        return None
+    if APP_PROFILE != "local":
+        max_age = (app_config.TRAINER_CHECKPOINT_RETENTION_DAYS - 1) * 86400
+        if time.time() - float(meta.get("saved_at") or 0) > max_age:
+            return None
     return int(meta.get("epochs_completed") or 0) or None
 
 
 def requeue_for_resume(run_id: str) -> Tuple[bool, str]:
-    """failed/cancelled -> queued with the same immutable payload, to continue from its checkpoint."""
+    """failed/cancelled/interrupted -> queued with the same immutable payload, continuing from checkpoint."""
     row = _load_row(run_id)
     if row is None or not isinstance(row["extra"].get(JOB_KEY), dict):
-        return False, "Only cloud training runs can be resumed"
+        return False, "Only job-mode training runs (local_process or cloud) can be resumed"
     epochs = checkpoint_epochs(row)
     if not epochs:
         return False, "This run has no saved checkpoint to resume from"
@@ -750,7 +947,9 @@ def claim(run_id: str, worker_id: str, retry_of: Optional[str] = None) -> Option
     job = (row or {}).get("extra", {}).get(JOB_KEY)
     if not row or not isinstance(job, dict):
         return None
-    return {"user_id": row["user_id"], "has_checkpoint": CHECKPOINT_KEY in row["extra"], **job}
+    # The pipeline_runs row is the owner. A user_id inside the stored job cannot replace it.
+    stored = {key: value for key, value in job.items() if key != "user_id"}
+    return {"has_checkpoint": CHECKPOINT_KEY in row["extra"], **stored, "user_id": row["user_id"]}
 
 
 def report_progress(run_id: str, phase: str, percent: float, data: Dict[str, Any]) -> None:
@@ -881,6 +1080,185 @@ class DbCancelFlag:
 # --- API side -------------------------------------------------------------------
 
 _last_execution_check: Dict[str, float] = {}
+UNDELIVERED_GRACE_SECONDS = 90
+
+
+def classify_dispatch_state(row: Optional[Dict[str, Any]]) -> str:
+    if row is None:
+        return "unknown"
+    status = row.get("status") or ""
+    if status in TERMINAL_RUN_STATUSES:
+        return "terminal"
+    worker = row.get("worker_id") or ""
+    extra = row.get("extra") if isinstance(row.get("extra"), dict) else {}
+    job = extra.get(JOB_KEY) if isinstance(extra, dict) else None
+    if status == "running":
+        return "running"
+    if not isinstance(job, dict):
+        return "registered_undispatched"
+    if worker == WAITING:
+        return "awaiting_dispatch"
+    if worker == PENDING:
+        return "dispatch_requested"
+    if isinstance(worker, str) and (worker.startswith("job/") or ":" in worker):
+        return "worker_accepted_or_running"
+    return "registered_undispatched"
+
+
+def heal_undelivered() -> Dict[str, int]:
+    """Recover charged queued trainer jobs that never reached durable WAITING."""
+    if not job_mode_enabled():
+        return {"requeued": 0, "failed": 0}
+    now = time.time()
+    requeued = 0
+    to_fail: List[str] = []
+    db = SessionLocal()
+    try:
+        rows = (
+            db.query(PipelineRun)
+            .filter(PipelineRun.tool == "trainer", PipelineRun.status == "queued")
+            .all()
+        )
+        for row in rows:
+            age = now - _dt_to_epoch(row.created_at)
+            if age < UNDELIVERED_GRACE_SECONDS:
+                continue
+            worker = row.worker_id or ""
+            extra = _load_extra(row.extra_json)
+            job = extra.get(JOB_KEY)
+            if worker in (WAITING, PENDING):
+                continue
+            if isinstance(job, dict):
+                extra.setdefault(QUEUE_KEY, {})
+                if "queued_at" not in extra[QUEUE_KEY]:
+                    extra[QUEUE_KEY]["queued_at"] = time.time()
+                row.extra_json = json.dumps(extra)
+                row.worker_id = WAITING
+                row.stage = "queued"
+                row.message = "Waiting in the training queue"
+                db.add(row)
+                requeued += 1
+            else:
+                to_fail.append(row.id)
+        if requeued:
+            db.commit()
+        else:
+            db.rollback()
+    except Exception:
+        db.rollback()
+        logger.exception("Trainer undelivered heal failed")
+        return {"requeued": 0, "failed": 0}
+    finally:
+        db.close()
+    failed = 0
+    for rid in to_fail:
+        if update_pipeline_run_state(
+            rid,
+            status="failed",
+            progress=0.0,
+            stage="error",
+            message="Training was registered but never reached the training worker queue.",
+        ):
+            failed += 1
+    if requeued:
+        try:
+            pump_queue()
+        except Exception:
+            logger.exception("Trainer pump after undelivered heal failed")
+    return {"requeued": requeued, "failed": failed}
+
+
+def attempt_safe_redispatch(run_id: str, user_id: str) -> Dict[str, Any]:
+    """Account-scoped exclusive requeue of a confirmed undispatched trainer job. Never charges."""
+    out: Dict[str, Any] = {
+        "ok": False,
+        "run_id": run_id,
+        "dispatch_state": "unknown",
+        "message": "Recovery is not available for this run.",
+    }
+    if not job_mode_enabled():
+        out["message"] = "Trainer job mode is not active on this instance."
+        return out
+    db = SessionLocal()
+    try:
+        row = db.get(PipelineRun, run_id)
+        if row is None or str(row.user_id) != str(user_id):
+            out["message"] = "Run not found for this account."
+            return out
+        extra = _load_extra(row.extra_json)
+        job = extra.get(JOB_KEY)
+        state = classify_dispatch_state({"status": row.status, "worker_id": row.worker_id, "extra": extra})
+        out["dispatch_state"] = state
+        if row.status in TERMINAL_RUN_STATUSES:
+            out["message"] = "This computation already ended; reconnect to its recorded outcome."
+            return out
+        if row.status == "running":
+            out["ok"] = True
+            out["message"] = "Execution is already running; reconnect instead of redispatching."
+            return out
+        if not isinstance(job, dict):
+            out["message"] = (
+                "No durable training payload is recorded. Automated redispatch is unsafe; "
+                "contact support if credits were charged."
+            )
+            return out
+        if row.worker_id == PENDING and (job.get("execution") or job.get("dispatched_at")):
+            out["message"] = (
+                "Dispatch was already requested; outcome remains uncertain until reconcile. "
+                "Do not start a new computation."
+            )
+            return out
+        flipped = (
+            db.query(PipelineRun)
+            .filter(
+                PipelineRun.id == run_id,
+                PipelineRun.user_id == row.user_id,
+                PipelineRun.status == "queued",
+                PipelineRun.tool == "trainer",
+            )
+            .update(
+                {
+                    PipelineRun.worker_id: WAITING,
+                    PipelineRun.stage: "queued",
+                    PipelineRun.message: "Waiting in the training queue",
+                },
+                synchronize_session=False,
+            )
+        )
+        if flipped != 1:
+            db.rollback()
+            out["message"] = "Could not claim this run for redispatch; it may have changed."
+            return out
+        extra.setdefault(QUEUE_KEY, {})
+        extra[QUEUE_KEY]["queued_at"] = float(extra[QUEUE_KEY].get("queued_at") or time.time())
+        extra[QUEUE_KEY]["recovery_at"] = time.time()
+        row = db.get(PipelineRun, run_id)
+        if row is not None:
+            row.extra_json = json.dumps(extra)
+            db.add(row)
+        db.commit()
+    except Exception:
+        db.rollback()
+        logger.exception("Safe trainer redispatch failed for %s", run_id)
+        out["message"] = "Redispatch failed unexpectedly."
+        return out
+    finally:
+        db.close()
+    failures: Dict[str, str] = {}
+    started = pump_queue(failures=failures)
+    if run_id in failures:
+        out["ok"] = False
+        out["dispatch_state"] = "dispatch_failure_confirmed"
+        out["message"] = failures[run_id]
+        return out
+    out["ok"] = True
+    out["dispatch_state"] = "awaiting_dispatch" if run_id not in started else "dispatch_requested"
+    out["message"] = (
+        "Original training run requeued for dispatch."
+        if run_id not in started
+        else "Original training run dispatch was requested again."
+    )
+    return out
 
 
 def reconcile_stale(run_id: str, row: Dict[str, Any]) -> Dict[str, Any]:

@@ -88,6 +88,11 @@ export function ImproveAssist({
       topics: TOPICS,
       findings: assistFindings,
       recommendations,
+      researchRef: {
+        tool: "improve",
+        page: "configuration",
+        label: modelName ? `Improve · ${modelName}` : "Improve",
+      },
     };
   }, [findings, modelName, recommendation, variant]);
   useAssistanceContext(context);

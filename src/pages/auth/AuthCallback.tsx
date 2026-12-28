@@ -2,13 +2,14 @@ import { useEffect, useMemo } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { AuthShell } from "@/components/auth/AuthShell";
 import { useAuth } from "@/context/AuthContext";
-import { parseOAuthCallbackError, safeAppPath } from "@/lib/authRedirect";
+import { authContinuation, parseOAuthCallbackError, urlHasAuthCallbackParams } from "@/lib/authRedirect";
+import { markInteractiveAuth } from "@/features/entry/pending";
 
 export default function AuthCallback() {
   const { session, loading } = useAuth();
   const navigate = useNavigate();
   const [params] = useSearchParams();
-  const next = useMemo(() => safeAppPath(params.get("next")), [params]);
+  const next = useMemo(() => authContinuation(params.get("next")), [params]);
   const confirmed = params.get("confirmed") === "1";
   const urlError = parseOAuthCallbackError(
     typeof window === "undefined" ? "" : window.location.search,
@@ -18,6 +19,8 @@ export default function AuthCallback() {
   useEffect(() => {
     if (loading) return;
     if (session) {
+      const arrived = urlHasAuthCallbackParams(window.location.search, window.location.hash);
+      if (arrived && session.user?.id) markInteractiveAuth(session.user.id, next);
       navigate(next, { replace: true });
       return;
     }

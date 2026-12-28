@@ -38,8 +38,8 @@ function EmptyFleet({ p }: { p: FleetPayload }) {
   return (
     <div className="flex min-h-0 flex-1 flex-col justify-center gap-3 overflow-hidden px-1">
       <div className="flex items-start gap-2.5">
-        <span className="mt-[3px] flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full border border-[#8FB3E0]/45">
-          <span className="h-1.5 w-1.5 rounded-full bg-[#8FB3E0]/40" />
+        <span className={cn("mt-[3px] flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full border", skin ? "border-[#A6ECC8]/45" : "border-[#8FB3E0]/45")}>
+          <span className={cn("h-1.5 w-1.5 rounded-full", skin ? "bg-[#A6ECC8]/40" : "bg-[#8FB3E0]/40")} />
         </span>
         <div className="min-w-0">
           <p className="text-[12.5px] font-medium leading-[18px] text-white/85">No bots deployed</p>

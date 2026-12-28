@@ -44,10 +44,6 @@ function PinnedWorkspace() {
   return (
     <div ref={trackRef} className="relative" style={{ height: cinematicLength(180) }}>
       <div className="sticky top-[80px] flex h-[calc(100svh-80px)] flex-col overflow-x-clip">
-        {/*
-          One shared Container for heading + visual — restores the original
-          content margins that Phase 3's full-bleed visual row broke.
-        */}
         <Container className="flex h-full min-h-0 flex-col py-3 lg:py-4">
           <WorkspaceHead />
           <div className="relative mt-5 min-h-0 w-full flex-1 lg:mt-6">

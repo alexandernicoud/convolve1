@@ -79,7 +79,7 @@ export function DatasetsView() {
       cell: (d) => (
         <div className="flex flex-col items-start gap-0.5">
           <KindTag>{d.kind === "unknown" ? "unclassified" : d.kind}</KindTag>
-          <span className="whitespace-nowrap text-[12px] text-white/40">
+          <span className="whitespace-nowrap text-[12px] text-[#FAFAFA]/45">
             {d.representation === "archive"
               ? d.extracted_as?.length
                 ? `ZIP · extracted ×${d.extracted_as.length}`
@@ -95,13 +95,13 @@ export function DatasetsView() {
     },
     {
       id: "market",
-      header: "Market",
+      header: "Asset",
       hideBelow: "2xl",
       sort: (d) => `${d.symbols ?? ""} ${d.timeframe ?? ""}`,
       cell: (d) => (
-        <span className="whitespace-nowrap">
+        <span className="whitespace-nowrap text-[13px] text-[#FAFAFA]">
           <Symbols value={d.symbols} />
-          {d.timeframe ? <span className="ml-1.5 font-mono text-[12.5px] text-white/45">{d.timeframe}</span> : null}
+          {d.timeframe ? <span className="ml-1.5 font-mono text-[12.5px] text-[#FAFAFA]/55">{d.timeframe}</span> : null}
         </span>
       ),
     },
@@ -113,7 +113,7 @@ export function DatasetsView() {
       cell: (d) =>
         d.period_start || d.period_end ? (
           <span
-            className="whitespace-nowrap font-digits text-[13px] text-white/60"
+            className="whitespace-nowrap font-digits text-[13px] text-[#FAFAFA]/70"
             title={d.period_source === "sample_filenames" ? "Estimated from sample chart filenames" : undefined}
           >
             {d.period_source === "sample_filenames" ? "≈ " : ""}
@@ -129,7 +129,7 @@ export function DatasetsView() {
       hideBelow: "2xl",
       cell: (d) => {
         const t = labelingTag(d.take_profit_fraction, d.stop_loss_fraction, d.horizon_bars);
-        return t ? <span className="whitespace-nowrap font-mono text-[13px] text-white/70">{t}</span> : <Missing />;
+        return t ? <span className="whitespace-nowrap font-mono text-[13px] text-[#FAFAFA]/70">{t}</span> : <Missing />;
       },
     },
     { id: "images", header: "Images", align: "right", sort: (d) => d.total_images, cell: (d) => int(d.total_images) },
@@ -164,7 +164,7 @@ export function DatasetsView() {
             .slice(0, 1)
             .map((a) => (
               <Link key={a.to} to={a.to} className={btnSm} title={a.label}>
-                {a.label === "Generator run" ? "Run" : a.label.replace(/ on it$/, "")}
+                {a.primary ? "Train" : a.label === "Open generator result" ? "Result" : a.label}
               </Link>
             ))}
           {d.download_url ? (
@@ -205,7 +205,7 @@ export function DatasetsView() {
         minWidth={1080}
       />
       <p className="mt-3 text-[13px] leading-relaxed text-white/40">
-        A generator ZIP and the image folder extracted from it are listed separately and linked — they are never merged. Labels can be edited on extracted datasets.
+        A generator ZIP and the image folder extracted from it are listed separately and linked — they are never merged. Favorites and experiments use a durable organisation id so archive-only datasets can be organised immediately after generation.
       </p>
     </div>
   );

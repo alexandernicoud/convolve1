@@ -108,22 +108,24 @@ export function datasetHealth(inp: HealthInput): Finding[] {
     }
   }
 
-  // Label frequencies and imbalance.
-  const found = e.label0_found + e.label1_found;
+  // Label frequencies and imbalance (prefer authoritative uncapped natural population when available).
+  const natL1 = e.natural ? e.natural.label1_count : e.label1_found;
+  const natL0 = e.natural ? e.natural.label0_count : e.label0_found;
+  const found = natL0 + natL1;
   if (found > 0) {
-    const r1 = e.label1_found / found;
+    const r1 = natL1 / found;
     const rare = Math.min(r1, 1 - r1);
     if (rare < 0.2) {
       const which = r1 < 0.5 ? "Label 1 (take profit first)" : "Label 0";
       out.push({
         id: "label-rate",
         severity: rare < 0.05 ? "problem" : "warning",
-        title: `${which} is rare: ${fmtPct(rare, 1)} of checked windows`,
-        detail: `Of ${fmtInt(found)} windows with a resolved outcome, ${fmtInt(e.label1_found)} are label 1 and ${fmtInt(e.label0_found)} label 0.`,
+        title: `${which} is rare: ${fmtPct(rare, 1)} of eligible windows`,
+        detail: `Of ${fmtInt(found)} windows with a resolved outcome, ${fmtInt(natL1)} are label 1 and ${fmtInt(natL0)} label 0.`,
         why: "A model can score high accuracy by always predicting the common label. Balancing discards most of the common class; keeping all leaves a skewed training set.",
         measured: [
-          { label: "Label 1 found", value: fmtInt(e.label1_found) },
-          { label: "Label 0 found", value: fmtInt(e.label0_found) },
+          { label: "Label 1 found", value: fmtInt(natL1) },
+          { label: "Label 0 found", value: fmtInt(natL0) },
         ],
         experiment: "Compare a lower take-profit, a wider stop-loss or a longer horizon in the Labeling Optimizer before generating.",
         action: { label: "Adjust take profit / stop loss", target: "takeProfit" },

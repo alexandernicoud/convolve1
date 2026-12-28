@@ -24,8 +24,12 @@ import { PilotSection } from "./PilotSection";
 import { PilotTrainingSection } from "./PilotTrainingSection";
 import { TrainerPilotOverview, TrainerRunActions } from "./TrainerPilotOverview";
 import { ConfigColumns, configPageClass } from "@/features/workspace/layout";
+import { ExperimentContextBar } from "@/features/research/laboratory";
 import { useWideLayout } from "@/features/workspace/responsive";
+import { ComponentErrorBoundary } from "@/features/reliability/ErrorBoundary";
 import { TrainerConfigAssistance } from "./trainerAssistance";
+import { useConfigurationGuidance } from "@/features/workflow/guidance/controller";
+import { FixtureMonitor, usePreviewOffer, useTerminalPreview } from "@/features/workflow/guidance/preview";
 import { useWorkflowPage } from "@/features/workflow/provider";
 
 const jumpTo = (id: string) => document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -323,7 +327,7 @@ function ReviewPanel({ s }: { s: TrainerConfigState }) {
     [
       "Dataset",
       trainingDataset
-        ? `${datasetsById[trainingDataset.dataset_id]?.name || trainingDataset.dataset_id.slice(-8)} · ${fmtInt(trainingDataset.summary.total_images)} charts`
+        ? `${datasetsById[trainingDataset.dataset_id]?.display_name || datasetsById[trainingDataset.dataset_id]?.name || "Selected dataset"} · ${fmtInt(trainingDataset.summary.total_images)} charts`
         : config.folder_name || "—",
     ],
     ["Model file", config.model_name],
@@ -335,7 +339,13 @@ function ReviewPanel({ s }: { s: TrainerConfigState }) {
     [
       "Validation",
       opts.validation_source === "external_dataset"
-        ? `Separate dataset · ${opts.validation_dataset_id ?? "not selected"}`
+        ? `Separate dataset · ${
+            opts.validation_dataset_id
+              ? datasetsById[opts.validation_dataset_id]?.display_name ||
+                datasetsById[opts.validation_dataset_id]?.name ||
+                "Selected validation dataset"
+              : "not selected"
+          }`
         : `${opts.validation_method === "chronological" ? "Most recent period" : "Random sample"} · ${Math.round(effValSplit * 100)}% of training charts`,
     ],
     [
@@ -447,6 +457,54 @@ function TrainerPilot() {
       : { label: "Select or generate a training dataset.", to: "/tools/generator" },
     evidence: null,
   });
+  const datasetKey = s.trainingDataset?.dataset_id || pinnedDataset || "";
+  const validationMethod = s.opts.validation_method;
+  const preview = usePreviewOffer("trainer");
+  const terminalPreview = useTerminalPreview("trainer");
+  useConfigurationGuidance(terminalPreview ?? preview ?? {
+    active: !s.reviewing && !s.activeTrainerRun,
+    items: !datasetKey
+      ? [
+          {
+            id: "trainer.dataset",
+            instrument: "train",
+            contextKey: "none",
+            priority: 1,
+            purpose: "Training needs an existing dataset.",
+            headline: "Select a training dataset",
+            explanation: "Training reads a dataset already in your library. Opening this page does not create one, and it does not choose an architecture.",
+            primaryLabel: "Select a dataset",
+            primaryTarget: "pilot-data",
+          },
+        ]
+      : validationMethod === "random"
+        ? [
+            {
+              id: "trainer.validation",
+              instrument: "train",
+              contextKey: `${datasetKey}:random`,
+              priority: 3,
+              purpose: "Random holdout mixes neighbouring charts.",
+              headline: "Random validation mixes the period",
+              explanation: "This holdout is a random share of the same dataset. Neighbouring charts overlap, so the score reads higher than a later period. It is not an economic result.",
+              primaryLabel: "Review validation",
+              primaryTarget: "[data-help='train-validation-method']",
+            },
+          ]
+        : [
+            {
+              id: "trainer.validation",
+              instrument: "train",
+              contextKey: `${datasetKey}:${validationMethod}`,
+              priority: 4,
+              purpose: "A validation score is not a trading result.",
+              headline: "The validation score is not a trading result",
+              explanation: "The most recent share of this dataset is held out for the validation score. That score does not measure trading profit and does not make the model ready to deploy.",
+              primaryLabel: "Review validation",
+              primaryTarget: "[data-help='train-validation-method']",
+            },
+          ],
+  });
   const {
     activeTrainerRun,
     error,
@@ -461,6 +519,8 @@ function TrainerPilot() {
 
   return (
     <div className={`${configPageClass} font-sans text-[#FAFAFA]`}>
+      {preview ? <FixtureMonitor /> : null}
+      <ExperimentContextBar experimentFolderId={s.experimentFolderId || null} className="mb-3" />
       <div className="shrink-0"><PilotHeader /></div>
       <TrainerConfigAssistance state={s} />
 
@@ -483,7 +543,9 @@ function TrainerPilot() {
         action={<TrainerRunActions s={s} framed={!wide} />}
         main={<div className="space-y-5">
           <MethodologySection s={s} />
-          <PilotDataSection s={s} />
+          <ComponentErrorBoundary label="Training and validation data" resetKey="pilot-data">
+            <PilotDataSection s={s} />
+          </ComponentErrorBoundary>
           <ModelSection s={s} />
           <PilotTrainingSection s={s} />
           <PilotResearchSection s={s} />

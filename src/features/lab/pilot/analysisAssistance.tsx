@@ -148,6 +148,11 @@ export function analysisAssistance(args: {
     topics: TOPICS.filter((topic) => (FOCUS[args.focus] ?? FOCUS.configure).includes(topic.id)),
     findings: args.findings.map((finding) => fromFinding(finding, args.onOpen)),
     recommendations,
+    researchRef: {
+      tool: "analysis",
+      page: args.findings.length ? "completed" : "configuration",
+      label: args.title ? `Analysis · ${args.title}` : "Analysis",
+    },
   };
 }
 

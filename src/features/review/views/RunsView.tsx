@@ -1,5 +1,5 @@
 import { ArrowUpRight, Download } from "lucide-react";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import type { ReviewRun } from "@/lib/api";
 import { AuthorizedDownloadLink } from "@/components/AuthorizedDownloadLink";
@@ -16,12 +16,14 @@ import { useResearchPilot } from "@/features/research/pilotScope";
 import { scopedPath } from "@/features/research/pilotRoutes";
 import { btnSm, Chip, cx, EmptyState, KindTag, Missing, StatusPill } from "../components/primitives";
 import { BacktestsView } from "./BacktestsView";
+import { normalizeRunTool } from "@/features/dashboard/pilot/overviewAnalytics";
 
 const STATUS_FILTERS: { id: string; label: string; match: (s: string) => boolean }[] = [
   { id: "all", label: "Any status", match: () => true },
+  { id: "active", label: "Active", match: (s) => s === "running" || s === "queued" || s === "pending" },
   { id: "running", label: "Running", match: (s) => s === "running" },
-  { id: "queued", label: "Queued", match: (s) => s === "queued" },
-  { id: "completed", label: "Completed", match: (s) => s === "succeeded" },
+  { id: "queued", label: "Queued", match: (s) => s === "queued" || s === "pending" },
+  { id: "completed", label: "Completed", match: (s) => s === "succeeded" || s === "done" },
   { id: "interrupted", label: "Interrupted", match: (s) => s === "interrupted" },
   { id: "failed", label: "Failed", match: (s) => s === "failed" },
   { id: "cancelled", label: "Cancelled", match: (s) => s === "cancelled" },
@@ -29,12 +31,12 @@ const STATUS_FILTERS: { id: string; label: string; match: (s: string) => boolean
 
 const FAMILY_FILTERS: { id: string; label: string; match: (r: ReviewRun) => boolean }[] = [
   { id: "all", label: "All runs", match: () => true },
-  { id: "datasets", label: "Datasets", match: (r) => r.tool === "training-chart-generator" || r.tool === "testdata" },
-  { id: "trainer", label: "Training", match: (r) => r.tool === "trainer" },
-  { id: "models", label: "Models", match: (r) => r.tool === "trainer" && r.status === "succeeded" },
-  { id: "backtester", label: "Backtests", match: (r) => r.tool === "backtester" },
-  { id: "analysis", label: "Analysis", match: (r) => r.tool === "analysis" },
-  { id: "other", label: "Other tools", match: (r) => !["training-chart-generator", "testdata", "trainer", "backtester", "analysis"].includes(r.tool) },
+  { id: "datasets", label: "Datasets", match: (r) => { const t = normalizeRunTool(r); return t === "training-chart-generator" || t === "testdata"; } },
+  { id: "trainer", label: "Training", match: (r) => normalizeRunTool(r) === "trainer" },
+  { id: "models", label: "Models", match: (r) => normalizeRunTool(r) === "trainer" && r.status === "succeeded" },
+  { id: "backtester", label: "Backtests", match: (r) => normalizeRunTool(r) === "backtester" },
+  { id: "analysis", label: "Analysis", match: (r) => normalizeRunTool(r) === "analysis" },
+  { id: "other", label: "Other tools", match: (r) => !["training-chart-generator", "testdata", "trainer", "backtester", "analysis"].includes(normalizeRunTool(r)) },
 ];
 
 const RUN_FAMILIES = [
@@ -58,13 +60,25 @@ export function RunsView() {
   const { data, names, graph, inspect, inspected, patchLabel } = useReview();
   const routeFor = useRunRoute();
   const pilot = useResearchPilot();
-  const allRuns = useMemo(() => data?.runs ?? [], [data]);
-  const runs = useMemo(() => (data ? allRuns.filter((r) => !producedListedAsset(r, data)) : []), [allRuns, data]);
-  const folded = allRuns.length - runs.length;
   const [params] = useSearchParams();
+  const [includeAssetRuns, setIncludeAssetRuns] = useState(() => params.get("scope") === "all");
+  const allRuns = useMemo(() => data?.runs ?? [], [data]);
+  const standaloneRuns = useMemo(
+    () => (data ? allRuns.filter((r) => !producedListedAsset(r, data)) : []),
+    [allRuns, data],
+  );
+  const runs = includeAssetRuns ? allRuns : standaloneRuns;
+  const folded = allRuns.length - standaloneRuns.length;
   const [tool, setTool] = useState(() => params.get("type") ?? "all");
-  const [family, setFamily] = useState("all");
+  const [family, setFamily] = useState(() => params.get("family") ?? "all");
   const [status, setStatus] = useState(() => params.get("status") ?? "all");
+
+  useEffect(() => {
+    setIncludeAssetRuns(params.get("scope") === "all");
+    setTool(params.get("type") ?? "all");
+    setFamily(params.get("family") ?? "all");
+    setStatus(params.get("status") ?? "all");
+  }, [params]);
 
   const hay = useCallback(
     (r: ReviewRun) => {
@@ -102,13 +116,13 @@ export function RunsView() {
     (r: ReviewRun) => {
       const fam = FAMILY_FILTERS.find((f) => f.id === family) ?? FAMILY_FILTERS[0];
       const st = STATUS_FILTERS.find((s) => s.id === status) ?? STATUS_FILTERS[0];
-      const toolOk = tool === "all" || r.tool === tool;
+      const toolOk = tool === "all" || normalizeRunTool(r) === tool;
       return fam.match(r) && st.match(r.status) && toolOk;
     },
     [tool, family, status],
   );
   const f = useLibraryFilter(runs, hay, extra);
-  const tools = useMemo(() => [...new Set(runs.map((r) => r.tool))], [runs]);
+  const tools = useMemo(() => [...new Set(runs.map((r) => normalizeRunTool(r)))], [runs]);
 
   if (runs.length === 0)
     return (
@@ -128,7 +142,7 @@ export function RunsView() {
       <option value="all">All types</option>
       {tools.map((t) => (
         <option key={t} value={t}>
-          {TOOL_LABELS[t] ?? t} ({runs.filter((r) => r.tool === t).length})
+          {TOOL_LABELS[t] ?? t} ({runs.filter((r) => normalizeRunTool(r) === t).length})
         </option>
       ))}
     </select>
@@ -160,7 +174,7 @@ export function RunsView() {
         <div className="max-w-[320px]">
           <AssetTitle refv={{ kind: "run", id: r.id }} archived={r.archived} />
           {r.research?.enabled ? (
-            <div className="mt-0.5 text-[11.5px] text-white/40">
+            <div className="mt-0.5 text-[11.5px] text-[#FAFAFA]/45">
               Research
               {r.research.primary_metric ? ` · ${r.research.primary_metric}` : ""}
               {r.research.checkpoint_count != null ? ` · ${r.research.checkpoint_count} ckpt` : ""}
@@ -182,7 +196,7 @@ export function RunsView() {
             ? `Resume from epoch ${r.recovery.resumable_from_epoch}${r.recovery.continuation_mode === "approximate" ? " (approx.)" : ""}`
             : null;
         return s || recovery ? (
-          <span className={cx("block max-w-[300px] truncate text-[13px]", failed ? "font-mono text-red-200/65" : "font-digits text-white/70")} title={s || recovery || undefined}>
+          <span className={cx("block max-w-[300px] truncate text-[13px]", failed ? "font-mono text-[#FCA5A5]/80" : "font-digits text-[#FAFAFA]/70")} title={s || recovery || undefined}>
             {s || recovery}
           </span>
         ) : (
@@ -197,7 +211,7 @@ export function RunsView() {
       sort: (r) => r.availability ?? "",
       cell: (r) =>
         r.availability ? (
-          <span className="text-[12.5px] text-white/55">{AVAIL_SHORT[r.availability] || r.availability}</span>
+          <span className="text-[12.5px] text-[#FAFAFA]/55">{AVAIL_SHORT[r.availability] || r.availability}</span>
         ) : (
           <Missing />
         ),
@@ -211,10 +225,10 @@ export function RunsView() {
       sort: (r) => (graph.in.get(`run:${r.id}`)?.length ?? 0) + (graph.out.get(`run:${r.id}`)?.length ?? 0),
       cell: (r) => {
         const n = (graph.in.get(`run:${r.id}`)?.length ?? 0) + (graph.out.get(`run:${r.id}`)?.length ?? 0);
-        return n ? n : <Missing />;
+        return n ? <span className="font-digits text-[#FAFAFA]/70">{n}</span> : <Missing />;
       },
     },
-    { id: "started", header: "Started", sort: (r) => r.created_at, cell: (r) => <span className="whitespace-nowrap text-[13px] text-white/55" title={formatDate(r.created_at)}>{formatDate(r.created_at, false)}</span> },
+    { id: "started", header: "Started", sort: (r) => r.created_at, cell: (r) => <span className="whitespace-nowrap text-[13px] text-[#FAFAFA]/55" title={formatDate(r.created_at)}>{formatDate(r.created_at, false)}</span> },
     { id: "duration", header: "Duration", align: "right", sort: (r) => r.duration_s, cell: (r) => formatDuration(r.duration_s) },
     {
       id: "actions",
@@ -237,6 +251,16 @@ export function RunsView() {
   return (
     <div>
       <LibraryToolbar f={f} noun="runs" total={runs.length}>
+        {folded > 0 ? (
+          <Chip
+            active={includeAssetRuns}
+            onClick={() => setIncludeAssetRuns((v) => !v)}
+          >
+            {includeAssetRuns
+              ? `All executions (${allRuns.length})`
+              : `Standalone (${standaloneRuns.length}) · +${folded} asset runs`}
+          </Chip>
+        ) : null}
         {toolSelect}
         <select
           value={family}

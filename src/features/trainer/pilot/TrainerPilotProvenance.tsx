@@ -5,6 +5,7 @@ import { downloadText, fmtClock, fmtDateTime, fmtDuration, fmtInt, fmtNum, fmtPc
 import { cx } from "@/features/review/components/primitives";
 import { SplitPreviewView } from "@/features/trainer/SplitPreview";
 import { SELECTION_NAME, stoppingText } from "@/features/trainer/evaluation";
+import { epochField } from "@/features/trainer/epochFields";
 import { isProtocol2 } from "@/features/trainer/EvaluationPanels";
 import { elapsedSeconds, fmtPhaseSeconds, marketLabel, timingRows } from "@/features/trainer/lib";
 import { fmtSci, runCompute } from "@/features/trainer/compute";
@@ -666,7 +667,7 @@ function Runtime({ session }: { session: TrainingSession }) {
       ["val_vtr_profit_factor", "Profit factor"],
     ];
     for (const [key, label] of keys) {
-      const raw = (last as Record<string, unknown>)[key];
+      const raw = epochField(last, key);
       if (isFiniteNum(raw)) finalFields.push([label, formatEpochMetric(key, raw)]);
     }
   }

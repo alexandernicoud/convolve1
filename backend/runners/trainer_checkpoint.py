@@ -3,13 +3,14 @@
 A checkpoint is written after every completed epoch:
 
     checkpoint/
-      epoch-0003.keras      model + optimizer state (Adam moments, iteration count)
-      best.weights.npz      EarlyStopping's best weights, when it holds any
-      state.json            written last; names the files above
+      epoch-0003.keras           model + optimizer state (Adam moments, iteration count)
+      best-e0003.weights.npz    selection / EarlyStopping best weights (generation-unique)
+      state.json                written last; names the files above
 
-Every file is written under a temporary name and renamed, and state.json is replaced only after
-the files it points to exist, so a crash at any moment leaves either the previous checkpoint or
-the new one, never a mix. Writing the same epoch twice produces the same files.
+Model and best-weight files are written under temporary names and renamed before state.json is
+replaced, so a crash leaves either the previous committed generation or the new one — never a
+state that points at missing or mismatched files. Prior generation files are deleted only after
+state.json commits. Writing the same epoch twice produces the same files.
 
 A checkpoint is only used when its owner, run id and experiment fingerprint (architecture, data
 split, image size, batch size, epochs, seed, validation method, input pipeline, precision) all
@@ -118,12 +119,13 @@ class EpochCheckpoint(tf.keras.callbacks.Callback):
         run_id: str,
         user_id: Optional[str],
         fp: str,
-        early_stop: ResumableEarlyStopping,
+        early_stop: Optional[ResumableEarlyStopping] = None,
         history: Callable[[], List[Dict[str, Any]]],
         epoch_timings: Callable[[], List[Dict[str, Any]]],
         is_cancelled: Callable[[], bool],
         on_saved: Optional[Callable[[Path, Dict[str, Any]], None]] = None,
         callback_states: Optional[Callable[[], Dict[str, Any]]] = None,
+        selection_weights: Optional[Any] = None,
     ) -> None:
         super().__init__()
         self.ckpt_dir = Path(ckpt_dir)
@@ -131,6 +133,7 @@ class EpochCheckpoint(tf.keras.callbacks.Callback):
         self.user_id = user_id
         self.fp = fp
         self.early_stop = early_stop
+        self.selection_weights = selection_weights
         self.history = history
         self.epoch_timings = epoch_timings
         self.is_cancelled = is_cancelled
@@ -148,11 +151,22 @@ class EpochCheckpoint(tf.keras.callbacks.Callback):
         self.model.save(str(tmp_model))
         os.replace(tmp_model, self.ckpt_dir / model_file)
         best_file = None
-        if self.early_stop.best_weights is not None:
-            best_file = BEST_WEIGHTS_FILE
-            tmp_best = self.ckpt_dir / f".{BEST_WEIGHTS_FILE}.tmp.npz"
-            np.savez(tmp_best, *self.early_stop.best_weights)
-            os.replace(tmp_best, self.ckpt_dir / BEST_WEIGHTS_FILE)
+        # Prefer selection-metric weights when present; fall back to EarlyStopping (protocol 1).
+        weights = None
+        if self.selection_weights is not None and getattr(self.selection_weights, "best_weights", None) is not None:
+            weights = self.selection_weights.best_weights
+        elif self.early_stop is not None and self.early_stop.best_weights is not None:
+            weights = self.early_stop.best_weights
+        # Write best weights under a generation-unique name *before* committing state.json.
+        # A fixed best.weights.npz path cannot be updated safely: replacing it before state
+        # orphans the previous generation, and writing state before replace leaves a new
+        # state pointing at mismatched prior weights. Unique files keep the previous
+        # state.json + its files valid until this generation is fully committed.
+        if weights is not None:
+            best_file = f"best-e{epoch + 1:04d}.weights.npz"
+            tmp_best = self.ckpt_dir / f".{best_file}.tmp.npz"
+            np.savez(tmp_best, *weights)
+            os.replace(tmp_best, self.ckpt_dir / best_file)
         state = {
             "version": CHECKPOINT_VERSION,
             "run_id": self.run_id,
@@ -161,17 +175,40 @@ class EpochCheckpoint(tf.keras.callbacks.Callback):
             "epochs_completed": epoch + 1,
             "model_file": model_file,
             "best_weights_file": best_file,
-            "early_stopping": self.early_stop.snapshot(),
+            "early_stopping": self.early_stop.snapshot() if self.early_stop is not None else None,
+            "selection": getattr(self.selection_weights, "selection_result", None) if self.selection_weights is not None else None,
             "history": self.history(),
             "epoch_timings": self.epoch_timings(),
             "saved_at": time.time(),
+            # Full model+optimizer restore is exact for weights/Adam state; dataset shuffle and
+            # framework nondeterminism mean resumed trajectories are not guaranteed identical to
+            # an uninterrupted run. Scientific Research Mode artifacts under research/ are kept
+            # separately and rehydrated on resume — not replaced by this recovery checkpoint.
+            "continuation_mode": "approximate",
+            "continuation_note": (
+                "Resume restores model weights, optimizer state, early-stopping/selection counters, "
+                "learning-rate schedule state, and epoch history, then continues toward the original "
+                "target epoch count. Resumed and uninterrupted trajectories are not claimed to be identical."
+            ),
         }
         if self.callback_states is not None:
             state["callbacks"] = self.callback_states()
+        # Commit state.json only after model (+ optional best weights) exist. Previous state.json
+        # and its referenced files remain valid until this replace succeeds.
         _atomic_write_bytes(self.ckpt_dir / STATE_FILE, json.dumps(state, indent=2).encode())
+        # Only remove prior generation files after the new generation is fully committed.
         for old in self.ckpt_dir.glob("epoch-*.keras"):
             if old.name != model_file:
                 old.unlink(missing_ok=True)
+        if best_file is not None:
+            for old in self.ckpt_dir.glob("best*.weights.npz"):
+                if old.name != best_file:
+                    old.unlink(missing_ok=True)
+        # Leftovers from earlier staging schemes.
+        for stale in self.ckpt_dir.glob(f".{BEST_WEIGHTS_FILE}.next.npz"):
+            stale.unlink(missing_ok=True)
+        for stale in self.ckpt_dir.glob(".best-e*.weights.npz.tmp.npz"):
+            stale.unlink(missing_ok=True)
         self.save_seconds += time.perf_counter() - t0
         if self.on_saved is not None:
             self.on_saved(self.ckpt_dir, state)

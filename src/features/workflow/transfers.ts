@@ -77,6 +77,7 @@ export function contextFromLocation(pathname: string, search: string): RouteCont
   else if ((instrument === "analyse" || instrument === "improve") && trainedModel) asset = { kind: "run", id: trainedModel };
   else if ((instrument === "analyse" || instrument === "improve") && uploadedModel) asset = { kind: "model", id: uploadedModel };
   else if (analysisSession) asset = { kind: "run", id: analysisSession };
+  else if (instrument === "analyse" && safeId(q.get("session"))) asset = { kind: "run", id: safeId(q.get("session"))! };
   else if (instrument === "generate" && q.get("src") === "optimizer") {
     const opt = safeId(q.get("opt_run"));
     if (opt) {

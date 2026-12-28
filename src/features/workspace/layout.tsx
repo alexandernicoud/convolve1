@@ -3,11 +3,17 @@ import { ChevronDown } from "lucide-react";
 import { cx } from "@/features/review/components/primitives";
 import { useWideLayout } from "./responsive";
 
-/** Keyboard focus uses a white ring. Mouse clicks do not show the browser outline. */
-export const focusRing = "focus:outline-none focus-visible:ring-1 focus-visible:ring-[#FAFAFA]/40";
+/** Keyboard focus uses the brand accent ring. Mouse clicks do not show the browser outline. */
+export const focusRing = "focus:outline-none focus-visible:ring-1 focus-visible:ring-[#A6ECC8]/55";
 
-/** Near-black panel. The approved Trainer surface. */
+/** Primary content panel on the canvas. Canonical workspace surface (`WORKSPACE.surface`). */
 export const workspaceSurface = "rounded-xl border border-[#2E2E2E] bg-[#0D0D0D]";
+
+/** Elevated interactive surface inside a panel (`WORKSPACE.elevated`). */
+export const workspaceElevated = "rounded-lg border border-[#2E2E2E] bg-[#141414]";
+
+/** Application canvas ground (`WORKSPACE.canvas`). */
+export const workspaceCanvas = "bg-[#050505]";
 
 /**
  * Shared configuration layout for Generator, Trainer, Backtester, Optimizer and Deploy.
@@ -176,7 +182,11 @@ export function BalancedRows({
   stretch?: boolean;
   className?: string;
 }) {
-  const items = Children.toArray(children).filter((child) => child != null && child !== false);
+  const items = Children.toArray(children).filter((child) => {
+    if (child == null) return false;
+    if (typeof child === "boolean") return false;
+    return true;
+  });
   const ref = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
   useLayoutEffect(() => {

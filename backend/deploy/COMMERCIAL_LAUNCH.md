@@ -54,7 +54,7 @@ been applied to production.
   restricted key with Checkout, Customers, Subscriptions, Invoices, Refunds, Balance
   transactions and Billing portal write access is enough), `STRIPE_WEBHOOK_SECRET`.
 - Env on the API: `BILLING_MODE=live`, `BILLING_LIVE_APPROVED=1`, `BILLING_PROVIDER=stripe`,
-  `BILLING_RETURN_URL=https://www.we-convolve.com/account?tab=plan` (exactly the host users
+  `BILLING_RETURN_URL=https://www.tradeconvolve.com/account?tab=plan` (exactly the host users
   sign in on; the session is stored per origin, so a different host signs them out on return),
   `ADMIN_USER_IDS`,
   `RESEND_API_KEY`/`CONTACT_*` for citation notifications. Keep `BILLING_BLOCKED_COUNTRIES`

@@ -5,6 +5,7 @@ import { datasetsApi, internalModelsApi, type DatasetListItem, type InternalMode
 import { lifecycleSuffix } from "@/lib/modelLifecycle";
 import { fmtInt, isFiniteNum } from "@/lib/viz/format";
 import { datasetListLabel, modelListLabel } from "@/features/review/lib/naming";
+import { LazyResearchArtifactPicker, analysisModelParam, experimentMemberModels, pickBySelectionPriority, resolveInternalModel } from "@/features/research";
 import { useAdminAccess } from "@/features/admin/useIsAdmin";
 import AiPromptButton from "@/features/aiPrompt/AiPromptButton";
 import { collectAnalysis } from "@/features/aiPrompt/collect";
@@ -20,14 +21,31 @@ import { METHOD_GUIDE } from "@/features/lab/ImageExplorer";
 import { formatMeasurement, groupFindings, MODULE_LABEL, TAB_FOR_KIND } from "@/features/lab/lib";
 import { useLabSession } from "@/features/lab/useLabSession";
 import { ConfigSection } from "@/features/workspace/section";
-import { KeyValueGrid, OptionCard, WarningNote, fieldClass } from "@/features/workspace/fields";
+import { KeyValueGrid, OptionCard, WarningNote, fieldClass, fieldSubtle } from "@/features/workspace/fields";
 import { MetricStrip } from "@/features/workspace/metrics";
 import { WorkspaceInfo } from "@/features/workspace/info";
 import { BalancedRows, configGridClass, configOverviewClass, workspaceSurface } from "@/features/workspace/layout";
 import { AnalysisAssistance, analysisAssistance } from "./analysisAssistance";
 import { InterpretationView } from "./InterpretationView";
-import { useWorkflowPage } from "@/features/workflow/provider";
+import { useConfigurationGuidance } from "@/features/workflow/guidance/controller";
+import { FixtureMonitor, usePreviewOffer } from "@/features/workflow/guidance/preview";
+import { terminalPreviewActive, useTerminalPreview } from "@/features/workflow/guidance/preview";
+import { recordedFacts } from "@/features/workflow/guidance/terminal";
+import { analysisWaiting, computationWatch } from "@/features/workflow/guidance/topics";
+import { researchDestination } from "@/features/workflow/continuity";
+import { observationNote, observeAttribution } from "@/features/workflow/evidence";
 import { WorkflowCue } from "@/features/workflow/navigator";
+import { ResultObservation, UseAsCurrentResearch } from "@/features/workflow/observation";
+import { ExperimentAssign } from "@/features/review/components/ExperimentAssign";
+import { useWorkflowPage } from "@/features/workflow/provider";
+import { refreshOverview, useOverviewRecord } from "@/features/workflow/overviewCache";
+import { useAuth } from "@/context/AuthContext";
+import {
+  ExperimentContextBar,
+  rememberRunExperimentOrigin,
+  resolveInstrumentExperimentId,
+  withExperimentDestination,
+} from "@/features/research/laboratory";
 
 const PILOT = "/tools/analysis";
 const link = "text-[13px] text-[#FAFAFA]/55 transition hover:text-[#FAFAFA]";
@@ -82,22 +100,131 @@ function AnalysisWorkspace() {
   const location = useLocation();
   const model = parseModel(sp.get("model"));
   const datasetId = sp.get("dataset");
-  useWorkflowPage({
-    instrument: "analyse",
-    formAsset: model ? { kind: model.kind === "trained" ? "run" : "model", id: model.id } : null,
-    requirement: model ? null : { label: "Select a compatible model.", to: "/tools/trainer" },
-    evidence: null,
-  });
-  const sessionId = sp.get("session");
+  const sessionId = routeSession || sp.get("session");
   const imageId = sp.get("image");
   const [view, setView] = useState<ViewId>(routeSession ? "interpret" : "configure");
-  const [module, setModule] = useState<ModuleId>("atlas");
   const [method, setMethod] = useState<Method>("gradcam");
+  const configuring = view === "configure" && !routeSession && !sessionId;
+  const session = useLabSession(sessionId);
+  const preview = usePreviewOffer("analysis");
+  const terminalPreview = useTerminalPreview("analysis");
+  const jobs = [...session.jobs].sort((a, b) => (b.created_at ?? 0) - (a.created_at ?? 0));
+  const liveJob = jobs[0] ?? null;
+  const jobLive = Boolean(liveJob && (liveJob.status === "queued" || liveJob.status === "running"));
+  const visibleKind = method === "gradcam" ? "atlas" : method === "activations" ? "features" : method === "saliency" || method === "smoothgrad" || method === "occlusion" ? "sensitivity" : null;
+  const recordedJob = jobLive
+    ? null
+    : (visibleKind ? jobs.find((job) => job.kind === visibleKind && job.status === "succeeded" && job.has_result) : undefined)
+      ?? jobs.find((job) => job.status === "succeeded" && job.has_result)
+      ?? jobs.find((job) => job.status === "succeeded" || job.status === "failed" || job.status === "cancelled" || job.status === "interrupted")
+      ?? null;
+  const analysisJob = jobLive ? liveJob : recordedJob;
+  const jobStatus = session.error
+    ? "uncertain"
+    : jobLive && liveJob
+      ? liveJob.status
+      : recordedJob && (recordedJob.status === "succeeded" || recordedJob.status === "failed" || recordedJob.status === "cancelled" || recordedJob.status === "interrupted")
+        ? recordedJob.status
+        : null;
+  const analysisObservation = analysisJob?.has_result
+    ? observeAttribution({
+        assetId: analysisJob.job_id || sessionId || analysisJob.kind,
+        kind: analysisJob.kind,
+        hasResult: true,
+        inspectHref: researchDestination(location.pathname, location.search) || location.pathname,
+      })
+    : null;
+  useWorkflowPage({
+    instrument: "analyse",
+    formAsset: model ? { kind: model.kind === "trained" ? "run" : "model", id: model.id } : sessionId ? { kind: "run", id: sessionId } : null,
+    requirement: model ? null : { label: "Select a compatible model.", to: "/tools/trainer" },
+    evidence: null,
+    observation: analysisObservation,
+  });
+  const analysisTerminal = analysisJob && sessionId && (jobStatus === "succeeded" || jobStatus === "failed" || jobStatus === "cancelled" || jobStatus === "interrupted")
+    ? {
+        runId: analysisJob.job_id || sessionId,
+        instrument: "analyse" as const,
+        status: jobStatus,
+        identity: MODULE_LABEL[analysisJob.kind] || "Analysis",
+        artifactReady: jobStatus === "succeeded" && analysisJob.has_result,
+        facts: recordedFacts([
+          { label: "Instrument", value: MODULE_LABEL[analysisJob.kind] || null },
+          { label: "Recorded progress", value: typeof analysisJob.progress === "number" && Number.isFinite(analysisJob.progress) ? `${Math.round(analysisJob.progress <= 1 ? analysisJob.progress * 100 : analysisJob.progress)}%` : null },
+        ]),
+        detail: jobStatus === "failed" ? analysisJob.message ?? null : null,
+        preview: terminalPreviewActive(location.search, "analysis"),
+        observation: observationNote(analysisObservation),
+        primary: { label: jobStatus === "succeeded" ? "Inspect analysis findings" : "Review this job", href: researchDestination(location.pathname, location.search) || location.pathname, kind: "inspect" as const },
+        secondary: [],
+      }
+    : null;
+  useConfigurationGuidance((analysisTerminal ? null : terminalPreview) ?? (analysisTerminal ? null : preview) ?? {
+    active: jobLive || configuring,
+    items: jobLive && liveJob
+      ? analysisWaiting({
+          runId: liveJob.job_id,
+          kind: liveJob.kind,
+          label: MODULE_LABEL[liveJob.kind],
+          progress: typeof liveJob.progress === "number" ? liveJob.progress : null,
+        })
+      : !configuring
+      ? []
+      : !model
+        ? [
+            {
+              id: "analysis.model",
+              instrument: "analyse",
+              contextKey: "none",
+              priority: 1,
+              purpose: "Analysis needs a model.",
+              headline: "Select a model",
+              explanation: "The lab reads a trained or uploaded network. No model is selected, and no analysis has been computed.",
+              primaryLabel: "Select a model",
+              primaryTarget: "analysis-model",
+            },
+          ]
+        : !datasetId
+          ? [
+              {
+                id: "analysis.data",
+                instrument: "analyse",
+                contextKey: model.id,
+                priority: 1,
+                purpose: "Analysis needs charts.",
+                headline: "Select analysis data",
+                explanation: "This model has no analysis dataset selected. A dataset that can be chosen is not proof the charts match the model, and nothing is computed by selecting one.",
+                primaryLabel: "Select a dataset",
+                primaryTarget: "analysis-dataset",
+              },
+            ]
+          : [
+              {
+                id: "analysis.method",
+                instrument: "analyse",
+                contextKey: `${model.id}:${datasetId}`,
+                priority: 4,
+                purpose: "A method choice is not a result.",
+                headline: "No analysis has been run",
+                explanation: "Attribution, features, sensitivity and representation describe a chart only after you inspect one. Choosing a method does not show what the model learned.",
+                primaryLabel: "Review the methods",
+                primaryTarget: "analysis-method",
+              },
+            ],
+    computation: jobStatus && sessionId ? computationWatch(jobStatus, analysisJob?.job_id || sessionId) : null,
+    terminal: analysisTerminal,
+  });
+  const [module, setModule] = useState<ModuleId>("atlas");
   const [models, setModels] = useState<InternalModel[]>([]);
   const [datasets, setDatasets] = useState<DatasetListItem[]>([]);
   const [context, setContext] = useState<LabContext | null>(null);
   const [ctxErr, setCtxErr] = useState<string | null>(null);
   const [findings, setFindings] = useState<Finding[]>([]);
+  const [sessionExperimentId, setSessionExperimentId] = useState<string | null>(null);
+  const { user } = useAuth();
+  const overview = useOverviewRecord();
+  const originatingExperimentId =
+    resolveInstrumentExperimentId({ search: sp, runId: sessionId }) || sessionExperimentId;
 
   const patch = useCallback((changes: Record<string, string | null>, replace = false) => {
     setSp((cur) => {
@@ -110,12 +237,35 @@ function AnalysisWorkspace() {
   useEffect(() => {
     internalModelsApi.list().then(({ models: rows }) => setModels(rows)).catch(() => {});
     datasetsApi.list().then(({ datasets: rows }) => setDatasets(rows)).catch(() => {});
-  }, []);
+    if (user?.id) void refreshOverview(user.id);
+  }, [user?.id]);
 
   useEffect(() => {
-    const tr = sp.get("trainer_run");
-    if (tr && !model) patch({ trainer_run: null, model: `trained:${tr}` }, true);
+    const tr = sp.get("trainer_run") || sp.get("modelRunId");
+    if (tr && !model) patch({ trainer_run: null, modelRunId: null, model: `trained:${tr}` }, true);
   }, [sp, model, patch]);
+
+  useEffect(() => {
+    if (model) return;
+    const raw = sp.get("modelId") || sp.get("model");
+    if (!raw) return;
+    if (raw.startsWith("trained:") || raw.startsWith("uploaded:")) return;
+    if (models.length === 0) return;
+    const matched = models.find((m) => m.model_id === raw || m.training_run_id === raw);
+    if (matched) patch({ model: analysisModelParam(matched) }, true);
+    else patch({ model: `trained:${raw}` }, true);
+  }, [sp, model, models, patch]);
+
+  useEffect(() => {
+    if (model || sessionId) return;
+    if (sp.get("model") || sp.get("modelRunId") || sp.get("trainer_run") || sp.get("modelId")) return;
+    const experimentId = resolveInstrumentExperimentId({ search: sp });
+    const experiment = experimentMemberModels(models, overview.data?.models, experimentId).filter(
+      (m) => m.kind === "trained" && m.lifecycle !== "candidate",
+    );
+    const pick = pickBySelectionPriority({ experiment, library: [] });
+    if (pick) patch({ model: analysisModelParam(pick.item) }, true);
+  }, [model, sessionId, sp, models, overview.data?.models, patch]);
 
   useEffect(() => {
     if (routeSession && sp.get("session") !== routeSession) patch({ session: routeSession }, true);
@@ -128,9 +278,31 @@ function AnalysisWorkspace() {
   }, [sessionId, routeSession, model, navigate, location.search]);
 
   useEffect(() => {
-    if (!sessionId || model) return;
-    labApi.session(sessionId).then(({ session }) => patch({ model: `${session.model.kind}:${session.model.id}`, dataset: session.dataset_id }, true)).catch(() => setCtxErr("This analysis session was not found or belongs to another account."));
-  }, [sessionId, model, patch]);
+    if (!sessionId) return;
+    let alive = true;
+    labApi
+      .session(sessionId)
+      .then(({ session: s }) => {
+        if (!alive) return;
+        if (s.experiment_folder_id) setSessionExperimentId(s.experiment_folder_id);
+        if (!model) {
+          patch(
+            {
+              model: `${s.model.kind}:${s.model.id}`,
+              dataset: s.dataset_id,
+              ...(s.experiment_folder_id && !sp.get("experiment") ? { experiment: s.experiment_folder_id } : {}),
+            },
+            true,
+          );
+        }
+      })
+      .catch(() => {
+        if (alive && !model) setCtxErr("This analysis session was not found or belongs to another account.");
+      });
+    return () => {
+      alive = false;
+    };
+  }, [sessionId, model, patch, sp]);
 
   const modelKind = model?.kind ?? null;
   const modelId = model?.id ?? null;
@@ -149,7 +321,14 @@ function AnalysisWorkspace() {
       if (!alive) return;
       setContext(c);
       setCtxErr(null);
-      if (!ref.dataset_id && c.default_dataset_id) patch({ dataset: c.default_dataset_id }, true);
+      if (c.default_dataset_id) {
+        setSp((cur) => {
+          if (cur.get("dataset")) return cur;
+          const next = new URLSearchParams(cur);
+          next.set("dataset", c.default_dataset_id!);
+          return next;
+        }, { replace: true });
+      }
     }).catch((e) => alive && (setContext(null), setCtxErr(e instanceof Error ? e.message : "Could not load this model"))).finally(() => undefined);
     return () => {
       alive = false;
@@ -168,7 +347,6 @@ function AnalysisWorkspace() {
     };
   }, [modelKind, modelId, datasetId, sessionId, patch]);
 
-  const session = useLabSession(sessionId);
   const succeededKey = session.jobs.filter((j) => j.status === "succeeded").map((j) => j.job_id).sort().join(",");
 
   useEffect(() => {
@@ -178,18 +356,25 @@ function AnalysisWorkspace() {
     }
     let alive = true;
     labApi.findings(sessionId).then((d) => alive && setFindings(d.findings)).catch(() => alive && setFindings([]));
+    if (succeededKey && user?.id) void refreshOverview(user.id);
     return () => {
       alive = false;
     };
-  }, [sessionId, succeededKey]);
+  }, [sessionId, succeededKey, user?.id]);
 
   const run = useCallback(async (kind: ExperimentKind, params: Record<string, unknown>, into?: string | null) => {
     if (!ref) return undefined;
-    const res = await labApi.submit(ref, { session_id: into ?? sessionId, kind, params });
+    const res = await labApi.submit(ref, {
+      session_id: into ?? sessionId,
+      kind,
+      params,
+      experiment_folder_id: originatingExperimentId || undefined,
+    });
+    if (originatingExperimentId) rememberRunExperimentOrigin(res.session_id, originatingExperimentId);
     if (res.session_id !== sessionId) patch({ session: res.session_id }, true);
     else await session.refresh();
     return res.session_id;
-  }, [ref, sessionId, patch, session]);
+  }, [ref, sessionId, patch, session, originatingExperimentId]);
 
   const openModule = (name: string) => {
     const tab = TAB_FOR_KIND[name as ExperimentKind] ?? name;
@@ -228,10 +413,65 @@ function AnalysisWorkspace() {
   const ready = Boolean(context?.dataset);
   const selectedModel = model ? `${model.kind}:${model.id}` : "";
   const trainingDataset = context?.default_dataset_id ?? null;
-  const improveTo = model ? improveLink(model.kind, model.id, sessionId, null) : null;
-  const backtestTo = model ? (model.kind === "trained" ? `/tools/backtester?modelRunId=${encodeURIComponent(model.id)}` : `/tools/backtester?modelId=${encodeURIComponent(model.id)}`) : null;
+  const selectedModelRow = useMemo(
+    () => (selectedModel ? models.find((m) => modelKey(m) === selectedModel) ?? null : null),
+    [models, selectedModel],
+  );
+  const selectedDatasetRow = useMemo(
+    () => (datasetId ? datasets.find((d) => d.dataset_id === datasetId) ?? null : null),
+    [datasets, datasetId],
+  );
+  const modelTitle = selectedModelRow ? modelListLabel(selectedModelRow) : model?.id ?? "Analysis";
+  const datasetTitle = selectedDatasetRow ? datasetListLabel(selectedDatasetRow) : context?.dataset?.id ?? null;
+  const isIndependentTestDataset = Boolean(
+    selectedDatasetRow && selectedDatasetRow.kind === "test" && datasetId && datasetId !== trainingDataset,
+  );
+  const datasetRoleLabel = !datasetId
+    ? null
+    : isIndependentTestDataset
+      ? "Independent test dataset"
+      : datasetId === trainingDataset || selectedDatasetRow?.kind === "training"
+        ? "Training dataset (not an independent test)"
+        : "Dataset (role unverified)";
+
+  const existingBacktest = useMemo(() => {
+    if (!model || !overview.data?.runs?.length) return null;
+    const matches = overview.data.runs.filter((r) => {
+      if (r.tool !== "backtester") return false;
+      if (r.status !== "succeeded" && r.status !== "completed") return false;
+      if (model.kind === "trained") {
+        return r.links?.trainer_run_id === model.id || r.links?.model_id === model.id;
+      }
+      return r.links?.model_id === model.id;
+    });
+    if (!matches.length) return null;
+    matches.sort((a, b) => (b.created_at ?? 0) - (a.created_at ?? 0));
+    return matches[0];
+  }, [model, overview]);
+
+  const rawImproveTo = model ? improveLink(model.kind, model.id, sessionId, null) : null;
+  const improveTo = rawImproveTo ? withExperimentDestination(rawImproveTo, originatingExperimentId) : null;
+
+  const backtestTo = useMemo(() => {
+    if (!model) return null;
+    const params = new URLSearchParams();
+    if (model.kind === "trained") params.set("modelRunId", model.id);
+    else params.set("modelId", model.id);
+    if (isIndependentTestDataset && datasetId) {
+      params.set("datasetId", datasetId);
+    } else if (datasetId) {
+      params.set("from", "analysis");
+      params.set("analysisDatasetRole", "non_test");
+    }
+    return withExperimentDestination(`/tools/backtester?${params.toString()}`, originatingExperimentId);
+  }, [model, isIndependentTestDataset, datasetId, originatingExperimentId]);
+
+  const existingBacktestTo = existingBacktest
+    ? withExperimentDestination(`/tools/backtester/runs/${encodeURIComponent(existingBacktest.id)}`, originatingExperimentId)
+    : null;
+
   const assistance = analysisAssistance({
-    title: context ? `${model?.id ?? "Analysis"}` : "Analysis",
+    title: context ? modelTitle : "Analysis",
     subtitle: context?.dataset ? `${context.dataset.n_images.toLocaleString()} charts · ${context.model.input_size.join(" × ")}` : "Choose a model and a dataset",
     focus: view === "investigate" ? module : view,
     findings,
@@ -240,25 +480,126 @@ function AnalysisWorkspace() {
     onOpen: openModule,
   });
 
+  const completedJobCount = session.jobs.filter((j) => j.status === "succeeded").length;
   const views: { id: ViewId; label: string }[] = [
-    { id: "configure", label: "Configuration" },
-    { id: "interpret", label: "Interpret" },
-    { id: "investigate", label: "Investigate" },
-    { id: "findings", label: "Findings" },
-    { id: "record", label: "Record" },
+    { id: "interpret", label: "Chart inspection" },
+    { id: "investigate", label: "Investigations" },
+    { id: "findings", label: findings.length > 0 ? `Findings (${findings.length})` : "Findings" },
+    { id: "record", label: "Technical record" },
+    { id: "configure", label: "Setup" },
   ];
 
   return (
     <div className="pb-8 font-sans text-[#FAFAFA]">
-      <div className="mb-4 flex flex-wrap items-center justify-end gap-x-4 gap-y-2">
+      {preview ? <FixtureMonitor /> : null}
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+        <ExperimentContextBar experimentFolderId={originatingExperimentId} runId={sessionId} className="min-w-0 flex-1" />
         <nav className="flex flex-wrap items-center gap-x-4 gap-y-2">
+          {sessionId ? <UseAsCurrentResearch asset={{ kind: "run", id: sessionId }} /> : null}
+          {sessionId ? (
+            <ExperimentAssign
+              placement="header"
+              kind="run"
+              assetId={sessionId}
+              onChanged={() => {
+                if (user?.id) void refreshOverview(user.id);
+              }}
+            />
+          ) : null}
           {model && context?.dataset ? (
             <AiPromptButton className={link} fileName={`convolve_analysis_${model.id.slice(0, 12)}_ai_prompt`} collect={() => collectAnalysis({ sessionId, context, model })} />
           ) : null}
         </nav>
       </div>
       <AnalysisAssistance context={assistance} />
-      {context && (view === "configure" || view === "record") ? <ContextMetrics context={context} /> : null}
+
+      {ready && context && view !== "configure" ? (
+        <section aria-label="Analysis overview and next action" className={`${workspaceSurface} mb-4 p-4`}>
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div className="min-w-0 space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="truncate text-[16px] font-semibold tracking-[-0.02em] text-[#FAFAFA]">{modelTitle}</h2>
+                {selectedModelRow?.kind ? (
+                  <span className="rounded-full border border-[#2E2E2E] bg-[#141414] px-2 py-0.5 text-[11px] text-[#FAFAFA]/70">
+                    {selectedModelRow.kind === "trained" ? "Trained model" : "Uploaded model"}
+                  </span>
+                ) : null}
+                {datasetRoleLabel ? (
+                  <span
+                    className={`rounded-full border px-2 py-0.5 text-[11px] ${
+                      isIndependentTestDataset
+                        ? "border-[#A6ECC8]/35 bg-[#A6ECC8]/10 text-[#A6ECC8]"
+                        : "border-[#FCD34D]/35 bg-[#FCD34D]/10 text-[#FCD34D]"
+                    }`}
+                  >
+                    {datasetRoleLabel}
+                  </span>
+                ) : null}
+              </div>
+              <p className="text-[12.5px] text-[#FAFAFA]/65">
+                {[
+                  datasetTitle ? `Dataset: ${datasetTitle}` : null,
+                  context.dataset ? `${fmtInt(context.dataset.n_images)} charts` : null,
+                  context.dataset?.date_range ? `${context.dataset.date_range[0]} → ${context.dataset.date_range[1]}` : null,
+                  `${context.model.input_size.join("×")} px · ${context.model.head}`,
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
+              </p>
+              {findings.length > 0 ? (
+                <p className="text-[12.5px] text-[#FAFAFA]/80">
+                  <span className="text-[#A6ECC8]">{findings.length} recorded {findings.length === 1 ? "finding" : "findings"}:</span>{" "}
+                  {findings[0].title}
+                </p>
+              ) : (
+                <p className="text-[12.5px] text-[#FAFAFA]/55">
+                  {completedJobCount > 0
+                    ? `${completedJobCount} investigation ${completedJobCount === 1 ? "job" : "jobs"} completed. Inspect single-chart attributions below or run another investigation module.`
+                    : "Inspect single-chart attributions below or run batch investigations (Attention atlas, Diagnostics, Sensitivity) to record model behaviour."}
+                </p>
+              )}
+            </div>
+
+            <div className="flex shrink-0 flex-wrap items-center gap-2">
+              {existingBacktestTo ? (
+                <>
+                  <Link
+                    to={existingBacktestTo}
+                    className="rounded-full bg-[#FAFAFA] px-3.5 py-1.5 text-[13px] font-medium text-[#050505] hover:bg-white"
+                  >
+                    View existing backtest
+                  </Link>
+                  {backtestTo ? (
+                    <Link
+                      to={backtestTo}
+                      className="rounded-full border border-[#2E2E2E] px-3 py-1.5 text-[13px] text-[#FAFAFA]/80 hover:border-[#FAFAFA]/45 hover:text-[#FAFAFA]"
+                    >
+                      New backtest
+                    </Link>
+                  ) : null}
+                </>
+              ) : backtestTo ? (
+                <Link
+                  to={backtestTo}
+                  className="rounded-full bg-[#FAFAFA] px-3.5 py-1.5 text-[13px] font-medium text-[#050505] hover:bg-white"
+                >
+                  Backtest this model
+                </Link>
+              ) : null}
+              {improveTo ? (
+                <Link
+                  to={improveTo}
+                  className="rounded-full border border-[#2E2E2E] px-3 py-1.5 text-[13px] text-[#FAFAFA]/75 hover:border-[#FAFAFA]/45 hover:text-[#FAFAFA]"
+                >
+                  Improve model
+                </Link>
+              ) : null}
+            </div>
+          </div>
+        </section>
+      ) : null}
+
+      {context && view === "configure" ? <ContextMetrics context={context} /> : null}
       <JobStrip jobs={session.jobs} onCancel={(id) => void shared?.cancel(id)} />
       {ctxErr ? <div className="mb-3"><WarningNote>{ctxErr}</WarningNote></div> : null}
 
@@ -287,6 +628,7 @@ function AnalysisWorkspace() {
           trainingDataset={trainingDataset}
           context={context}
           method={method}
+          experimentId={originatingExperimentId}
           onMethod={setMethod}
           onModel={(value) => patch({ model: value, dataset: null, session: null, image: null })}
           onDataset={(value) => patch({ dataset: value, session: null, image: null })}
@@ -295,7 +637,10 @@ function AnalysisWorkspace() {
       ) : (
         <LabCtx.Provider value={shared}>
           {view === "interpret" ? (
-            <InterpretationView imageId={imageId} onSelect={(id) => patch({ image: id }, !imageId)} method={method} onMethod={setMethod} />
+            <div className="space-y-3">
+              <ResultObservation observation={analysisObservation} />
+              <InterpretationView imageId={imageId} onSelect={(id) => patch({ image: id }, !imageId)} method={method} onMethod={setMethod} />
+            </div>
           ) : null}
           {view === "investigate" ? <Investigate module={module} onModule={setModule} /> : null}
           {view === "findings" ? <FindingsPanel findings={findings} onOpen={openModule} /> : null}
@@ -333,7 +678,7 @@ function JobStrip({ jobs, onCancel }: { jobs: LabJob[]; onCancel: (id: string) =
     : "—";
   const pct = isFiniteNum(newest.progress) ? `${Math.round(newest.progress * 100)}%` : "—";
   return (
-    <section className={`${workspaceSurface} mb-4 px-4 py-3`}>
+    <section data-computation-progress className={`${workspaceSurface} mb-4 px-4 py-3`}>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <p className="text-[13px] text-[#FAFAFA]/80">{MODULE_LABEL[newest.kind]} · {newest.status}</p>
@@ -352,7 +697,7 @@ function JobStrip({ jobs, onCancel }: { jobs: LabJob[]; onCancel: (id: string) =
 }
 
 function Configure({
-  models, datasets, selectedModel, datasetId, trainingDataset, context, method, onMethod, onModel, onDataset, onInspect,
+  models, datasets, selectedModel, datasetId, trainingDataset, context, method, onMethod, onModel, onDataset, onInspect, experimentId,
 }: {
   models: InternalModel[];
   datasets: DatasetListItem[];
@@ -361,18 +706,54 @@ function Configure({
   trainingDataset: string | null;
   context: LabContext | null;
   method: Method;
+  experimentId: string | null;
   onMethod: (m: Method) => void;
   onModel: (v: string | null) => void;
   onDataset: (v: string | null) => void;
   onInspect: () => void;
 }) {
+  const [modelPickerOpen, setModelPickerOpen] = useState(false);
+  const [datasetPickerOpen, setDatasetPickerOpen] = useState(false);
   const noConv = context != null && context.model.conv_layers.length === 0;
+  const selectedModelRow = models.find((m) => modelKey(m) === selectedModel) ?? null;
+  const selectedDatasetRow = datasetId ? datasets.find((d) => d.dataset_id === datasetId) ?? null : null;
+  const modelInspectHref = selectedModelRow
+    ? `/tools/run-log?tab=models&inspect=${encodeURIComponent(`model:${selectedModelRow.model_id}`)}`
+    : null;
+  const datasetKnownIds = useMemo(() => new Set(datasets.map((d) => d.dataset_id)), [datasets]);
+
   return (
     <div className={configGridClass}>
       <div className="space-y-3">
-        <ConfigSection index="01" title="Model" description="A trained or uploaded network. The lab reads its file; it does not retrain it.">
+        <ConfigSection tour="lab-select" index="01" title="Model" description="A trained or uploaded network. The lab reads its file; it does not retrain it.">
           <WorkflowCue active={!selectedModel}>Select a compatible model.</WorkflowCue>
-          <select className={fieldClass} value={selectedModel} onChange={(e) => onModel(e.target.value || null)} aria-label="Model">
+          {selectedModelRow ? (
+            <div className="mb-3 rounded-xl border border-[#2E2E2E] bg-[#141414] px-3.5 py-3">
+              <p className="truncate text-[14px] font-medium text-[#FAFAFA]">{modelListLabel(selectedModelRow)}</p>
+              <p className="mt-0.5 truncate text-[12.5px] text-[#FAFAFA]/55">
+                {[
+                  selectedModelRow.kind === "trained" ? "Trained" : "Uploaded",
+                  selectedModelRow.symbols,
+                  selectedModelRow.timeframe ? String(selectedModelRow.timeframe).toUpperCase() : null,
+                  selectedModelRow.setup?.architecture,
+                  selectedModelRow.image_dimension ? `${selectedModelRow.image_dimension} px` : null,
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
+              </p>
+              <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1">
+                <button type="button" className="text-[13px] text-[#FAFAFA]/55 hover:text-[#FAFAFA]" onClick={() => setModelPickerOpen(true)}>
+                  Change model
+                </button>
+                {modelInspectHref ? (
+                  <Link to={modelInspectHref} className="text-[13px] text-[#FAFAFA]/55 hover:text-[#FAFAFA]">
+                    Inspect in Search Hub
+                  </Link>
+                ) : null}
+              </div>
+            </div>
+          ) : null}
+          <select id="analysis-model" className={fieldClass} value={selectedModel} onChange={(e) => onModel(e.target.value || null)} aria-label="Model">
             <option value="">Select a model…</option>
             {selectedModel && !models.some((m) => modelKey(m) === selectedModel) ? <option value={selectedModel}>{selectedModel}</option> : null}
             {models.map((m) => (
@@ -381,9 +762,52 @@ function Configure({
               </option>
             ))}
           </select>
+          <button type="button" className={`${fieldSubtle} mt-2`} onClick={() => setModelPickerOpen(true)}>
+            Browse research library
+          </button>
+          <LazyResearchArtifactPicker
+            open={modelPickerOpen}
+            onOpenChange={setModelPickerOpen}
+            category="model"
+            title="Select analysis model"
+            description="Favorites and experiments organise research. They do not change Analysis eligibility. Selection does not start a computation."
+            selectedKey={selectedModelRow?.model_id}
+            selectedKeys={[selectedModelRow?.model_id, selectedModelRow?.training_run_id, selectedModel].filter(Boolean) as string[]}
+            initialExperimentId={experimentId}
+            eligibility={(item) => {
+              if (item.category !== "model") return { ok: false, reason: "Not a model." };
+              const matched = resolveInternalModel(models, item);
+              if (!matched) return { ok: false, reason: "Not available as an Analysis model in this workspace." };
+              return { ok: true };
+            }}
+            onSelect={(item) => {
+              if (item.category !== "model") return;
+              const matched = resolveInternalModel(models, item);
+              if (matched) onModel(analysisModelParam(matched));
+            }}
+            emptyLabel="No compatible models found."
+          />
         </ConfigSection>
         <ConfigSection index="02" title="Analysis data" description="Charts in the format this model was trained to read. The training dataset is selected when one is recorded.">
-          <select className={fieldClass} value={datasetId ?? ""} disabled={!selectedModel} onChange={(e) => onDataset(e.target.value || null)} aria-label="Dataset">
+          {selectedDatasetRow ? (
+            <div className="mb-3 rounded-xl border border-[#2E2E2E] bg-[#141414] px-3.5 py-3">
+              <p className="truncate text-[14px] font-medium text-[#FAFAFA]">{datasetListLabel(selectedDatasetRow)}</p>
+              <p className="mt-0.5 truncate text-[12.5px] text-[#FAFAFA]/55">
+                {[
+                  selectedDatasetRow.symbols,
+                  selectedDatasetRow.timeframe ? String(selectedDatasetRow.timeframe).toUpperCase() : null,
+                  selectedDatasetRow.total_images != null ? `${selectedDatasetRow.total_images.toLocaleString("en-US")} charts` : null,
+                  selectedDatasetRow.dataset_id === trainingDataset ? "training dataset" : null,
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
+              </p>
+              <button type="button" className="mt-2 text-[13px] text-[#FAFAFA]/55 hover:text-[#FAFAFA]" onClick={() => setDatasetPickerOpen(true)} disabled={!selectedModel}>
+                Change dataset
+              </button>
+            </div>
+          ) : null}
+          <select id="analysis-dataset" className={fieldClass} value={datasetId ?? ""} disabled={!selectedModel} onChange={(e) => onDataset(e.target.value || null)} aria-label="Dataset">
             <option value="">{selectedModel ? "Select a dataset…" : "Select a model first"}</option>
             {datasetId && !datasets.some((d) => d.dataset_id === datasetId) ? <option value={datasetId}>{datasetId}</option> : null}
             {datasets.map((d) => (
@@ -392,11 +816,37 @@ function Configure({
               </option>
             ))}
           </select>
+          <button type="button" className={`${fieldSubtle} mt-2`} disabled={!selectedModel} onClick={() => setDatasetPickerOpen(true)}>
+            Browse research library
+          </button>
+          <LazyResearchArtifactPicker
+            open={datasetPickerOpen}
+            onOpenChange={setDatasetPickerOpen}
+            category="dataset"
+            title="Select analysis dataset"
+            description="Registered chart folders the model can read. Experiment membership does not prove chart compatibility."
+            selectedKey={datasetId}
+            initialExperimentId={experimentId}
+            eligibility={(item) => {
+              if (item.category !== "dataset") return { ok: false, reason: "Not a dataset." };
+              if (!item.datasetId) return { ok: false, reason: "Archive only — extract or import before Analysis can use it." };
+              if (datasetKnownIds.size > 0 && !datasetKnownIds.has(item.datasetId)) {
+                return { ok: false, reason: "Not in the Analysis dataset list for this account." };
+              }
+              return { ok: true };
+            }}
+            onSelect={(item) => {
+              if (item.category !== "dataset" || !item.datasetId) return;
+              onDataset(item.datasetId);
+            }}
+            emptyLabel="No compatible datasets found."
+          />
           {context && !context.dataset ? <div className="mt-3"><WarningNote>This model has no recorded training dataset. Pick charts in the same format. A file that can be selected is not automatically compatible.</WarningNote></div> : null}
           {context?.dataset && !context.dataset.layout.verified ? <div className="mt-3"><WarningNote>Chart layout is assumed, not verified as a Convolve generator dataset. Time is left to right and price is bottom to top only when that layout holds.</WarningNote></div> : null}
           {context?.dataset && context.dataset.split.status === "unknown" ? <div className="mt-3"><WarningNote>Validation membership is unknown, so training and held-out charts cannot be separated.</WarningNote></div> : null}
         </ConfigSection>
         <ConfigSection
+          id="analysis-method"
           index="03"
           title="Interpretation method"
           description="Choosing a method does not compute it. Maps run when you inspect a chart."
@@ -418,8 +868,8 @@ function Configure({
           </BalancedRows>
           {noConv ? <WarningNote>This model reports no convolutional layer. Grad-CAM and feature maps stay disabled.</WarningNote> : null}
         </ConfigSection>
-        <ConfigSection index="04" title="Experiments" description="Multi-image experiments stay in Investigate. Each one keeps its own sample size, seed, layer and filters, and starts only from its own action.">
-          <p className="text-[13px] text-[#FAFAFA]/55">There is no single analysis price on this page. Single-chart maps and experiment jobs use the existing lab billing gate when a computation actually starts.</p>
+        <ConfigSection tour="lab-modules" index="04" title="Analysis modules" description="Multi-image analysis runs live in Investigate. Each module keeps its own sample size, seed, layer and filters, and runs only when launched explicitly.">
+          <p className="text-[13px] text-[#FAFAFA]/55">There is no single analysis price on this page. Single-chart maps and multi-image analysis runs use the existing lab billing gate when computation starts.</p>
           <button type="button" disabled={!context?.dataset} onClick={onInspect} className="mt-3 inline-flex items-center gap-2 rounded-full bg-[#FAFAFA] px-4 py-2 text-[13.5px] font-semibold text-black disabled:opacity-40">
             Inspect charts <ArrowRight className="h-3.5 w-3.5" />
           </button>
@@ -457,14 +907,14 @@ function Configure({
 function Investigate({ module, onModule }: { module: ModuleId; onModule: (id: ModuleId) => void }) {
   return (
     <div className="space-y-3">
-      <div className="flex flex-wrap gap-1.5" role="tablist" aria-label="Experiments">
+      <div className="flex flex-wrap gap-1.5" role="tablist" aria-label="Analysis modules">
         {MODULES.map((item) => (
           <button key={item.id} type="button" aria-selected={module === item.id} onClick={() => onModule(item.id)} className={`rounded-full border px-3 py-1 text-[13px] ${module === item.id ? "border-[#FAFAFA]/70 text-[#FAFAFA]" : "border-[#2E2E2E] text-[#FAFAFA]/55"}`}>
             {item.label}
           </button>
         ))}
       </div>
-      <p className="text-[12.5px] text-[#FAFAFA]/45">These are the existing experiments. Starting one uses the sample size and seed in that form. It does not start by itself.</p>
+      <p className="text-[12.5px] text-[#FAFAFA]/45">Select an analysis module below. Starting a run uses the sample size and seed in that form and never starts automatically.</p>
       {module === "atlas" ? <AtlasView pilot /> : null}
       {module === "sensitivity" ? <SensitivityView pilot /> : null}
       {module === "features" ? <FeaturesView pilot /> : null}
@@ -476,7 +926,7 @@ function Investigate({ module, onModule }: { module: ModuleId; onModule: (id: Mo
 
 function FindingsPanel({ findings, onOpen }: { findings: Finding[]; onOpen: (module: string) => void }) {
   if (!findings.length) {
-    return <p className={`${workspaceSurface} px-4 py-6 text-[13px] text-[#FAFAFA]/55`}>Findings appear after an experiment in this session completes. They are fixed rules over those results, not a model score.</p>;
+    return <p className={`${workspaceSurface} px-4 py-6 text-[13px] text-[#FAFAFA]/55`}>Findings appear after an analysis run in this session completes. They are deterministic checks over those results, not a model score.</p>;
   }
   const groups = groupFindings(findings);
   return (
@@ -542,15 +992,15 @@ function RecordPanel({ context, sessionId, jobs }: { context: LabContext; sessio
               ["Window", d?.date_range ? `${d.date_range[0]} → ${d.date_range[1]}` : "—"],
               ["Split", d ? `${d.split.status}${d.split.n_validation != null ? ` · ${fmtInt(d.split.n_validation)}` : ""}` : "—"],
               ["Layout", d ? (d.layout.verified ? "Verified generator" : "Not verified") : "—"],
-              ["Session", sessionId ?? "Created on the first experiment"],
+              ["Session", sessionId ?? "Created on the first analysis run"],
             ]}
           />
         </div>
         {d?.split.note ? <p className="mt-3 text-[12.5px] leading-relaxed text-[#FAFAFA]/45">{d.split.note}</p> : null}
       </section>
       <section className={`${workspaceSurface} p-4 xl:col-span-2`}>
-        <h2 className="text-[13px] font-medium">Experiments in this session</h2>
-        {latest.length === 0 ? <p className="mt-2 text-[13px] text-[#FAFAFA]/50">None yet. Single-chart maps are not stored as experiments.</p> : (
+        <h2 className="text-[13px] font-medium">Analysis runs in this session</h2>
+        {latest.length === 0 ? <p className="mt-2 text-[13px] text-[#FAFAFA]/50">None yet. Single-chart maps are not stored as multi-image runs.</p> : (
           <ul className="mt-3 divide-y divide-[#2E2E2E]">
             {latest.map((job) => (
               <li key={job.job_id} className="flex flex-wrap items-baseline justify-between gap-2 py-2 text-[13px]">

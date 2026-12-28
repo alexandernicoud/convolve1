@@ -17,8 +17,10 @@ const surface: Surface = {
   sl: [0.01],
   horizons: [1, 5],
   label: [[[1, 2]], [[3, 4]]],
+  cagr: null,
   mtm: null,
   best: { tp: 0.02, sl: 0.01, h: 5 },
+  score: { label: "Label payoff", unit: "percent", kind: "cagr", lower_is_better: false },
   source: "audit",
 };
 

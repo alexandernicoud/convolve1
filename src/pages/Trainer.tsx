@@ -41,6 +41,7 @@ import { NumericInput } from "@/components/forms/NumericInput";
 import { fmtDateTime, fmtInt } from "@/lib/viz/format";
 import { datasetListLabel } from "@/features/review/lib/naming";
 import { ExperimentSelector } from "@/features/review/components/ExperimentSelector";
+import { OperationConflictNotice, SubmissionUncertainty } from "@/features/reliability";
 
 const fieldClass =
   "w-full rounded-lg border border-white/12 bg-[#0a0a0a]/70 h-10 px-3 text-[13px] text-[#F5F5F5] placeholder-[#F5F5F5]/40 focus:border-white/30 focus:ring-1 focus:ring-white/50";
@@ -211,6 +212,9 @@ export default function Trainer() {
     runSummary,
     openReview,
     handleStartTraining,
+    operationConflict,
+    clearOperationConflict,
+    resultsPath,
     activeTrainerRun,
     recentTrainerRuns,
   } = useTrainerConfig();
@@ -1151,7 +1155,7 @@ export default function Trainer() {
           <button
             type="button"
             data-help="train-run"
-            onClick={handleStartTraining}
+            onClick={() => void handleStartTraining()}
             disabled={starting || splitRefused || (splitPreview.loading && !splitPreview.data)}
             className="flex shrink-0 items-center justify-center gap-2 rounded-lg accent-btn convolve-press px-5 py-2.5 text-sm font-medium  transition-all hover:shadow-lg hover:shadow-white/10 disabled:cursor-not-allowed disabled:opacity-50"
           >
@@ -1757,6 +1761,14 @@ export default function Trainer() {
 
       <div className="space-y-4 border-t border-white/[0.07] pt-5">
         <StepHeading step={5} title="Review and train" description="Check the plan, then start. Training continues on the server if you leave this page." className="mb-0" />
+      <SubmissionUncertainty tool="trainer" resultsPath={resultsPath} />
+      <OperationConflictNotice
+        conflict={operationConflict}
+        existingRunHref={operationConflict?.existingRunId ? resultsPath(operationConflict.existingRunId) : null}
+        onRetryFresh={() => void handleStartTraining(true)}
+        onDismiss={clearOperationConflict}
+        busy={starting}
+      />
       {error && (
         <div className="rounded-xl border border-red-400/25 bg-red-400/[0.06] px-4 py-3 text-[13.5px] text-red-100/90" role="alert">
           {error}

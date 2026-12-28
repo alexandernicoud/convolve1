@@ -138,8 +138,8 @@ export function HeroComposition({
   layout = "viewport",
 }: {
   className?: string;
-  /** `viewport` = absolute % stage for desktop overlay; `stack` = in-flow mobile. */
-  layout?: "viewport" | "stack";
+  /** `viewport` = desktop overlay. `stage` = layered phone composition. `stack` = fallback flow. */
+  layout?: "viewport" | "stage" | "stack";
 }) {
   const reduce = useReducedMotion();
   const primarySrc = asset(PRIMARY);
@@ -166,10 +166,39 @@ export function HeroComposition({
           : { duration: 0 },
       };
 
+  if (layout === "stage") {
+    return (
+      <div className={cn("relative h-full w-full overflow-hidden", className)}>
+        <motion.div className="absolute z-[1]" style={{ left: "-1%", top: "20%", width: "94%" }} {...primaryEnter}>
+          <Frame>
+            <div className="relative w-full overflow-hidden bg-[#050506]" style={{ aspectRatio: `${PRIMARY_AR}` }}>
+              {primarySrc ? (
+                <img
+                  src={primarySrc}
+                  alt="Labeling Optimizer result — scatter, score distribution and parameter correlation"
+                  className="absolute inset-0 h-full w-full object-contain object-top"
+                  draggable={false}
+                  decoding="async"
+                />
+              ) : null}
+            </div>
+          </Frame>
+        </motion.div>
+        <div className="absolute z-[3]" style={{ right: 0, top: "9%", width: "min(54%, 13rem)" }}>
+          <NotificationEntrance play={play} reduce={Boolean(reduce)}>
+            <NotificationCard />
+          </NotificationEntrance>
+        </div>
+        <motion.div className="absolute z-[2]" style={{ left: "1%", top: "40%", width: "min(44%, 11.5rem)" }} {...saliencyEnter}>
+          <SaliencyCard src={saliencySrc} />
+        </motion.div>
+      </div>
+    );
+  }
+
   if (layout === "stack") {
     return (
-      /* Clip lateral nudge of the notification so it cannot widen the document */
-      <div className={cn("relative isolate w-full overflow-x-clip overflow-y-visible", className)}>
+      <div className={cn("relative flex w-full flex-col gap-4 overflow-x-clip", className)}>
         <motion.div className="relative z-[1] w-full" {...primaryEnter}>
           <Frame>
             <div className="relative w-full overflow-hidden bg-[#050506]" style={{ aspectRatio: `${PRIMARY_AR}` }}>
@@ -185,15 +214,15 @@ export function HeroComposition({
             </div>
           </Frame>
         </motion.div>
-        <div className="absolute right-0 top-0 z-[3] w-[min(78%,280px)] -translate-y-[45%] translate-x-[8%]">
+        <motion.div className="relative z-[2] w-full max-w-[22rem]" {...saliencyEnter}>
+          <SaliencyCard src={saliencySrc} />
+        </motion.div>
+        <div className="relative z-[3] w-full max-w-[22rem]">
           <NotificationEntrance play={play} reduce={Boolean(reduce)}>
             <NotificationCard />
           </NotificationEntrance>
+          <p className="mt-2 font-mono text-[10px] uppercase tracking-[0.12em] text-white/40">Simulated example</p>
         </div>
-        <motion.div className="relative z-[2] mt-[-18%] w-[min(72%,320px)]" {...saliencyEnter}>
-          <SaliencyCard src={saliencySrc} />
-        </motion.div>
-        <p className="mt-3 font-mono text-[9px] uppercase tracking-[0.12em] text-white/28">Simulated example</p>
       </div>
     );
   }

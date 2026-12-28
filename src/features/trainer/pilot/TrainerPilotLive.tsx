@@ -1,11 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useLocation, useSearchParams } from "react-router-dom";
+import {
+  ExperimentContextBar,
+  resolveInstrumentExperimentId,
+  withExperimentDestination,
+} from "@/features/research/laboratory";
 import { ArrowRight, Download, RefreshCw, Square, WifiOff } from "lucide-react";
 import type { TrainerProgressResponse, TrainingEpoch, TrainingSession } from "@/lib/api";
 import { downloadText, fmtClock, fmtDateTime, fmtDuration, fmtInt, fmtNum, fmtPct, isFiniteNum, MISSING, toCsv } from "@/lib/viz/format";
 import { cx } from "@/features/review/components/primitives";
 import { marketLabel, STAGE_DETAIL, STAGE_LABEL, STAGE_ORDER, elapsedSeconds, epochProgress, fmtPhaseSeconds, patienceUsed, remainingLikely, remainingUpperBound, stageOf, timingRows } from "@/features/trainer/lib";
 import { selectionName } from "@/features/trainer/evaluation";
+import { epochField } from "@/features/trainer/epochFields";
 import { fmtSci, runCompute } from "@/features/trainer/compute";
 import { EPOCH_CSV_COLUMNS } from "@/features/trainer/TrainingSessionPage";
 import type { Connection } from "@/features/trainer/useTrainingRun";
@@ -13,10 +19,65 @@ import { availableCurves, curveLabel, PilotCurve, preferredCurve, type CurveId }
 import { checkpointView, formatEpochMetric, sessionMethodology } from "./resultsModel";
 import { PilotInfo } from "./PilotInfo";
 import { TrainerLiveAssistance } from "./trainerAssistance";
+import { ExperimentAssign } from "@/features/review/components/ExperimentAssign";
 import { EpochBlocks, StageList, type StageState } from "@/features/workspace/progress";
 import { focusRing, pilotSurface, usePaneRemainder } from "./PilotLayout";
+import { useConfigurationGuidance } from "@/features/workflow/guidance/controller";
+import { terminalPreviewActive } from "@/features/workflow/guidance/preview";
+import { recordedFacts } from "@/features/workflow/guidance/terminal";
+import { observationNote, trainingObservation } from "@/features/workflow/evidence";
+import { computationWatch, trainerWaiting } from "@/features/workflow/guidance/topics";
 
 const surface = pilotSurface;
+
+/** Finished results replace the live view. This publishes the same completion draft so a watched run can still open the dialog. A historical result stays closed unless a development preview is requested. */
+export function useTrainerCompletionGuidance(runId: string, session: TrainingSession | null) {
+  const location = useLocation();
+  const savedEpoch = session?.summary?.saved_weights_epoch;
+  const fallbackWeights = session?.summary?.saved_weights_are_fallback === true;
+  const modelReady = savedEpoch != null && !fallbackWeights;
+  const savedMetrics = modelReady ? session?.summary?.saved_weights_metrics ?? null : null;
+  const selection = session?.selection_metric?.name ?? null;
+  const selectionValue = savedMetrics && selection ? epochField(savedMetrics, selection) : null;
+  const fraction = selection === "val_loss" || selection === "val_asv" || selection === "val_vtr" ? false : true;
+  useConfigurationGuidance({
+    active: false,
+    items: [],
+    computation: session ? computationWatch("succeeded", runId) : null,
+    terminal: session
+      ? {
+          runId,
+          instrument: "train",
+          status: "succeeded",
+          identity: [session.model_name?.replace(/\.keras$/i, ""), session.dataset?.name].filter(Boolean).join(" · ") || "Training run",
+          artifactReady: modelReady,
+          facts: recordedFacts([
+            { label: "Saved epoch", value: modelReady && savedEpoch != null ? String(savedEpoch) : null },
+            { label: selectionName(session), value: isFiniteNum(selectionValue) ? (fraction ? fmtPct(selectionValue) : fmtNum(selectionValue)) : null },
+            { label: "Epochs recorded", value: isFiniteNum(session.epochs_completed) ? String(session.epochs_completed) : null },
+          ]),
+          preview: terminalPreviewActive(location.search, "trainer"),
+          observation: observationNote(trainingObservation(session, runId)),
+          primary: modelReady
+            ? { label: "Configure analysis", href: `/tools/analysis?model=${encodeURIComponent(`trained:${runId}`)}`, kind: "continue" }
+            : { label: "Review this run", href: location.pathname, kind: "inspect" },
+          secondary: modelReady
+            ? [
+                { label: "View training results", href: location.pathname, kind: "inspect" },
+                {
+                  label: "Configure backtesting",
+                  href: withExperimentDestination(
+                    `/tools/backtester?modelRunId=${encodeURIComponent(runId)}`,
+                    resolveInstrumentExperimentId({ search: new URLSearchParams(location.search), runId }),
+                  ),
+                  kind: "continue",
+                },
+              ]
+            : [],
+        }
+      : null,
+  });
+}
 
 type Metric = { id: string; label: string; value: string; emphasis?: boolean };
 
@@ -32,7 +93,7 @@ function bestRow(session: TrainingSession | null): TrainingEpoch | undefined {
 }
 
 function metric(id: string, label: string, key: string, row: TrainingEpoch | undefined, emphasis = false): Metric | null {
-  const raw = row ? (row as Record<string, unknown>)[key] : undefined;
+  const raw = row ? epochField(row, key) : undefined;
   if (!isFiniteNum(raw)) return null;
   return { id, label, value: formatEpochMetric(key, raw), emphasis };
 }
@@ -93,6 +154,84 @@ export function TrainerPilotLive({
   const session = data.session ?? null;
   const stage = stageOf(data);
   const running = !replay && data.status !== "done" && data.status !== "succeeded" && data.status !== "failed" && data.status !== "cancelled" && data.status !== "interrupted";
+  const trainerStatus = replay
+    ? null
+    : connection === "reconnecting"
+      ? "uncertain"
+      : data.status === "queued" || data.status === "running"
+        ? data.status
+        : data.status === "done" || data.status === "succeeded"
+          ? "succeeded"
+          : data.status === "interrupted"
+            ? "interrupted"
+            : data.status === "failed"
+              ? "failed"
+              : data.status === "cancelled"
+                ? "cancelled"
+              : connection === "live" && running
+                ? "running"
+                : null;
+  const liveTraining = trainerStatus === "running" || trainerStatus === "queued";
+  const location = useLocation();
+  const [searchParams] = useSearchParams();
+  const liveExperimentId = resolveInstrumentExperimentId({ search: searchParams, runId });
+  const backtestHref = withExperimentDestination(
+    `/tools/backtester?modelRunId=${encodeURIComponent(runId)}`,
+    liveExperimentId,
+  );
+  const analysisHref = withExperimentDestination(
+    `/tools/analysis?model=${encodeURIComponent(`trained:${runId}`)}`,
+    liveExperimentId,
+  );
+  const savedEpoch = session?.summary?.saved_weights_epoch;
+  const fallbackWeights = session?.summary?.saved_weights_are_fallback === true;
+  const modelReady = trainerStatus === "succeeded" && savedEpoch != null && !fallbackWeights;
+  const savedMetrics = modelReady ? session?.summary?.saved_weights_metrics ?? null : null;
+  const selection = session?.selection_metric?.name ?? null;
+  const selectionValue = savedMetrics && selection ? epochField(savedMetrics, selection) : null;
+  const fraction = selection === "val_loss" || selection === "val_asv" || selection === "val_vtr" ? false : true;
+  const resumeEpoch = trainerStatus === "interrupted" && typeof session?.resumable_from_epoch === "number" ? session.resumable_from_epoch : null;
+  const terminal = trainerStatus === "succeeded" || trainerStatus === "failed" || trainerStatus === "cancelled" || trainerStatus === "interrupted"
+    ? {
+        runId,
+        instrument: "train" as const,
+        status: trainerStatus as "succeeded" | "failed" | "cancelled" | "interrupted",
+        identity: [session?.model_name?.replace(/\.keras$/i, ""), session?.dataset?.name].filter(Boolean).join(" · ") || "Training run",
+        artifactReady: modelReady,
+        recoverable: resumeEpoch != null,
+        facts: recordedFacts([
+          { label: "Saved epoch", value: modelReady && savedEpoch != null ? String(savedEpoch) : null },
+          { label: selection ? selectionName({ selection_metric: { name: selection } }) : "Selection metric", value: isFiniteNum(selectionValue) ? (fraction ? fmtPct(selectionValue) : fmtNum(selectionValue)) : null },
+          { label: "Epochs recorded", value: isFiniteNum(session?.epochs_completed) ? String(session?.epochs_completed) : null },
+        ]),
+        detail: trainerStatus === "failed" ? session?.error ?? data.error_message ?? null : null,
+        preview: terminalPreviewActive(location.search, "trainer"),
+        primary: trainerStatus === "interrupted" && resumeEpoch != null
+          ? { label: "Inspect recovery options", href: `${location.pathname}#recovery`, kind: "inspect" as const }
+          : modelReady
+            ? { label: "Backtest model", href: backtestHref, kind: "continue" as const }
+            : { label: "Review this run", href: location.pathname, kind: "inspect" as const },
+        secondary: modelReady
+          ? [
+              { label: "View training results", href: location.pathname, kind: "inspect" as const },
+              { label: "Analyse model", href: analysisHref, kind: "continue" as const },
+            ]
+          : [],
+      }
+    : null;
+  useConfigurationGuidance({
+    active: liveTraining,
+    items: liveTraining ? trainerWaiting({
+      runId,
+      metric: session?.selection_metric?.name ?? session?.options?.selection_metric ?? null,
+      retention: session?.research?.retention ?? session?.options?.research_retention ?? null,
+      research: session?.research?.enabled === true,
+      epochsCompleted: session?.epochs_completed,
+      epochsTotal: session?.epochs_total ?? session?.config?.epochs ?? null,
+    }) : [],
+    computation: trainerStatus ? computationWatch(trainerStatus, runId) : null,
+    terminal,
+  });
   const stopping = !replay && data.status === "cancelled" && session?.worker_active === true;
   const [now, setNow] = useState(() => Date.now() / 1000);
   useEffect(() => {
@@ -159,6 +298,7 @@ export function TrainerPilotLive({
 
   return (
     <div ref={paneRef} className="flex flex-col gap-1 pb-2 font-sans text-[#FAFAFA]" style={budget ? { minHeight: budget } : undefined} data-trainer-live="">
+      <ExperimentContextBar experimentFolderId={liveExperimentId} runId={runId} className="mb-1" />
       <header className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
         <div className="min-w-0">
           <h2 className="truncate text-[18px] font-semibold leading-none tracking-[-0.03em]">
@@ -196,6 +336,7 @@ export function TrainerPilotLive({
             </button>
           ) : null}
           <Link to="/tools/trainer" className="text-[#FAFAFA]/55 hover:text-[#FAFAFA]">New training</Link>
+          <ExperimentAssign placement="header" kind="run" assetId={runId} />
           <Link to="/tools/run-log/trainer" className="text-[#FAFAFA]/55 hover:text-[#FAFAFA]">Previous runs</Link>
         </nav>
       </header>
@@ -207,7 +348,9 @@ export function TrainerPilotLive({
         <div className="flex items-center gap-3 rounded-xl border border-amber-300/25 bg-amber-300/[0.05] px-3 py-2 text-[13px] text-amber-100/90">
           <WifiOff className="h-4 w-4 shrink-0" />
           <span className="flex-1">
-            The browser lost contact with the API ({failures} failed {failures === 1 ? "attempt" : "attempts"}). Training on the machine is unchanged. The figures below are the last update received.
+            Status could not be refreshed ({failures} failed {failures === 1 ? "attempt" : "attempts"}). Training on the
+            machine is unchanged. Figures below are the last confirmed update — a failed poll does not mark the run as
+            failed.
           </span>
           <button type="button" className={cx(focusRing, "inline-flex items-center gap-1.5 text-[#FAFAFA]")} onClick={refresh}>
             <RefreshCw className="h-3.5 w-3.5" /> Retry
@@ -346,7 +489,7 @@ function ProgressCard({
   const queue = session?.queue;
 
   return (
-    <section className={cx(surface, "px-3 py-2.5")}>
+    <section data-computation-progress className={cx(surface, "px-3 py-2.5")}>
       <div className="flex items-start justify-between gap-3">
         <div>
           <p className="text-[12px] text-[#FAFAFA]/45">{pre ? STAGE_LABEL[stage] : "Epochs"}</p>
@@ -418,7 +561,7 @@ function StageTimeline({ stage, queued, epochsDone }: { stage: string; queued: b
 function CheckpointPanel({ session, stage, saved }: { session: TrainingSession | null; stage: string; saved: boolean }) {
   const best = bestRow(session);
   const criterion = session?.selection_metric?.name ?? "val_loss";
-  const value = best ? formatEpochMetric(criterion, (best as Record<string, unknown>)[criterion]) : MISSING;
+  const value = best ? formatEpochMetric(criterion, epochField(best, criterion)) : MISSING;
   const patience = patienceUsed(session);
   const es = session?.architecture?.early_stopping;
   const enabled = es?.enabled !== false;
@@ -521,7 +664,7 @@ function ResumeBar({
   onResume: () => void;
 }) {
   return (
-    <section className={cx(surface, "flex flex-wrap items-center justify-between gap-3 px-3 py-2.5")}>
+    <section id="recovery" className={cx(surface, "flex flex-wrap items-center justify-between gap-3 px-3 py-2.5")}>
       <p className="max-w-3xl text-[12.5px] leading-snug text-[#FAFAFA]/65">
         A recovery checkpoint exists after epoch {epoch}. Resume continues this run from epoch {epoch + 1}.
         {mode === "approximate" ? " Continuation is approximate: a resumed run is not claimed to match an uninterrupted one." : ""}

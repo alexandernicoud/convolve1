@@ -160,7 +160,16 @@ export const useRunsStore = create<RunsStore>((set, get) => ({
       set((state) => {
         if (ownerId !== owner) return state;
         const mergedRunsById: Record<string, GlobalRun> = {};
-        for (const r of runs) mergedRunsById[r.id] = sanitizeRunRoute(r);
+        for (const r of runs) {
+          const incoming = sanitizeRunRoute(r);
+          const local = state.runsById[incoming.id];
+          // Never regress a run already known to be terminal back to running/queued.
+          if (local && FINAL_STATUSES.has(local.status) && !FINAL_STATUSES.has(incoming.status)) {
+            mergedRunsById[incoming.id] = local;
+          } else {
+            mergedRunsById[incoming.id] = incoming;
+          }
+        }
         for (const [id, local] of Object.entries(state.runsById)) {
           if (mergedRunsById[id]) continue;
           if (local.status === "running" || local.status === "queued") mergedRunsById[id] = local;
@@ -198,8 +207,26 @@ export const useRunsStore = create<RunsStore>((set, get) => ({
 
       set(state => {
         if (ownerId !== owner) return { isPolling: false };
-        const mergedRunsById = { ...state.runsById, ...newRunsById };
-        const mergedActiveRunIds = [...state.activeRunIds.filter(id => !newActiveRunIds.includes(id) && mergedRunsById[id]), ...newActiveRunIds];
+        const mergedRunsById = { ...state.runsById };
+        const acceptedActive: string[] = [];
+        for (const [id, run] of Object.entries(newRunsById)) {
+          const existing = state.runsById[id];
+          if (existing && FINAL_STATUSES.has(existing.status) && !FINAL_STATUSES.has(run.status)) {
+            continue;
+          }
+          mergedRunsById[id] = run;
+          if (run.status === 'running' || run.status === 'queued') {
+            acceptedActive.push(id);
+          }
+        }
+        const mergedActiveRunIds = [
+          ...state.activeRunIds.filter(id => {
+            if (acceptedActive.includes(id)) return false;
+            const r = mergedRunsById[id];
+            return Boolean(r && (r.status === 'running' || r.status === 'queued'));
+          }),
+          ...acceptedActive,
+        ];
 
         persistCurrent(mergedRunsById, mergedActiveRunIds);
 
@@ -225,6 +252,12 @@ export const useRunsStore = create<RunsStore>((set, get) => ({
       if (!sessionOwns(stamp) || ownerId !== owner) return;
       set(state => {
         if (ownerId !== owner) return state;
+        const existing = state.runsById[runId];
+        if (existing && FINAL_STATUSES.has(existing.status) && !FINAL_STATUSES.has(run.status)) {
+          const cleanedActive = state.activeRunIds.filter(id => id !== runId);
+          persistCurrent(state.runsById, cleanedActive);
+          return { activeRunIds: cleanedActive };
+        }
         const newRunsById = {
           ...state.runsById,
           [runId]: run,

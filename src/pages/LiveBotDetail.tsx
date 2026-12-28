@@ -84,10 +84,17 @@ export default function LiveBotDetail({ pilot = false }: { pilot?: boolean } = {
     try {
       const result = await fn();
       const outcome = result && typeof result === "object" && "outcome" in result ? (result as { outcome?: string | null }).outcome : null;
-      if (outcome === "skipped_already_ran") setNotice("The latest completed bar was already evaluated; no new run was created.");
-      else if (outcome === "skipped_in_progress") setNotice("A run for the latest completed bar is already in progress.");
+      const outcomeMsg = result && typeof result === "object" && "outcome_message" in result ? (result as { outcome_message?: string | null }).outcome_message : null;
+      if (outcomeMsg && outcome !== "created_success") setNotice(outcomeMsg);
+      else if (outcome === "skipped_already_ran") setNotice("The latest completed candle has already been evaluated; no duplicate run was created.");
+      else if (outcome === "skipped_in_progress") setNotice("An execution for the latest completed candle is already in progress.");
+      else if (outcome === "fenced_out") setNotice("Execution ownership transferred to another worker; no duplicate economic action was taken.");
       if (key === "close" && result && typeof result === "object" && result !== null && "performance" in result) {
-        setData(result as BotTradingDetailFull);
+        const detail = result as BotTradingDetailFull;
+        setData(detail);
+        if (detail.summary?.lifecycle_state === "closing") {
+          setNotice("Market data was unavailable to liquidate immediately. Pending entries were cancelled and this bot is now in closing state awaiting validated settlement.");
+        }
       } else {
         await load();
       }
@@ -155,6 +162,7 @@ export default function LiveBotDetail({ pilot = false }: { pilot?: boolean } = {
         onResume={() => void runAction("resume", () => botsApi.resumeBot(botId))}
         onClose={() => void runAction("close", () => botsApi.closeBot(botId))}
         onArchive={() => void runArchive()}
+        onRefresh={() => void load()}
       />
     );
   }

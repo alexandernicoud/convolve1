@@ -11,6 +11,7 @@ import {
   deployRouteForModel,
   improveRouteForModel,
 } from "@/features/review/lib/nodeActions";
+import { datasetName, isOpaqueName, modelName, runName, TOOL_LABELS } from "@/features/review/lib/naming";
 import { contextFromLocation } from "./transfers";
 import type {
   ArtifactState,
@@ -77,6 +78,7 @@ export function idleWorkflow(accountId: string | null): ResolvedWorkflow {
     overview: "loading",
     unrelatedRunId: null,
     dropStored: false,
+    observation: null,
   };
 }
 
@@ -238,7 +240,7 @@ function bareTool(instrument: WorkflowInstrument | null): WorkflowAction | null 
     return action({ id: "generate-form", kind: "configure", label: "Choose a market instrument.", to: "/tools/generator", stage: "generate" });
   }
   if (instrument === "overview") {
-    return action({ id: "begin-generate", kind: "configure", label: "Generate a labelled dataset", to: "/tools/generator", stage: "generate" });
+    return action({ id: "begin-generate", kind: "configure", label: "Create training data", to: "/tools/generator", stage: "generate" });
   }
   return null;
 }
@@ -258,14 +260,49 @@ function membershipOf(data: ReviewOverviewResponse | null, asset: ResearchAssetI
 
 function titleOf(data: ReviewOverviewResponse | null, asset: ResearchAssetId | null): string | null {
   if (!data || !asset) return null;
-  if (asset.kind === "model") return data.models.find((model) => model.id === asset.id)?.name || "Model";
+  if (asset.kind === "model") {
+    const model = data.models.find((item) => item.id === asset.id);
+    return model ? presentModel(model) : "Neural network";
+  }
   if (asset.kind === "dataset") {
     const dataset = findDataset(data, asset.id);
-    return dataset?.name || dataset?.display_name || "Dataset";
+    return dataset ? presentDataset(dataset) : "Dataset";
   }
   if (asset.kind === "bot") return data.bots.find((bot) => bot.id === asset.id)?.name || "Paper bot";
   const run = data.runs.find((item) => item.id === asset.id);
-  return run?.display_name || run?.auto_name || "Research run";
+  return run ? presentRun(data, run) : "Recorded research";
+}
+
+function fileTitle(value?: string | null): boolean {
+  return Boolean(value && /\.(keras|h5|zip)$/i.test(value.trim()));
+}
+
+function presentModel(model: ReviewModel): string {
+  const named = modelName(model);
+  const file = fileTitle(model.display_name) || fileTitle(model.name) || fileTitle(named.title);
+  if ((file || named.opaque) && named.derived && !isOpaqueName(named.derived)) return named.derived;
+  if (!named.opaque && !isOpaqueName(named.title)) return named.title;
+  return model.source === "uploaded" ? "Uploaded neural network" : "Neural network";
+}
+
+function presentDataset(dataset: ReviewDataset): string {
+  const named = datasetName(dataset);
+  if (!named.opaque && !isOpaqueName(named.title)) return named.title;
+  if (dataset.kind === "test") return "Test set";
+  if (dataset.kind === "training") return "Training set";
+  return "Dataset";
+}
+
+function presentRun(data: ReviewOverviewResponse | null, run: ReviewRun): string {
+  const titles = new Map<string, string>();
+  for (const model of data?.models ?? []) {
+    const title = presentModel(model);
+    if (model.id) titles.set(model.id, title);
+    if (model.training_run_id) titles.set(model.training_run_id, title);
+  }
+  const named = runName(run, titles);
+  if (!named.opaque && !isOpaqueName(named.title)) return named.title;
+  return TOOL_LABELS[run.tool] || "Recorded research";
 }
 
 function lineageOwns(lineage: ReviewLineage | null, asset: ResearchAssetId | null): boolean {
@@ -456,17 +493,17 @@ export function resolveWorkflow(input: ResolveInput): ResolvedWorkflow {
   if (input.page?.evidence) {
     actions.push(
       action({
-        id: "evidence",
+        id: input.page.evidence.to.includes("src=optimizer") ? "configure-generator" : "evidence",
         kind: "evidence",
         label: input.page.evidence.label,
         to: input.page.evidence.to,
-        stage: instrument === "improve" ? "improve" : ((instrument as WorkflowStage) || "analyse"),
+        stage: input.page.evidence.to.includes("src=optimizer") ? "generate" : instrument === "improve" ? "improve" : ((instrument as WorkflowStage) || "analyse"),
         limitation: input.page.evidence.limitation ?? null,
       }),
     );
   }
   if (liveMatch) {
-    actions.push(action({ id: "open-live", kind: "continuation", label: "Open the running computation", to: liveMatch.route ? toCanonical(liveMatch.route) : `/tools/run-log`, stage: "train", asset }));
+    actions.push(action({ id: "open-live", kind: "continuation", label: "Inspect the running computation", to: liveMatch.route ? toCanonical(liveMatch.route) : `/tools/run-log`, stage: "train", asset }));
   }
   const interrupted = [run, trainingRun].find((item) => item?.status === "interrupted");
   if (interrupted) {
@@ -474,7 +511,7 @@ export function resolveWorkflow(input: ResolveInput): ResolvedWorkflow {
       action({
         id: "open-interrupted",
         kind: "continuation",
-        label: "Open the interrupted run",
+        label: "Inspect your interrupted research session",
         to: openRun(interrupted),
         stage: interrupted.tool === "backtester" ? "evaluate" : interrupted.tool === "trainer" ? "train" : "generate",
         asset: { kind: "run", id: interrupted.id },
@@ -487,7 +524,7 @@ export function resolveWorkflow(input: ResolveInput): ResolvedWorkflow {
       action({
         id: "train-dataset",
         kind: "continuation",
-        label: "Train on this dataset",
+        label: "Configure your neural network",
         to: `/tools/trainer?datasetId=${encodeURIComponent(dataset.dataset_id)}`,
         stage: "train",
         asset: { kind: "dataset", id: dataset.dataset_id },
@@ -499,7 +536,7 @@ export function resolveWorkflow(input: ResolveInput): ResolvedWorkflow {
       action({
         id: "backtest-dataset",
         kind: "available",
-        label: "Open the backtester with this dataset",
+        label: "Evaluate economic behaviour",
         to: `/tools/backtester?datasetId=${encodeURIComponent(dataset.dataset_id)}`,
         stage: "evaluate",
         asset: { kind: "dataset", id: dataset.dataset_id },
@@ -507,8 +544,8 @@ export function resolveWorkflow(input: ResolveInput): ResolvedWorkflow {
     );
   }
   if (model) {
-    actions.push(action({ id: "analyse-model", kind: "available", label: "Analyse model", to: analysisRouteForModel(model), stage: "analyse", asset: { kind: "model", id: model.id } }));
-    actions.push(action({ id: "backtest-model", kind: "available", label: "Backtest model", to: backtestRouteForModel(model), stage: "evaluate", asset: { kind: "model", id: model.id } }));
+    actions.push(action({ id: "analyse-model", kind: "available", label: "Understand what your model has learned", to: analysisRouteForModel(model), stage: "analyse", asset: { kind: "model", id: model.id } }));
+    actions.push(action({ id: "backtest-model", kind: "available", label: "Evaluate economic behaviour", to: backtestRouteForModel(model), stage: "evaluate", asset: { kind: "model", id: model.id }, limitation: "A finished training run is not an independent economic evaluation." }));
     actions.push(
       action({
         id: "deploy-model",
@@ -525,7 +562,7 @@ export function resolveWorkflow(input: ResolveInput): ResolvedWorkflow {
         action({
           id: "improve-model",
           kind: "available",
-          label: "Branch an improvement",
+          label: "Compare an improvement branch",
           to: improveRouteForModel(model, "workflow", "pilot"),
           stage: "improve",
           asset: { kind: "model", id: model.id },
@@ -539,19 +576,16 @@ export function resolveWorkflow(input: ResolveInput): ResolvedWorkflow {
       action({
         id: "open-run",
         kind: "continuation",
-        label: lab ? "Open analysis" : "Open this run",
+        label: lab ? "Inspect the recorded analysis" : run.tool === "optimizer" || run.tool === "labeling" ? "Investigate your labeling candidates" : "Inspect this recorded run",
         to: openRun(run),
-        stage: lab ? "analyse" : "train",
+        stage: lab ? "analyse" : run.tool === "optimizer" || run.tool === "labeling" ? "define" : run.tool === "generator" || run.tool === "training-chart-generator" ? "generate" : run.tool === "backtester" ? "evaluate" : "train",
         asset: { kind: "run", id: run.id },
       }),
     );
   }
   if (asset?.kind === "bot") {
-    actions.push(action({ id: "open-bot", kind: "continuation", label: "Open bot monitoring", to: `/tools/deploy/bots/${encodeURIComponent(asset.id)}`, stage: "deploy", asset }));
+    actions.push(action({ id: "open-bot", kind: "continuation", label: "Inspect this paper bot", to: `/tools/deploy/bots/${encodeURIComponent(asset.id)}`, stage: "deploy", asset }));
     actions.push(action({ id: "open-fleet", kind: "available", label: "Open the fleet", to: "/tools/deploy/fleet", stage: "deploy" }));
-  }
-  if (run && (run.tool === "optimizer" || run.tool === "labeling")) {
-    limitations.push("Label search is in-sample. This does not reconstruct a generator transfer.");
   }
   if (selection === "none" && input.page?.formAsset && !input.page.requirement) {
     limitations.push("Dataset in the form. Not a saved context.");
@@ -559,15 +593,18 @@ export function resolveWorkflow(input: ResolveInput): ResolvedWorkflow {
 
   let primary: WorkflowAction | null = actions.find((item) => item.id === "requirement") || actions.find((item) => item.id === "open-interrupted") || actions.find((item) => item.id === "open-live") || null;
   if (!primary && selection === "none" && !input.page?.formAsset) primary = bareTool(instrument);
+  if (!primary) primary = actions.find((item) => item.id === "configure-generator") || null;
   if (!primary && run && isLabRun(run)) primary = actions.find((item) => item.id === "open-run") || null;
-  if (!primary && asset?.kind === "dataset" && dataset?.kind === "training") primary = actions.find((item) => item.id === "train-dataset") || null;
+  if (!primary && dataset?.kind === "training" && (asset?.kind === "dataset" || instrument === "generate")) {
+    primary = actions.find((item) => item.id === "train-dataset") || null;
+  }
   if (!primary && lineage && data && lineage.backtests.length) {
     const linked = [...lineage.backtests]
       .map((item) => data.runs.find((run) => run.id === item.run_id))
       .filter((item): item is ReviewRun => Boolean(item))
       .sort((a, b) => (b.updated_at || 0) - (a.updated_at || 0))[0];
     primary = linked
-      ? action({ id: "open-backtest", kind: "continuation", label: "Open backtest", to: openRun(linked), stage: "evaluate", asset: { kind: "run", id: linked.id }, limitation: linked.backtest?.performance?.estimate ? "Label-payoff estimate" : null })
+      ? action({ id: "open-backtest", kind: "continuation", label: "Inspect the recorded evaluation", to: openRun(linked), stage: "evaluate", asset: { kind: "run", id: linked.id }, limitation: linked.backtest?.performance?.estimate ? "Label-payoff estimate. This is not a profitability result." : "A completed evaluation is not a deployment recommendation." })
       : null;
     if (!linked) limitations.push("A backtest is linked. Its result is not in this overview.");
   }
@@ -576,7 +613,7 @@ export function resolveWorkflow(input: ResolveInput): ResolvedWorkflow {
       .map((item) => data.runs.find((run) => run.id === item.run_id))
       .filter((item): item is ReviewRun => Boolean(item))
       .sort((a, b) => (b.updated_at || 0) - (a.updated_at || 0))[0];
-    if (linked) primary = action({ id: "open-analysis", kind: "continuation", label: "Open analysis", to: openRun(linked), stage: "analyse", asset: { kind: "run", id: linked.id } });
+    if (linked) primary = action({ id: "open-analysis", kind: "continuation", label: "Inspect the recorded analysis", to: openRun(linked), stage: "analyse", asset: { kind: "run", id: linked.id } });
   }
   if (!primary && model && !backtestRefs.length) primary = actions.find((item) => item.id === "backtest-model") || null;
   if (!primary && model && !analysisRefs.length) primary = actions.find((item) => item.id === "analyse-model") || null;
@@ -586,6 +623,12 @@ export function resolveWorkflow(input: ResolveInput): ResolvedWorkflow {
   if (primary && !actions.some((item) => item.id === primary!.id)) actions.unshift(primary);
 
   if (selection === "none" && !primary && instrument === "overview") primary = bareTool("overview");
+
+  let title = model ? presentModel(model) : dataset ? presentDataset(dataset) : run ? presentRun(data, run) : titleOf(data, asset);
+  if ((title == null || title === "Recorded research") && input.page?.formAsset?.kind === "dataset" && data) {
+    const named = findDataset(data, input.page.formAsset.id);
+    if (named) title = presentDataset(named);
+  }
 
   return {
     accountId: input.accountId,
@@ -597,7 +640,7 @@ export function resolveWorkflow(input: ResolveInput): ResolvedWorkflow {
       experimentId: member.experimentId,
       membership: member.membership,
       experimentName: member.experimentName,
-      title: model?.name || dataset?.name || dataset?.display_name || titleOf(data, asset),
+      title,
       lineage: datasetLink === "recovered" || analysisQuality === "recovered" || backtestQuality === "recovered" ? "recovered" : asset ? "recorded" : "none",
     },
     stages,
@@ -609,5 +652,6 @@ export function resolveWorkflow(input: ResolveInput): ResolvedWorkflow {
     overview: input.overviewState,
     unrelatedRunId,
     dropStored,
+    observation: input.page?.observation ?? null,
   };
 }

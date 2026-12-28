@@ -8,7 +8,7 @@ import {
   type ReactNode,
 } from "react";
 import type { Session, User } from "@supabase/supabase-js";
-import { canonicalDevOrigin, confirmCallbackPath, oauthRedirectTo, safeAppPath } from "@/lib/authRedirect";
+import { authContinuation, canonicalDevOrigin, confirmCallbackPath, oauthRedirectTo } from "@/lib/authRedirect";
 import { getSupabaseClient, isSupabaseConfigured } from "@/lib/supabase";
 import { applyAuthenticatedIdentity } from "@/session/lifecycle";
 import "@/session/install";
@@ -111,7 +111,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const signUp = useCallback(async (email: string, password: string, metadata?: Record<string, unknown>, nextPath?: string) => {
     const supabase = getSupabaseClient();
-    const next = nextPath ? safeAppPath(nextPath) : null;
+    const next = nextPath ? authContinuation(nextPath) : null;
     const { data, error } = await supabase.auth.signUp({
       email,
       password,
@@ -127,7 +127,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const signInWithGoogle = useCallback(async (redirectPath = "/dashboard") => {
-    const path = redirectPath.startsWith("/") ? redirectPath : "/dashboard";
+    const path = authContinuation(redirectPath);
     const { error } = await getSupabaseClient().auth.signInWithOAuth({
       provider: "google",
       options: {

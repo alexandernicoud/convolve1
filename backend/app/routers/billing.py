@@ -30,8 +30,13 @@ def _call(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
 
 @router.get("/catalog")
 def get_catalog() -> Dict[str, Any]:
+    from app.services.operating_mode import current_effective
+
     out = catalog.public()
+    effective = current_effective()
     out["mode"] = config.BILLING_MODE
+    out["operating_mode"] = effective.operating_mode
+    out["checkout_enabled"] = effective.checkout_enabled
     out["blocked_countries"] = sorted(config.BILLING_BLOCKED_COUNTRIES)
     return out
 
@@ -135,6 +140,8 @@ def post_portal(request: Request) -> Dict[str, Any]:
 
 @router.post("/webhook/{provider}")
 async def post_webhook(provider: str, request: Request) -> Dict[str, Any]:
+    # Webhook reconciliation stays available whenever billing infrastructure is configured.
+    # Operating mode and the purchase-pause switch never drop existing payment events.
     if config.BILLING_MODE == "off" or provider != providers.get().name or provider == "simulator":
         raise HTTPException(status_code=404, detail="Not found")
     payload = await request.body()

@@ -15,6 +15,7 @@ import { ArchiveHomepage, ArchiveIndex, ArchiveLayout } from "@/features/researc
 import { AuthProvider } from "@/context/AuthContext";
 import { AccentProvider } from "@/features/accent/AccentProvider";
 import { ProtectedRoute, isProtectedAppPath } from "@/components/auth/ProtectedRoute";
+import { AuthArrival } from "@/components/auth/AuthArrival";
 import Header from "@/components/Header";
 import Footer from "@/components/Footer";
 import GlobalBackground from "@/components/AppBackground";
@@ -25,6 +26,7 @@ import VisionHome2 from "./pages/VisionHome2";
 import VisionHome3 from "./pages/VisionHome3";
 import About2Page from "./features/marketing2/About2Page";
 import Products2Page from "./features/marketing2/Products2Page";
+import HomeV2Page from "./features/marketing2/v2/HomeV2Page";
 import PrivacyPage from "./features/legal/PrivacyPage";
 import TermsPage from "./features/legal/TermsPage";
 import RiskDisclosurePage from "./features/legal/RiskDisclosurePage";
@@ -49,10 +51,12 @@ import ResetPassword from "./pages/auth/ResetPassword";
 
 import { ReferralClaimer } from "./features/rewards/ReferralClaimer";
 import { WorkspaceShell } from "@/components/layout/WorkspaceShell";
+import { RouteErrorBoundary } from "@/features/reliability/ErrorBoundary";
+import { inferInstrument, inferResearchId } from "@/features/reliability/diagnostics";
+import { WorkspaceRouteFallback } from "@/components/skeleton/Skeleton";
 
 // Signed-in workspace pages load on demand, so public pages do not download the research tools.
 const Docs = lazy(() => import("./pages/Docs"));
-const HomeV2Page = lazy(() => import("./features/marketing2/v2/HomeV2Page"));
 const FirstModelLaunch = lazy(() => import("./pages/FirstModelLaunch"));
 const RunLog = lazy(() => import("./pages/RunLog"));
 const Account = lazy(() => import("./pages/Account"));
@@ -103,6 +107,7 @@ const FeedbackPage = lazy(() => import("./features/feedback/FeedbackPage"));
 const CitationReviewPage = lazy(() => import("./features/rewards/CitationReviewPage"));
 const FeedbackReviewPage = lazy(() => import("./features/feedback/FeedbackReviewPage"));
 const AdminPage = lazy(() => import("./features/admin/AdminPage"));
+const EntryPreview = import.meta.env.DEV ? lazy(() => import("./features/entry/EntryPreview")) : null;
 const LiveBotDetail = lazy(() => import("./pages/LiveBotDetail"));
 
 function ScrollToTop() {
@@ -155,7 +160,7 @@ function PageWrapper({ children }: { children: React.ReactNode }) {
 }
 
 function AppShell() {
-  const { pathname } = useLocation();
+  const { pathname, search } = useLocation();
   const { headerContentPushPx } = useHeaderReveal();
   const isMarketing2 =
     pathname === "/" ||
@@ -202,7 +207,11 @@ function AppShell() {
     }
   }, [pathname]);
 
+  const onProtectedRoute = isProtectedAppPath(pathname);
+
   useEffect(() => {
+    if (!onProtectedRoute) return;
+
     let interval: ReturnType<typeof setInterval> | null = null;
     let isActive = true;
 
@@ -243,7 +252,7 @@ function AppShell() {
       stopInterval();
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
-  }, []);
+  }, [onProtectedRoute]);
 
   return (
     <div className="flex min-h-screen flex-col">
@@ -253,25 +262,43 @@ function AppShell() {
           <TechBackground />
         </>
       : null}
+      <AuthArrival />
       <ScrollToTop />
       <Header />
       <ActiveRunBanner />
       <main
         className={cn(
           "flex min-h-0 flex-grow flex-col transition-[padding-top] duration-200 ease-out",
-          (pathname === "/dashboard" || pathname.startsWith("/dashboard/")) && "bg-black text-white",
+          (pathname === "/dashboard" || pathname.startsWith("/dashboard/")) && "bg-[#050505] text-white",
           isHomeLanding && "bg-black",
           isCompactHeaderPathname(pathname) && "overflow-hidden"
         )}
-        style={{
-          /* Compact workspace uses fixed TechnicalLayout; main padding would stack and add a false gap */
-          paddingTop: isCompactHeaderPathname(pathname) ? 0 : headerContentPushPx,
+          style={{
+          /* Compact workspace uses fixed TechnicalLayout; main padding would stack and add a false gap.
+             The homepage bleeds under the floating public nav so the hero field is continuous. */
+          paddingTop: isCompactHeaderPathname(pathname) || pathname === "/" ? 0 : headerContentPushPx,
         }}
       >
-        <Suspense fallback={<div className="min-h-[60vh] flex-1 bg-black" aria-busy="true" />}>
+        <Suspense
+          fallback={
+            onProtectedRoute ? (
+              <WorkspaceRouteFallback />
+            ) : (
+              <div className="min-h-[60vh] flex-1 bg-[#050506]" aria-busy="true" role="status">
+                <span className="sr-only">Loading page</span>
+              </div>
+            )
+          }
+        >
+        <RouteErrorBoundary
+          resetKey={`${pathname}${search}`}
+          instrument={inferInstrument(pathname)}
+          researchId={inferResearchId(pathname, search)}
+        >
         <Routes>
           {/* Main pages */}
           <Route path="/" element={<PageWrapper><HomeV2Page /></PageWrapper>} />
+          {EntryPreview ? <Route path="/dev/entry-preview" element={<PageWrapper><EntryPreview /></PageWrapper>} /> : null}
           <Route path="/homepage-v2" element={<KeepHashRedirect to="/" />} />
           <Route path="/archive/homepage" element={<PageWrapper><ArchiveHomepage /></PageWrapper>} />
           <Route path="/first-model/launch" element={<PageWrapper><FirstModelLaunch /></PageWrapper>} />
@@ -365,6 +392,7 @@ function AppShell() {
               <Route path="activity" element={<FleetActivityView />} />
             </Route>
             <Route path="/tools/deploy/bots/:botId" element={<DeployBotPilotPage />} />
+            <Route path="/tools/deploy/bot/:botId" element={<CompatRedirect />} />
             <Route path="/tools/deploy" element={<DeployPilotPage />} />
             <Route path="/tools/deploy/pilot/fleet/*" element={<CompatRedirect />} />
             <Route path="/tools/deploy/pilot/fleet" element={<CompatRedirect />} />
@@ -412,6 +440,7 @@ function AppShell() {
           {/* Fallback */}
           <Route path="*" element={<PageWrapper><NotFound /></PageWrapper>} />
         </Routes>
+        </RouteErrorBoundary>
         </Suspense>
       </main>
       {showFooter ? <Footer /> : null}

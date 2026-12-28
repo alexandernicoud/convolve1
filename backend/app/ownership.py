@@ -1,8 +1,8 @@
 """Scope pipeline runs, datasets, models, and bots to the authenticated user.
 
 Mismatch → 404, never 403. Canonical owner is JWT ``sub`` when AUTH_REQUIRED.
-When AUTH_REQUIRED is false, checks are skipped so current production stays up
-until the explicit cutover.
+AUTH_REQUIRED is on unless the environment explicitly sets it false. A missing
+value does not disable these checks.
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from app.auth import get_current_user_id, require_user_id
-from app.config import AUTH_REQUIRED, USER_ID
+from app.config import APP_PROFILE, AUTH_REQUIRED, USER_ID
 from app.db import SessionLocal
 from app.models import Bot, PipelineRun, UserDataset, UserModel
 
@@ -120,9 +120,23 @@ def lookup_run_owner(run_id: str) -> Optional[str]:
     db = SessionLocal()
     try:
         row = db.get(PipelineRun, run_id)
-        return str(row.user_id) if row is not None else None
+        if row is not None:
+            return str(row.user_id)
     finally:
         db.close()
+    if APP_PROFILE != "local":
+        return None
+    from app.paths import iter_backtest_dirs, iter_run_dirs
+
+    from app.paths import canonical_user_id, is_user_uuid
+
+    found: Set[str] = set()
+    for rid, _path, owner in list(iter_run_dirs()) + list(iter_backtest_dirs()):
+        if rid == run_id and owner and is_user_uuid(owner):
+            found.add(canonical_user_id(owner))
+    if len(found) == 1:
+        return next(iter(found))
+    return None
 
 
 def _is_uuid(value: Any) -> bool:
@@ -131,6 +145,24 @@ def _is_uuid(value: Any) -> bool:
         return bool(value)
     except (ValueError, TypeError):
         return False
+
+
+def _same_account(existing_user_id: Any, uid: uuid.UUID) -> bool:
+    try:
+        return uuid.UUID(str(existing_user_id)) == uid
+    except (ValueError, TypeError):
+        return False
+
+
+def _mutation_owner_ok(existing_user_id: Any, owner_id: Optional[str]) -> bool:
+    """Trusted workers pass no owner. A supplied owner must be the recorded account."""
+    if owner_id is None:
+        return True
+    try:
+        uid = uuid.UUID(str(owner_id))
+    except (ValueError, TypeError):
+        return False
+    return _same_account(existing_user_id, uid)
 
 
 def record_pipeline_run(
@@ -175,11 +207,53 @@ def record_pipeline_run(
     status = canonical_run_status(status) or "running"
     if charge and credits.enforced():
         credits.ensure_allocations(uid)
+    # Persist durable operation identity on the ownership row (credits on or off).
+    merged_extra: Dict[str, Any] = dict(extra or {})
+    if request_key:
+        rk = str(request_key).strip()[:120]
+        if rk:
+            merged_extra["request_key"] = rk
+            # Material fingerprint so a reused key with different params cannot silently diverge.
+            if params:
+                import hashlib
+
+                blob = json.dumps(params, sort_keys=True, default=str)
+                merged_extra["operation_fingerprint"] = hashlib.sha256(blob.encode("utf-8")).hexdigest()[:32]
     db = SessionLocal()
     try:
+        if request_key:
+            prior_id = credits.find_run_id_for_operation(db, uid, str(request_key).strip())
+            if prior_id and prior_id != run_id:
+                prior_row = db.get(PipelineRun, prior_id)
+                if prior_row is not None and _same_account(prior_row.user_id, uid):
+                    if merged_extra.get("operation_fingerprint") and prior_row.extra_json:
+                        try:
+                            prior_extra = json.loads(prior_row.extra_json)
+                        except Exception:
+                            prior_extra = {}
+                        prior_fp = prior_extra.get("operation_fingerprint")
+                        if prior_fp and prior_fp != merged_extra.get("operation_fingerprint"):
+                            raise credits.OperationPayloadMismatch(prior_id, str(prior_fp))
+                    raise credits.DuplicateSubmission(prior_id)
         existing = db.get(PipelineRun, run_id)
-        extra_json = json.dumps(extra) if extra else None
+        extra_json = json.dumps(merged_extra) if merged_extra else None
+        if existing is not None and not _same_account(existing.user_id, uid):
+            logger.warning("Refusing to update pipeline_run %s owned by another account", run_id)
+            raise HTTPException(status_code=404, detail="Run not found")
         if existing is None:
+            if status in ("queued", "running"):
+                from app.services import beta_policy
+                from app.services.research_jobs import AdmissionError, check_daily_limit
+
+                beta_policy._lock_user_row(db, uid)
+                try:
+                    check_daily_limit(str(uid), tool, db=db)
+                except AdmissionError as exc:
+                    raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+                norm_tool = "generator" if tool == "training-chart-generator" else tool
+                if norm_tool == "trainer" and parent_run_id:
+                    norm_tool = "improve"
+                beta_policy.enforce_research_submission(db, str(uid), tool=norm_tool)
             if charge and credits.billing_enabled():
                 from app.billing import service as billing
 
@@ -223,11 +297,26 @@ def record_pipeline_run(
                 existing.extra_json = extra_json
             db.add(existing)
         db.commit()
-    except (credits.InsufficientCredits, credits.PriceChanged, credits.DuplicateSubmission, BillingError):
+    except HTTPException:
         db.rollback()
         raise
-    except Exception:
+    except (
+        credits.InsufficientCredits,
+        credits.PriceChanged,
+        credits.DuplicateSubmission,
+        credits.OperationPayloadMismatch,
+        BillingError,
+    ):
         db.rollback()
+        raise
+    except Exception as exc:
+        db.rollback()
+        from sqlalchemy.exc import IntegrityError
+
+        if isinstance(exc, IntegrityError):
+            winner = db.get(PipelineRun, run_id)
+            if winner is not None and not _same_account(winner.user_id, uid):
+                raise HTTPException(status_code=404, detail="Run not found") from exc
         logger.exception("Failed to record pipeline_run %s", run_id)
         raise
     finally:
@@ -243,10 +332,13 @@ def update_pipeline_run_state(
     message: Optional[str] = None,
     error_summary: Optional[str] = None,
     artifact_ref: Optional[str] = None,
+    owner_id: Optional[str] = None,
 ) -> bool:
     """Persist a lifecycle transition. Terminal rows are not moved back to running.
 
-    Returns False when the row is missing or the transition is rejected.
+    Returns False when the row is missing, the transition is rejected, or
+    ``owner_id`` is set and is not the recorded owner. A false result is not
+    success. Trusted workers omit ``owner_id`` and keep updating the row they claimed.
     Missing rows are ignored so legacy disk-only runs keep working.
     """
     status = canonical_run_status(status)
@@ -255,6 +347,9 @@ def update_pipeline_run_state(
     try:
         row = db.get(PipelineRun, run_id)
         if row is None:
+            return False
+        if not _mutation_owner_ok(row.user_id, owner_id):
+            logger.warning("Refusing pipeline_run %s update from another account", run_id)
             return False
         previous = row.status
         if row.status in TERMINAL_RUN_STATUSES and status is not None and status != row.status:
@@ -282,6 +377,60 @@ def update_pipeline_run_state(
             if row.finished_at is None:
                 row.finished_at = datetime.now(timezone.utc)
         db.add(row)
+        # D9-R: Emit deduplicated Research completion/failure notification inside the
+        # state-transition transaction using a savepoint so delivery/notification errors
+        # can NEVER roll back completed research.
+        if (
+            row.status in ("succeeded", "failed", "interrupted")
+            and previous not in TERMINAL_RUN_STATUSES
+            and row.user_id is not None
+        ):
+            try:
+                from app.services import notifications as notif_svc
+
+                extra = _load_extra(row.extra_json)
+                tool_name = str(row.tool or "").strip().lower()
+                if tool_name == "trainer" and (row.parent_run_id or extra.get("improve") or extra.get("is_improve")):
+                    tool_name = "improve"
+                subject_label = (
+                    extra.get("display_name")
+                    or extra.get("model_name")
+                    or extra.get("dataset_name")
+                    or extra.get("symbol")
+                    or (
+                        ", ".join(str(s) for s in extra.get("symbols")[:3])
+                        if isinstance(extra.get("symbols"), list) and extra.get("symbols")
+                        else None
+                    )
+                    or row.artifact_ref
+                )
+                detail_parts: List[str] = []
+                if isinstance(extra.get("epochs"), int) and extra["epochs"] > 0:
+                    detail_parts.append(f"{extra['epochs']} epochs")
+                if row.status != "succeeded" and row.error_summary:
+                    detail_parts.append(row.error_summary[:120])
+                action_map = {
+                    "generator": f"/tools/generator?run={row.id}",
+                    "trainer": f"/tools/trainer?run={row.id}",
+                    "improve": f"/tools/improve?run={row.id}",
+                    "analysis": f"/tools/analysis?run={row.id}",
+                    "backtester": f"/tools/backtester?run={row.id}",
+                    "labeling-optimizer": f"/tools/labeling-optimizer?run={row.id}",
+                    "testdata": f"/tools/backtester?run={row.id}",
+                }
+                notif_svc.emit_research_run_event_in_tx(
+                    db,
+                    user_id=str(row.user_id),
+                    tool=tool_name,
+                    run_id=str(row.id),
+                    status=row.status,
+                    subject_label=str(subject_label) if subject_label else None,
+                    detail_summary=" · ".join(detail_parts) if detail_parts else None,
+                    action_path=action_map.get(tool_name),
+                    metadata={"artifact_ref": row.artifact_ref},
+                )
+            except Exception:
+                logger.exception("D9-R research notification emission failed for run %s (non-fatal)", run_id)
         db.commit()
     except Exception:
         db.rollback()
@@ -306,18 +455,28 @@ def _load_extra(raw: Optional[str]) -> Dict[str, Any]:
     return parsed if isinstance(parsed, dict) else {}
 
 
-def merge_run_extra(run_id: str, patch: Dict[str, Any]) -> None:
-    """Merge keys into pipeline_runs.extra_json. Missing row is a no-op."""
+def merge_run_extra(run_id: str, patch: Dict[str, Any], owner_id: Optional[str] = None) -> None:
+    """Merge keys into pipeline_runs.extra_json. Missing row is a no-op.
+
+    When ``owner_id`` is set, a row owned by someone else is not modified and
+    the call raises 404. Trusted workers omit ``owner_id``.
+    """
     db = SessionLocal()
     try:
         row = db.get(PipelineRun, run_id)
         if row is None:
             return
+        if not _mutation_owner_ok(row.user_id, owner_id):
+            logger.warning("Refusing to merge pipeline_run %s extra for another account", run_id)
+            raise HTTPException(status_code=404, detail="Run not found")
         extra = _load_extra(row.extra_json)
         extra.update(patch)
         row.extra_json = json.dumps(extra)
         db.add(row)
         db.commit()
+    except HTTPException:
+        db.rollback()
+        raise
     except Exception:
         db.rollback()
         logger.exception("Failed to merge pipeline_run extra %s", run_id)
@@ -442,14 +601,153 @@ def reconcile_orphaned_pipeline_runs() -> int:
     return changed
 
 
+def _manifest_user_id(path) -> Optional[str]:
+    mf = path / "run_manifest.json"
+    if not mf.is_file():
+        mf = path / "run_info.json"
+    if not mf.is_file():
+        return None
+    try:
+        data = json.loads(mf.read_text(encoding="utf-8"))
+    except (OSError, TypeError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    raw = data.get("user_id")
+    return str(raw) if raw else None
+
+
+def _stamp_owner(path) -> Optional[str]:
+    """UUID stamped in a manifest, or None when the stamp is missing or not a user id."""
+    from app.paths import canonical_user_id, is_user_uuid
+
+    stamped = _manifest_user_id(path)
+    if not stamped or not is_user_uuid(stamped):
+        return None
+    return canonical_user_id(stamped)
+
+
+def _disk_owned_run_ids(user_id: str) -> Set[str]:
+    """Run ids whose on-disk owner is unambiguously this user.
+
+    A directory under ``runs/<user uuid>/`` belongs to that account. A manifest
+    inside another account's directory cannot reassign it. A legacy flat directory
+    is recovered only when its manifest user id is exactly this user and the same
+    run id is not already stored under a different account. A missing or non-UUID
+    stamp is not an owner.
+    """
+    from app.paths import canonical_user_id, is_user_uuid, iter_backtest_dirs, iter_run_dirs
+
+    if not is_user_uuid(user_id):
+        return set()
+    owner = canonical_user_id(user_id)
+    namespaced: Set[str] = set()
+    foreign: Set[str] = set()
+    legacy: Set[str] = set()
+    for rid, path, disk_owner in list(iter_run_dirs()) + list(iter_backtest_dirs()):
+        if disk_owner and is_user_uuid(disk_owner):
+            dir_owner = canonical_user_id(disk_owner)
+            if dir_owner == owner:
+                namespaced.add(rid)
+            else:
+                foreign.add(rid)
+            continue
+        if _stamp_owner(path) == owner:
+            legacy.add(rid)
+    return namespaced | (legacy - foreign)
+
+
+def _manifest_tool_and_status(run_id: str, user_id: str) -> tuple[str, str, Optional[str], Optional[str]]:
+    """Best-effort (tool, status, route, parent_run_id) from on-disk artifacts for soft-heal."""
+    from app.paths import backtest_run_dir, run_dir_for
+
+    run_path = run_dir_for(run_id, user_id)
+    mf = run_path / "run_manifest.json"
+    if mf.is_file():
+        try:
+            data = json.loads(mf.read_text(encoding="utf-8"))
+        except (OSError, TypeError, ValueError):
+            data = None
+        if isinstance(data, dict) and data.get("tool"):
+            status = canonical_run_status(str(data.get("status") or "succeeded")) or "succeeded"
+            return (
+                str(data["tool"]),
+                status,
+                data.get("route") if isinstance(data.get("route"), str) else None,
+                data.get("parent_run_id") if isinstance(data.get("parent_run_id"), str) else None,
+            )
+    bt = backtest_run_dir(run_id, user_id)
+    info = bt / "run_info.json"
+    if info.is_file():
+        try:
+            data = json.loads(info.read_text(encoding="utf-8"))
+        except (OSError, TypeError, ValueError):
+            data = None
+        if isinstance(data, dict):
+            status = canonical_run_status(str(data.get("status") or "succeeded")) or "succeeded"
+            return "backtester", status, f"/tools/backtester/runs/{run_id}", None
+    if run_path.is_dir():
+        return "trainer", "succeeded", f"/tools/trainer/runs/{run_id}", None
+    return "unknown", "succeeded", None, None
+
+
+def heal_pipeline_run_from_disk(run_id: str, user_id: str) -> Optional[PipelineRun]:
+    """Re-insert a missing local ownership row from disk. Never charges credits.
+
+    A namespaced directory stays with that account even if a manifest names someone
+    else. A legacy folder is recovered only when its manifest user id is this user
+    and the run is not already stored under another account. An existing row for
+    another account is left unchanged.
+    """
+    if APP_PROFILE != "local" or not _is_uuid(user_id):
+        return None
+    if run_id not in _disk_owned_run_ids(user_id):
+        return None
+    uid = uuid.UUID(str(user_id))
+    db = SessionLocal()
+    try:
+        existing = db.get(PipelineRun, run_id)
+        if existing is not None and not _same_account(existing.user_id, uid):
+            logger.warning("Refusing to heal run %s onto another account", run_id)
+            return None
+    finally:
+        db.close()
+    tool, status, route, parent = _manifest_tool_and_status(run_id, user_id)
+    try:
+        record_pipeline_run(
+            run_id,
+            user_id,
+            tool,
+            status=status,
+            route=route,
+            parent_run_id=parent,
+            charge=False,
+            message="Restored from local disk after registry gap",
+        )
+    except Exception:
+        logger.exception("Could not heal pipeline_run %s from disk", run_id)
+        return None
+    db = SessionLocal()
+    try:
+        row = db.get(PipelineRun, run_id)
+        if row is not None:
+            db.expunge(row)
+        return row
+    finally:
+        db.close()
+
+
 def owned_run_ids(user_id: str) -> Set[str]:
     uid = _as_uuid(user_id)
     db = SessionLocal()
     try:
         rows = db.query(PipelineRun.id).filter(PipelineRun.user_id == uid).all()
-        return {r[0] for r in rows}
+        ids = {r[0] for r in rows}
     finally:
         db.close()
+    if APP_PROFILE == "local":
+        ids |= _disk_owned_run_ids(user_id)
+    return ids
 
 
 def assert_run_owner(run_id: str, user_id: str, db: Optional[Session] = None) -> PipelineRun:
@@ -458,9 +756,27 @@ def assert_run_owner(run_id: str, user_id: str, db: Optional[Session] = None) ->
     session = db or SessionLocal()
     try:
         row = session.get(PipelineRun, run_id)
-        if row is None or row.user_id != uid:
-            raise HTTPException(status_code=404, detail="Run not found")
-        return row
+        if row is not None and row.user_id == uid:
+            return row
+        if APP_PROFILE == "local" and run_id in _disk_owned_run_ids(user_id):
+            if own_session:
+                session.close()
+                own_session = False
+            healed = heal_pipeline_run_from_disk(run_id, user_id)
+            if healed is not None and healed.user_id == uid:
+                return healed
+            if db is not None:
+                db.expire_all()
+                row = db.get(PipelineRun, run_id)
+                if row is not None and row.user_id == uid:
+                    return row
+            else:
+                session = SessionLocal()
+                own_session = True
+                row = session.get(PipelineRun, run_id)
+                if row is not None and row.user_id == uid:
+                    return row
+        raise HTTPException(status_code=404, detail="Run not found")
     finally:
         if own_session:
             session.close()
@@ -503,6 +819,9 @@ def record_user_dataset(
     try:
         existing = db.get(UserDataset, dataset_id)
         extra_json = json.dumps(extra) if extra else None
+        if existing is not None and not _same_account(existing.user_id, uid):
+            logger.warning("Refusing to update dataset %s owned by another account", dataset_id)
+            raise HTTPException(status_code=404, detail="Dataset not found")
         if existing is None:
             db.add(
                 UserDataset(
@@ -525,6 +844,9 @@ def record_user_dataset(
                 existing.extra_json = extra_json
             db.add(existing)
         db.commit()
+    except HTTPException:
+        db.rollback()
+        raise
     except Exception:
         db.rollback()
         logger.exception("Failed to record user_dataset %s", dataset_id)
@@ -648,6 +970,9 @@ def record_user_model(
     try:
         existing = db.get(UserModel, model_id)
         extra_json = json.dumps(extra) if extra else None
+        if existing is not None and not _same_account(existing.user_id, uid):
+            logger.warning("Refusing to update model %s owned by another account", model_id)
+            raise HTTPException(status_code=404, detail="Model not found")
         if existing is None:
             db.add(
                 UserModel(
@@ -670,6 +995,9 @@ def record_user_model(
                 existing.extra_json = extra_json
             db.add(existing)
         db.commit()
+    except HTTPException:
+        db.rollback()
+        raise
     except Exception:
         db.rollback()
         logger.exception("Failed to record user_model %s", model_id)

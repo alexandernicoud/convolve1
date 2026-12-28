@@ -89,6 +89,18 @@ export function configAssistance(args: {
       { id: "costs", title: "Costs", severity: "info", detail: args.costs },
     ],
     recommendations,
+    researchRef: {
+      tool: "backtester",
+      page: "configuration",
+      label: args.modelName ? `Backtester · ${args.modelName}` : "Backtester",
+      training_run_id: args.trainedRunId || null,
+      config_draft: {
+        model_name: args.modelName || null,
+        threshold: args.threshold,
+        exits: args.exits,
+        costs: args.costs,
+      },
+    },
   };
 }
 
@@ -149,6 +161,15 @@ export function resultAssistance(summary: V2Summary, runId: string, focus: strin
     topics: TOPICS.filter((topic) => (focusTopics[focus] ?? focusTopics.overview).includes(topic.id)),
     findings,
     recommendations,
+    researchRef: {
+      tool: "backtester",
+      page: "completed",
+      label: `Backtester · ${summary.dataset.symbols?.[0] || runId.slice(0, 8)}`,
+      backtest_run_id: runId,
+      training_run_id: summary.model.trainer_run_id ?? summary.model.training_run_id ?? null,
+      model_id: summary.model.model_id ?? null,
+      dataset_id: summary.dataset.dataset_id ?? null,
+    },
   };
 }
 
@@ -162,6 +183,12 @@ export function liveAssistance(runId: string): AssistanceContext {
     topics: TOPICS.filter((topic) => ["strategy", "costs", "period"].includes(topic.id)),
     findings: [],
     recommendations: [],
+    researchRef: {
+      tool: "backtester",
+      page: "live",
+      label: `Backtester · ${runId.slice(0, 8)}`,
+      backtest_run_id: runId,
+    },
   };
 }
 

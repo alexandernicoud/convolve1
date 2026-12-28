@@ -9,8 +9,6 @@ import {
   Rocket,
   Ship,
   Network,
-  Settings,
-  User,
   HelpCircle,
   Gift,
   ShieldCheck,
@@ -22,6 +20,7 @@ import { cn } from "@/lib/utils";
 import { useEffect, useRef, useState } from "react";
 import { useCreditsStore } from "@/state/creditsStore";
 import { InstallSideLink } from "@/features/pwa/InstallUI";
+import { AccountMenu } from "./AccountMenu";
 import { readSidebarUnpinned, writeSidebarUnpinned } from "./sidebarCollapse";
 import { ResizeHandle } from "@/components/layout/ResizeHandle";
 import {
@@ -42,17 +41,24 @@ const formatCreditsCompact = (n: number): string => {
 };
 
 export const nav = [
-  { to: "/dashboard", label: "Overview", tag: "Overview", icon: LayoutDashboard, tour: "nav-monitor" },
-  { to: "/tools/run-log", label: "Search Hub", tag: "Experiments", icon: Network, tour: "nav-review" },
-  { to: "/tools/generator", label: "Datasets", tag: "Generate", icon: Database, tour: "nav-generate" },
-  { to: "/tools/trainer", label: "Models", tag: "Train", icon: Brain, tour: "nav-train" },
-  { to: "/tools/improve", label: "Improve", tag: "Improve", icon: FlaskConical, tour: "nav-improve" },
-  { to: "/tools/analysis", label: "Analysis", tag: "Analyse", icon: Microscope, tour: "nav-analyze" },
-  { to: "/tools/backtester", label: "Backtesting", tag: "Test", icon: LineChart, tour: "nav-backtest" },
-  { to: "/tools/optimizer", label: "Labeling", tag: "Optimize", icon: Tags, tour: "nav-labeling" },
-  { to: "/tools/deploy", label: "Deploy (paper)", tag: "Deploy", icon: Rocket, tour: "nav-deploy" },
-  { to: "/tools/deploy/fleet", label: "Fleet", tag: "Fleet", icon: Ship, tour: "nav-fleet" },
+  { to: "/dashboard", label: "Overview", tag: "Overview", icon: LayoutDashboard, tour: "nav-monitor", group: "overview" },
+  { to: "/tools/optimizer", label: "Labeling Optimizer", tag: "Optimize", icon: Tags, tour: "nav-labeling", group: "research" },
+  { to: "/tools/generator", label: "Generator", tag: "Generate", icon: Database, tour: "nav-generate", group: "research" },
+  { to: "/tools/trainer", label: "Trainer", tag: "Train", icon: Brain, tour: "nav-train", group: "research" },
+  { to: "/tools/analysis", label: "Analysis", tag: "Analyse", icon: Microscope, tour: "nav-analyze", group: "research" },
+  { to: "/tools/backtester", label: "Backtester", tag: "Test", icon: LineChart, tour: "nav-backtest", group: "research" },
+  { to: "/tools/improve", label: "Improve", tag: "Improve", icon: FlaskConical, tour: "nav-improve", group: "research" },
+  { to: "/tools/deploy", label: "Deploy", tag: "Deploy", icon: Rocket, tour: "nav-deploy", group: "execution" },
+  { to: "/tools/deploy/fleet", label: "Fleet", tag: "Fleet", icon: Ship, tour: "nav-fleet", group: "execution" },
+  { to: "/tools/run-log", label: "Search Hub", tag: "Library", icon: Network, tour: "nav-review", group: "library" },
 ] as const;
+
+const GROUP_LABEL: Record<string, string> = {
+  overview: "",
+  research: "Research",
+  execution: "Execution",
+  library: "Library",
+};
 
 /** Rail button chrome per density (selection is a shared sliding indicator). */
 function railBtn(d: SidebarDensity): string {
@@ -179,7 +185,7 @@ export function DashboardSidebar() {
   const cheapest = Math.min(...Object.values(costs).filter((c) => c > 0), Infinity);
   const low = enforced && balance != null && balance < cheapest;
   const creditsLabel = !loaded ? "…" : mode == null || balance == null ? "—" : enforced ? formatCreditsCompact(balance) : "Beta";
-  const usageActive = pathname === "/account" && /tab=usage/.test(search);
+  const usageActive = pathname === "/account" && /tab=(usage|billing|plan)/.test(search);
 
   const linkActive = (to: string) => sidebarLinkActive(pathname, to);
 
@@ -248,8 +254,8 @@ export function DashboardSidebar() {
       >
         <aside
           className={cn(
-            "flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-white/25",
-            "bg-black/95 shadow-[inset_0_1px_0_rgba(255,255,255,0.06)] backdrop-blur-xl",
+            "flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-[#2E2E2E]",
+            "bg-[#050505]/95 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] backdrop-blur-xl",
             "w-full",
           )}
           aria-label="Workspace toolbar. Right-click for pin options."
@@ -262,51 +268,56 @@ export function DashboardSidebar() {
             {indicator.ready ? (
               <span
                 aria-hidden
-                className="pointer-events-none absolute left-1.5 right-1.5 z-0 rounded-xl bg-white/[0.1] ring-1 ring-white/25"
+                className="pointer-events-none absolute left-1.5 right-1.5 z-0 rounded-xl bg-[#A6ECC8]/10 ring-1 ring-[#A6ECC8]/30"
                 style={{
                   top: indicator.top,
                   height: indicator.height,
                   transition: reduceMotion ? undefined : "top 220ms cubic-bezier(0.22, 1.4, 0.36, 1), height 180ms ease-out",
-                  boxShadow: "inset 0 0 0 1px rgba(255,255,255,0.06)",
+                  boxShadow: "inset 0 0 0 1px rgba(166,236,200,0.08)",
                 }}
               />
             ) : null}
-            {nav.map(({ to, label, tag, icon: Icon, tour }) => {
+            {nav.map(({ to, label, tag, icon: Icon, tour, group }, index) => {
               const active = linkActive(to);
+              const prev = index > 0 ? nav[index - 1] : null;
+              const groupTitle = GROUP_LABEL[group];
+              const showGroup = density === "wide" && groupTitle && (!prev || prev.group !== group);
               return (
-                <Tooltip key={to} delayDuration={200}>
-                  <TooltipTrigger asChild>
-                    <Link
-                      to={to}
-                      data-tour={tour}
-                      ref={(node) => {
-                        itemRefs.current[to] = node;
-                      }}
-                      onMouseEnter={() => setHoverKey(to)}
-                      onFocus={() => setHoverKey(to)}
-                      onBlur={() => setHoverKey(null)}
-                      className={cn(navBtn, active ? "accent-text text-white" : "text-white/70 hover:text-white")}
-                    >
-                      <Icon className="h-[20px] w-[20px] shrink-0 stroke-[1.75]" aria-hidden />
-                      {density === "stacked" ? (
-                        <span className={cn("max-w-[5.5rem] text-center text-[10px] font-semibold uppercase leading-tight tracking-wide", active ? "accent-text" : "text-white/55")}>
-                          {tag}
-                        </span>
-                      ) : density === "wide" ? (
-                        <span className="flex min-w-0 flex-col">
-                          <span className={cn("truncate text-[12.5px] font-medium leading-tight", active ? "accent-text" : "text-white/85")}>{label}</span>
-                          {tag !== label ? (
-                            <span className={cn("truncate text-[9px] font-semibold uppercase tracking-wide", active ? "accent-text opacity-80" : "text-white/40")}>{tag}</span>
-                          ) : null}
-                        </span>
-                      ) : null}
-                      <span className="sr-only">{label === tag ? label : `${label} · ${tag}`}</span>
-                    </Link>
-                  </TooltipTrigger>
-                  <TooltipContent side="right" className="border-white/10 bg-[#0a0a0a] text-neutral-200">
-                    {label}
-                  </TooltipContent>
-                </Tooltip>
+                <div key={to} className={cn(showGroup ? "mt-2" : undefined)}>
+                  {showGroup ? (
+                    <p className="mb-1 px-2.5 text-[10px] font-semibold uppercase tracking-wide text-white/40">{groupTitle}</p>
+                  ) : null}
+                  <Tooltip delayDuration={200}>
+                    <TooltipTrigger asChild>
+                      <Link
+                        to={to}
+                        data-tour={tour}
+                        ref={(node) => {
+                          itemRefs.current[to] = node;
+                        }}
+                        onMouseEnter={() => setHoverKey(to)}
+                        onFocus={() => setHoverKey(to)}
+                        onBlur={() => setHoverKey(null)}
+                        className={cn(navBtn, active ? "accent-text text-white" : "text-white/70 hover:text-white")}
+                      >
+                        <Icon className="h-[20px] w-[20px] shrink-0 stroke-[1.75]" aria-hidden />
+                        {density === "stacked" ? (
+                          <span className={cn("max-w-[5.5rem] text-center text-[10px] font-semibold uppercase leading-tight tracking-wide", active ? "accent-text" : "text-white/55")}>
+                            {tag}
+                          </span>
+                        ) : density === "wide" ? (
+                          <span className="flex min-w-0 flex-col">
+                            <span className={cn("truncate text-[12.5px] font-medium leading-tight", active ? "accent-text" : "text-white/85")}>{label}</span>
+                          </span>
+                        ) : null}
+                        <span className="sr-only">{label}</span>
+                      </Link>
+                    </TooltipTrigger>
+                    <TooltipContent side="right" className="border-white/10 bg-[#0a0a0a] text-neutral-200">
+                      {label}
+                    </TooltipContent>
+                  </Tooltip>
+                </div>
               );
             })}
           </nav>
@@ -319,43 +330,7 @@ export function DashboardSidebar() {
               hideLabel={density === "compact"}
               className={density === "wide" ? "gap-2.5 px-2.5 py-2 text-[12.5px] font-medium" : undefined}
             />
-            <SideLink to="/account?tab=earn" active={earnActive} icon={Gift} label="Earn" tip="Earn bonus credits: answer the feedback questionnaire or cite Convolve" density={density} />
-            <Tooltip delayDuration={200}>
-              <TooltipTrigger asChild>
-                <Link
-                  to="/account?tab=usage"
-                  className={cn(navBtn, usageActive ? "bg-white/[0.08] ring-1 ring-white/20" : "hover:bg-white/[0.06]")}
-                >
-                  <p className={cn("font-digits text-[11px] font-bold tabular-nums", density === "wide" ? "w-5 shrink-0 text-center" : "text-center", low ? "text-red-300" : "text-white")}>
-                    {creditsLabel}
-                  </p>
-                  <RailText d={density} tag="Credits" label="Credits" className="text-white/45" />
-                </Link>
-              </TooltipTrigger>
-              <TooltipContent side="right" className="max-w-[220px] border-white/10 bg-black text-white">
-                {!loaded ? "Checking the credit balance." : balance == null ? "Credit balance is unavailable." : enforced ? `${balance.toLocaleString()} credits available. Open usage and credits.` : "Runs are not charged yet. Open usage and credits."}
-              </TooltipContent>
-            </Tooltip>
-            <Tooltip delayDuration={200}>
-              <TooltipTrigger asChild>
-                <Link
-                  to="/account"
-                  className={cn(
-                    navBtn,
-                    accountActive
-                      ? "bg-white/12 text-white shadow-[0_0_16px_rgba(255,255,255,0.1)] ring-1 ring-white/30"
-                      : "text-white/70 hover:bg-white/[0.06] hover:text-white",
-                  )}
-                >
-                  <Settings className="h-[20px] w-[20px] shrink-0" aria-hidden />
-                  <RailText d={density} tag="Settings" label="Settings" className="text-white/55" />
-                  <span className="sr-only">Settings</span>
-                </Link>
-              </TooltipTrigger>
-              <TooltipContent side="right" className="border-white/10 bg-black text-white">
-                Settings
-              </TooltipContent>
-            </Tooltip>
+            <SideLink to="/account?tab=earn" active={earnActive} icon={Gift} label="Earn credits" tip="Earn bonus credits: answer the feedback questionnaire or cite Convolve" density={density} />
             <Tooltip delayDuration={200}>
               <TooltipTrigger asChild>
                 <Link
@@ -375,26 +350,22 @@ export function DashboardSidebar() {
                 Help center, guided tour and explanations
               </TooltipContent>
             </Tooltip>
-            <Tooltip delayDuration={200}>
-              <TooltipTrigger asChild>
-                <Link
-                  to="/account"
-                  className={cn(
-                    navBtn,
-                    accountActive
-                      ? "bg-white/12 text-white shadow-[0_0_16px_rgba(255,255,255,0.1)] ring-1 ring-white/30"
-                      : "text-white/70 hover:bg-white/[0.06] hover:text-white",
-                  )}
-                >
-                  <User className="h-[20px] w-[20px] shrink-0" aria-hidden />
-                  <RailText d={density} tag="Account" label="Account" className="text-white/55" />
-                  <span className="sr-only">Account</span>
-                </Link>
-              </TooltipTrigger>
-              <TooltipContent side="right" className="border-white/10 bg-black text-white">
-                Account
-              </TooltipContent>
-            </Tooltip>
+            <AccountMenu
+              density={density === "compact" ? "compact" : density === "wide" ? "wide" : "rail"}
+              side="top"
+              align={density === "wide" ? "start" : "center"}
+              triggerClassName={cn(
+                navBtn,
+                "border-0 bg-transparent shadow-none",
+                accountActive ? "bg-white/12 text-white ring-1 ring-white/30" : "text-white/70 hover:bg-white/[0.06] hover:text-white",
+              )}
+            />
+            {loaded && balance != null ? (
+              <p className={cn("px-1 text-[10px] text-white/40", density === "wide" ? "text-left" : "text-center")}>
+                <span className={cn("font-digits tabular-nums", low ? "text-red-300" : "text-white/70")}>{creditsLabel}</span>
+                {density === "wide" ? " credits" : null}
+              </p>
+            ) : null}
           </div>
         </aside>
         {revealed ? (

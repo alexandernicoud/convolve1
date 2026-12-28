@@ -1,11 +1,17 @@
 /** Pure tour state machine (no React, no fetch). The server stores ``OnboardingState``. */
 
-export type OnboardingStatus = "new" | "active" | "dismissed" | "completed";
+export type OnboardingStatus = "new" | "active" | "paused" | "dismissed" | "completed";
+
+export const ONBOARDING_VERSION = 3;
 
 export type OnboardingState = {
   status: OnboardingStatus;
   step: number;
+  spot?: number;
+  version?: number;
   welcome_seen: boolean;
+  completed_spots?: string[];
+  skipped_spots?: string[];
   updated_at?: string | null;
   completed_at?: string | null;
 };
@@ -14,17 +20,30 @@ export type OnboardingState = {
 export type TourPosition = { step: number; spot: number };
 
 export type TourAction =
-  | { type: "start"; step?: number }
+  | { type: "start"; step?: number; spot?: number }
   | { type: "next"; spotsInStep: number; stepCount: number }
   | { type: "prev"; spotsInPrevStep: number }
   | { type: "arrived" }
   | { type: "left" };
 
-export const INITIAL_STATE: OnboardingState = { status: "new", step: 0, welcome_seen: false };
+export const INITIAL_STATE: OnboardingState = {
+  status: "new",
+  step: 0,
+  spot: 0,
+  version: ONBOARDING_VERSION,
+  welcome_seen: false,
+  completed_spots: [],
+  skipped_spots: [],
+};
 
 /** The welcome overlay opens by itself exactly once: for a user who has never seen it. */
 export function shouldAutoWelcome(state: OnboardingState | null): boolean {
   return state != null && state.status === "new" && !state.welcome_seen;
+}
+
+/** True when the tour was explicitly paused and awaits resumption (distinct from dismissed/completed/new). */
+export function isTourPaused(state: OnboardingState | null): boolean {
+  return state != null && state.status === "paused";
 }
 
 /**
@@ -34,7 +53,7 @@ export function shouldAutoWelcome(state: OnboardingState | null): boolean {
 export function move(pos: TourPosition, action: TourAction): TourPosition | null {
   switch (action.type) {
     case "start":
-      return { step: Math.max(0, action.step ?? 0), spot: 0 };
+      return { step: Math.max(0, action.step ?? 0), spot: Math.max(0, action.spot ?? 0) };
     case "next":
       if (pos.spot < action.spotsInStep) return { step: pos.step, spot: pos.spot + 1 };
       return pos.step + 1 < action.stepCount ? { step: pos.step + 1, spot: 0 } : null;
@@ -52,6 +71,21 @@ export function move(pos: TourPosition, action: TourAction): TourPosition | null
 
 export function clampStep(step: number, stepCount: number): number {
   return Math.min(Math.max(0, Math.trunc(step) || 0), stepCount - 1);
+}
+
+/**
+ * Recover gracefully if a saved step/spot index from an older tour definition exceeds current bounds.
+ * Never resets existing users back to "new".
+ */
+export function clampPosition(
+  step: number,
+  spot: number | undefined,
+  spotCounts: readonly number[],
+): TourPosition {
+  const safeStep = clampStep(step, Math.max(1, spotCounts.length));
+  const maxSpot = Math.max(0, spotCounts[safeStep] ?? 0);
+  const safeSpot = Math.min(Math.max(0, Math.trunc(spot ?? 0) || 0), maxSpot);
+  return { step: safeStep, spot: safeSpot };
 }
 
 /** Popover placement: right of the target if it fits, else left, else below; bottom sheet on narrow screens. */

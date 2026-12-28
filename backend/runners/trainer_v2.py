@@ -16,7 +16,7 @@ import numpy as np
 import tensorflow as tf
 
 from runners import eval_metrics
-from runners.trainer_options import SELECTION_METRICS
+from runners.checkpoint_selection import MONITOR_METRICS, SELECTION_METRICS
 
 PREPROCESS_ID = "decode_png(rgb)|resize(area)|scale(1/255)|float32"
 NOISE_SIGMA = 0.02
@@ -52,16 +52,18 @@ def build_optimizer(opts: Dict[str, Any], steps_per_epoch: int, epochs: int):
     return tf.keras.optimizers.Adam(learning_rate=lr, **extra)
 
 
-def compile_metrics() -> List[Any]:
+def compile_metrics(threshold: float = 0.5) -> List[Any]:
+    """Classification metrics for training logs. Threshold-dependent counts share ``threshold``."""
+    t = float(threshold)
     return [
-        "accuracy",
-        tf.keras.metrics.Recall(name="label_1_recall"),
+        tf.keras.metrics.BinaryAccuracy(name="accuracy", threshold=t),
+        tf.keras.metrics.Recall(name="label_1_recall", thresholds=t),
         tf.keras.metrics.AUC(name="auc"),
         tf.keras.metrics.AUC(curve="PR", name="pr_auc"),
-        tf.keras.metrics.TruePositives(name="tp"),
-        tf.keras.metrics.TrueNegatives(name="tn"),
-        tf.keras.metrics.FalsePositives(name="fp"),
-        tf.keras.metrics.FalseNegatives(name="fn"),
+        tf.keras.metrics.TruePositives(name="tp", thresholds=t),
+        tf.keras.metrics.TrueNegatives(name="tn", thresholds=t),
+        tf.keras.metrics.FalsePositives(name="fp", thresholds=t),
+        tf.keras.metrics.FalseNegatives(name="fn", thresholds=t),
     ]
 
 
@@ -90,19 +92,226 @@ def class_weights(labels: Sequence[int], mode: str) -> Optional[Dict[int, float]
 
 
 class EpochScores(tf.keras.callbacks.Callback):
-    """Adds balanced accuracy, precision, recall and F1 (from the confusion counts Keras just
-    measured) and the learning rate to the epoch logs, before early stopping reads them."""
+    """Adds balanced accuracy, precision, recall, F1 and confusion counts from Keras' TP/TN/FP/FN,
+    plus the learning rate, before selection / early stopping / plateau callbacks read the logs."""
 
     def on_epoch_end(self, epoch, logs=None):
         if logs is None:
             return
         for prefix in ("", "val_"):
             for k, v in eval_metrics.epoch_scores(logs, prefix).items():
-                if v is not None:
-                    logs[k] = v
+                logs[k] = v
         lr = current_learning_rate(self.model)
         if lr is not None:
             logs["learning_rate"] = lr
+
+
+class ValidationProbabilityBuffer(tf.keras.metrics.Metric):
+    """Collects probabilities during the existing validation forward pass (not a second inference).
+
+    Cleared at ``on_test_begin`` so training batches do not contaminate the buffer. Read at
+    ``on_epoch_end`` before SelectionWeights.
+    """
+
+    def __init__(self, name: str = "asv_prob_buffer", **kwargs):
+        super().__init__(name=name, **kwargs)
+        self._chunks: List[np.ndarray] = []
+        self._n = self.add_weight(name="n", initializer="zeros", dtype=tf.float32)
+
+    def update_state(self, y_true, y_pred, sample_weight=None):
+        pred = y_pred
+        rank = pred.shape.rank
+        if rank is not None and rank >= 1 and pred.shape[-1] == 1:
+            pred = tf.squeeze(pred, axis=-1)
+        elif rank is not None and rank >= 1 and pred.shape[-1] == 2:
+            pred = pred[..., 1]
+        flat = tf.reshape(tf.cast(pred, tf.float32), [-1])
+
+        def _store(values):
+            arr = np.asarray(values, dtype=np.float64).ravel()
+            self._chunks.append(arr)
+            return np.float32(arr.shape[0])
+
+        n = tf.py_function(_store, [flat], tf.float32)
+        n.set_shape(())
+        self._n.assign_add(n)
+
+    def result(self):
+        return self._n
+
+    def reset_state(self):
+        self._chunks = []
+        self._n.assign(0.0)
+
+    def clear(self) -> None:
+        self.reset_state()
+
+    def probabilities(self) -> np.ndarray:
+        if not self._chunks:
+            return np.zeros((0,), dtype=np.float64)
+        return np.concatenate(self._chunks).astype(np.float64, copy=False)
+
+
+class AsvEpochCallback(tf.keras.callbacks.Callback):
+    """Writes ASV fields into epoch logs from buffered validation probabilities."""
+
+    def __init__(
+        self,
+        buffer: ValidationProbabilityBuffer,
+        panel: Any,
+        *,
+        threshold: float,
+        commission_pct: float,
+        slippage_pct: float,
+        unconditional: Optional[Dict[str, Any]] = None,
+    ):
+        super().__init__()
+        self.buffer = buffer
+        self.panel = panel
+        self.threshold = float(threshold)
+        self.commission_pct = float(commission_pct)
+        self.slippage_pct = float(slippage_pct)
+        self.unconditional = unconditional or {}
+        self.last_result: Dict[str, Any] = {}
+
+    def on_test_begin(self, logs=None):
+        # Drop any training-batch contamination before validation accumulates.
+        self.buffer.clear()
+
+    def on_epoch_end(self, epoch, logs=None):
+        if logs is None:
+            return
+        from runners import asv as asv_mod
+
+        probs = self.buffer.probabilities()
+        result = asv_mod.evaluate_signals(
+            probs,
+            self.panel,
+            threshold=self.threshold,
+            commission_pct=self.commission_pct,
+            slippage_pct=self.slippage_pct,
+        )
+        result = asv_mod.attach_incremental(result, self.unconditional)
+        self.last_result = result
+        for key, value in asv_mod.epoch_log_fields(result).items():
+            logs[key] = value
+        # Keep buffer ready for the next epoch's validation.
+        self.buffer.clear()
+
+
+class EconomicEpochCallback(tf.keras.callbacks.Callback):
+    """Shared validation-probability consumer for ASV and/or VTR (one buffer, one clear).
+
+    Runs after EpochScores and before plateau / early-stop / SelectionWeights so economic
+    metrics are present for monitors and checkpoint selection.
+    """
+
+    def __init__(
+        self,
+        buffer: ValidationProbabilityBuffer,
+        *,
+        threshold: float,
+        asv_panel: Any = None,
+        asv_costs: Optional[Dict[str, float]] = None,
+        asv_unconditional: Optional[Dict[str, Any]] = None,
+        vtr_ctx: Any = None,
+        vtr_unconditional: Optional[Dict[str, Any]] = None,
+    ):
+        super().__init__()
+        self.buffer = buffer
+        self.threshold = float(threshold)
+        self.asv_panel = asv_panel
+        self.asv_costs = asv_costs or {}
+        self.asv_unconditional = asv_unconditional or {}
+        self.vtr_ctx = vtr_ctx
+        self.vtr_unconditional = vtr_unconditional or {}
+        self.last_asv: Dict[str, Any] = {}
+        self.last_vtr: Dict[str, Any] = {}
+        self.last_probabilities: Optional[np.ndarray] = None
+
+    @property
+    def last_result(self) -> Dict[str, Any]:
+        # Back-compat for ASV-only summary writers.
+        return self.last_asv
+
+    def on_test_begin(self, logs=None):
+        self.buffer.clear()
+
+    def on_epoch_end(self, epoch, logs=None):
+        if logs is None:
+            return
+        probs = self.buffer.probabilities()
+        self.last_probabilities = probs
+        if self.asv_panel is not None:
+            from runners import asv as asv_mod
+
+            result = asv_mod.evaluate_signals(
+                probs,
+                self.asv_panel,
+                threshold=self.threshold,
+                commission_pct=float(self.asv_costs.get("commission_pct", 0.1)),
+                slippage_pct=float(self.asv_costs.get("slippage_pct", 0.05)),
+            )
+            result = asv_mod.attach_incremental(result, self.asv_unconditional)
+            self.last_asv = result
+            for key, value in asv_mod.epoch_log_fields(result).items():
+                logs[key] = value
+        if self.vtr_ctx is not None:
+            from runners import vtr as vtr_mod
+
+            result = vtr_mod.evaluate_portfolio(probs, self.vtr_ctx, threshold=self.threshold)
+            result = vtr_mod.attach_incremental(result, self.vtr_unconditional)
+            self.last_vtr = result
+            for key, value in vtr_mod.epoch_log_fields(result).items():
+                logs[key] = value
+        self.buffer.clear()
+
+
+class ResearchEpochCallback(tf.keras.callbacks.Callback):
+    """Persists research predictions / weights after economic metrics are in the logs.
+
+    Must run after EconomicEpochCallback (or alone with a probability buffer) and before
+    SelectionWeights so research criteria see the same epoch logs as primary selection.
+    """
+
+    def __init__(
+        self,
+        store: Any,
+        *,
+        sample_ids: Sequence[str],
+        labels: Optional[Sequence[Any]] = None,
+        econ_cb: Any = None,
+        buffer: Optional[ValidationProbabilityBuffer] = None,
+    ):
+        super().__init__()
+        self.store = store
+        self.sample_ids = list(sample_ids)
+        self.labels = labels
+        self.econ_cb = econ_cb
+        self.buffer = buffer
+
+    def on_test_begin(self, logs=None):
+        # When no EconomicEpochCallback owns the buffer, clear training-batch contamination here.
+        if self.econ_cb is None and self.buffer is not None:
+            self.buffer.clear()
+
+    def on_epoch_end(self, epoch, logs=None):
+        if logs is None or self.store is None or not getattr(self.store, "enabled", False):
+            return
+        probs = None
+        if self.econ_cb is not None and getattr(self.econ_cb, "last_probabilities", None) is not None:
+            probs = self.econ_cb.last_probabilities
+        elif self.buffer is not None:
+            probs = self.buffer.probabilities()
+            self.buffer.clear()
+        self.store.on_epoch_end(
+            int(epoch) + 1,
+            logs,
+            model=self.model,
+            sample_ids=self.sample_ids,
+            probabilities=probs,
+            labels=self.labels,
+        )
 
 
 class ResumableReduceLROnPlateau(tf.keras.callbacks.ReduceLROnPlateau):
@@ -128,20 +337,17 @@ class ResumableReduceLROnPlateau(tf.keras.callbacks.ReduceLROnPlateau):
 
 
 def monitor_mode(metric: str) -> str:
+    if metric in MONITOR_METRICS:
+        return MONITOR_METRICS[metric]
     return SELECTION_METRICS[metric]
 
 
 def best_epoch(history: List[Dict[str, Any]], metric: str) -> Optional[int]:
-    """1-based epoch with the best value of ``metric``; first occurrence wins (EarlyStopping's rule)."""
-    mode = monitor_mode(metric)
-    best, best_value = None, None
-    for row in history:
-        v = row.get(metric)
-        if v is None:
-            continue
-        if best_value is None or (v < best_value if mode == "min" else v > best_value):
-            best, best_value = int(row["epoch"]), v
-    return best
+    """1-based epoch with the best value of ``metric``; first occurrence wins; undefined skipped."""
+    from runners.checkpoint_selection import select_best_epoch
+
+    result = select_best_epoch(history, metric)
+    return result.get("epoch") if result.get("status") == "selected" else None
 
 
 # --- Augmentation --------------------------------------------------------------------
@@ -198,13 +404,36 @@ def evaluate(
     model,
     partitions: Dict[str, Tuple[tf.data.Dataset, List[int]]],
     train_label_counts: Dict[str, int],
+    *,
+    threshold: float = 0.5,
 ) -> Dict[str, Any]:
     out: Dict[str, Any] = {}
     for name, (ds, labels) in partitions.items():
         t0 = time.perf_counter()
         probs = predict(model, ds)
-        out[name] = eval_metrics.binary_metrics(labels, probs, train_label_counts=train_label_counts)
+        out[name] = eval_metrics.binary_metrics(
+            labels, probs, threshold=float(threshold), train_label_counts=train_label_counts
+        )
         out[name]["seconds"] = round(time.perf_counter() - t0, 2)
+    return out
+
+
+def app_identity() -> Dict[str, Any]:
+    """Release identity when the deploy environment provides it. Never invents a commit."""
+    import os
+
+    version = os.environ.get("APP_VERSION") or os.environ.get("RELEASE_VERSION") or os.environ.get("CONVOLVE_VERSION")
+    commit = (
+        os.environ.get("GIT_COMMIT")
+        or os.environ.get("COMMIT_SHA")
+        or os.environ.get("SHORT_SHA")
+        or os.environ.get("VERCEL_GIT_COMMIT_SHA")
+    )
+    out: Dict[str, Any] = {}
+    if version:
+        out["app_version"] = version
+    if commit:
+        out["git_commit"] = commit
     return out
 
 

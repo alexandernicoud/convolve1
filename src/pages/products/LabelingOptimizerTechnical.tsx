@@ -1,13 +1,35 @@
-import { useMemo, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useEffect, useMemo, useState } from "react";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { ArrowRight } from "lucide-react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
-import { labelingOptimizerApi } from "@/lib/api";
+import { ApiError, labelingOptimizerApi } from "@/lib/api";
 import { useRunsStore } from "@/state/runsStore";
-import { confirmRun, chargeRunCredits } from "@/state/creditsStore";
+import {
+  confirmRun,
+  chargeRunCredits,
+  resolveRunStartAccepted,
+  resolveRunStartConflict,
+  resolveRunStartRejected,
+} from "@/state/creditsStore";
 import { RunCost, RunCostHint } from "@/components/RunCostHint";
+import { ExperimentSelector } from "@/features/review/components/ExperimentSelector";
+import {
+  ExperimentContextBar,
+  parseExperimentId,
+  rememberRunExperimentOrigin,
+  withExperimentDestination,
+} from "@/features/research/laboratory";
+import {
+  duplicateSubmissionRunId,
+  isDuplicateSubmission,
+  isOperationPayloadMismatch,
+  operationConflictFromError,
+  OperationConflictNotice,
+  SubmissionUncertainty,
+  type OperationConflictState,
+} from "@/features/reliability";
 import { Slider } from "@/components/ui/slider";
 import FieldTip from "@/components/generator/FieldTip";
 import StepSection from "@/components/generator/StepSection";
@@ -19,6 +41,8 @@ import { DateIsoInput } from "@/components/forms/DateIsoInput";
 import { ConfigSide, KeyValueGrid, WarningNote, configGridClass, configMainClass, configPageClass, useConfigViewport, workspaceSurface } from "@/features/workspace";
 import { WorkspaceInfo } from "@/features/workspace/info";
 import { OptimizerConfigAssist } from "@/features/labeling/pilot/optimizerAssistance";
+import { useConfigurationGuidance } from "@/features/workflow/guidance/controller";
+import { FixtureMonitor, usePreviewOffer, useTerminalPreview } from "@/features/workflow/guidance/preview";
 import { useWorkflowPage } from "@/features/workflow/provider";
 import { WorkflowCue } from "@/features/workflow/navigator";
 import { OBJECTIVE_COPY, axisIsDistinct, combinationCount, roundTripPct, searchSizeMessage, type ObjectiveKey } from "@/features/labeling/searchPlan";
@@ -224,8 +248,15 @@ export default function LabelingOptimizerTechnical({ pilot = false }: { pilot?: 
   useConfigViewport(pilot);
   const navigate = useNavigate();
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [searchParams] = useSearchParams();
+  const [experimentFolderId, setExperimentFolderId] = useState(
+    () => parseExperimentId(searchParams.get("experiment")) || parseExperimentId(searchParams.get("experiment_folder_id")) || "",
+  );
   const [error, setError] = useState<string | null>(null);
-  const [selectedSymbols, setSelectedSymbols] = useState<string[]>(["INTC"]);
+  const [operationConflict, setOperationConflict] = useState<OperationConflictState | null>(null);
+  const [lastSubmittedData, setLastSubmittedData] = useState<FormData | null>(null);
+  // Independent configurations start with no ticker. Transferred / restored symbols are applied below.
+  const [selectedSymbols, setSelectedSymbols] = useState<string[]>([]);
   useWorkflowPage({
     instrument: "define",
     formAsset: null,
@@ -242,7 +273,7 @@ export default function LabelingOptimizerTechnical({ pilot = false }: { pilot?: 
   } = useForm<FormData>({
     resolver: zodResolver(formSchema),
     defaultValues: {
-      symbol: "INTC",
+      symbol: "",
       start: defaultFiveYearsAgoIso(),
       end: defaultYesterdayIso(),
       timeframe: "1d",
@@ -262,6 +293,24 @@ export default function LabelingOptimizerTechnical({ pilot = false }: { pilot?: 
     },
   });
 
+  // Preserve explicitly transferred tickers (e.g. ?symbols=AAPL) without inventing a default.
+  useEffect(() => {
+    const raw = searchParams.get("symbols")?.trim() || searchParams.get("symbol")?.trim();
+    if (!raw) return;
+    const sym = raw.split(/[,\s]+/).map((s) => s.trim().toUpperCase()).find(Boolean);
+    if (!sym || !/^[A-Z][A-Z0-9.-]{0,14}$/.test(sym)) return;
+    setSelectedSymbols([sym]);
+    setValue("symbol", sym, { shouldValidate: true, shouldDirty: false });
+  }, [searchParams, setValue]);
+
+  // Hydrate experiment destination from ?experiment= (T0-C3B-R). Do not overwrite an explicit form choice.
+  useEffect(() => {
+    const exp =
+      parseExperimentId(searchParams.get("experiment")) ||
+      parseExperimentId(searchParams.get("experiment_folder_id"));
+    if (exp) setExperimentFolderId((prev) => prev || exp);
+  }, [searchParams]);
+
   const tpMin = watch("tp_min_pct");
   const tpMax = watch("tp_max_pct");
   const slMin = watch("sl_min_pct");
@@ -278,6 +327,41 @@ export default function LabelingOptimizerTechnical({ pilot = false }: { pilot?: 
   const reserveEval = watch("reserve_eval");
   const selectionEnd = watch("selection_end");
   const todayIsoMax = useMemo(() => isoDateString(startOfLocalDay(new Date())), []);
+  const symbol = selectedSymbols[0] ?? "";
+  const preview = usePreviewOffer("optimizer");
+  const terminalPreview = useTerminalPreview("optimizer");
+  useConfigurationGuidance(terminalPreview ?? preview ?? {
+    active: pilot && !isSubmitting,
+    items: !pilot
+      ? []
+      : !symbol
+        ? [
+            {
+              id: "optimizer.market",
+              instrument: "define",
+              contextKey: "no-symbol",
+              priority: 1,
+              purpose: "The search needs a market.",
+              headline: "Choose a market",
+              explanation: "The search runs on one symbol and the dates on this form. No symbol is selected.",
+              primaryLabel: "Choose a symbol",
+              primaryTarget: "optimizer-symbol",
+            },
+          ]
+        : [
+            {
+              id: "optimizer.search",
+              instrument: "define",
+              contextKey: `${symbol}:${startIso}:${endIso}`,
+              priority: 4,
+              purpose: "The grid is an in-sample search, not a trading result.",
+              headline: "This grid is the search space",
+              explanation: `Take-profit ${tpMin}–${tpMax}% and stop-loss ${slMin}–${slMax}% are the bounds being searched for ${symbol}. A cell that scores well in this window does not establish that it will trade profitably.`,
+              primaryLabel: "Review the search space",
+              primaryTarget: "[data-help='opt-grid']",
+            },
+          ],
+  });
 
   const pricingParams = useMemo(() => ({ start: startIso, end: endIso }), [startIso, endIso]);
   const blocker =
@@ -301,31 +385,56 @@ export default function LabelingOptimizerTechnical({ pilot = false }: { pilot?: 
         errors.objective?.message ||
         null;
 
-  const onSubmit = async (data: FormData) => {
-    if (!(await confirmRun("labeling-optimizer", { start: data.start, end: data.end }))) return;
+  const submitOptimization = async (data: FormData, forceFreshOperation = false) => {
+    setLastSubmittedData(data);
+    const requestPayload = {
+      symbol: data.symbol,
+      start: data.start,
+      end: data.end,
+      timeframe: data.timeframe,
+      tp_min_pct: data.tp_min_pct,
+      tp_max_pct: data.tp_max_pct,
+      sl_min_pct: data.sl_min_pct,
+      sl_max_pct: data.sl_max_pct,
+      horizon_min: data.horizon_min,
+      horizon_max: data.horizon_max,
+      min_trades: data.min_trades,
+      grid_tp_steps: data.grid_tp_steps,
+      grid_sl_steps: data.grid_sl_steps,
+      fee_rate_pct: data.fee_rate_pct,
+      objective: data.objective,
+      ...(data.reserve_eval ? { selection_end: data.selection_end } : {}),
+      ...(experimentFolderId ? { experiment_folder_id: experimentFolderId } : {}),
+    };
+    setOperationConflict(null);
+    if (
+      !(await confirmRun(
+        "labeling-optimizer",
+        { start: data.start, end: data.end },
+        { payload: requestPayload, forceFreshOperation },
+      ))
+    ) {
+      return;
+    }
     setIsSubmitting(true);
     setError(null);
 
     try {
-      const response = await labelingOptimizerApi.startRun({
-        symbol: data.symbol,
-        start: data.start,
-        end: data.end,
-        timeframe: data.timeframe,
-        tp_min_pct: data.tp_min_pct,
-        tp_max_pct: data.tp_max_pct,
-        sl_min_pct: data.sl_min_pct,
-        sl_max_pct: data.sl_max_pct,
-        horizon_min: data.horizon_min,
-        horizon_max: data.horizon_max,
-        min_trades: data.min_trades,
-        grid_tp_steps: data.grid_tp_steps,
-        grid_sl_steps: data.grid_sl_steps,
-        fee_rate_pct: data.fee_rate_pct,
-        objective: data.objective,
-        ...(data.reserve_eval ? { selection_end: data.selection_end } : {}),
-      });
+      const response = await labelingOptimizerApi.startRun(requestPayload);
+      const route = withExperimentDestination(`/tools/optimizer/run/${response.run_id}`, experimentFolderId);
+      rememberRunExperimentOrigin(response.run_id, experimentFolderId);
+      resolveRunStartAccepted("labeling-optimizer", response.run_id, route);
       chargeRunCredits("labeling-optimizer");
+      if (response.experiment_assignment?.status === "failed" && typeof window !== "undefined") {
+        try {
+          window.sessionStorage.setItem(
+            `convolve:assignment:${response.run_id}`,
+            JSON.stringify(response.experiment_assignment),
+          );
+        } catch {
+          /* ignore */
+        }
+      }
 
       useRunsStore.getState().registerRun({
         id: response.run_id,
@@ -334,16 +443,46 @@ export default function LabelingOptimizerTechnical({ pilot = false }: { pilot?: 
         progress: 0,
         stage: "starting",
         message: "Initializing labeling optimizer...",
-        route: `/tools/optimizer/run/${response.run_id}`,
+        route,
       });
 
-      navigate(scopedPath(pilot, `/tools/optimizer/run/${response.run_id}`));
+      navigate(scopedPath(pilot, route));
     } catch (err) {
+      const dupId = duplicateSubmissionRunId(err);
+      if (isDuplicateSubmission(err) && dupId) {
+        const route = withExperimentDestination(`/tools/optimizer/run/${dupId}`, experimentFolderId);
+        rememberRunExperimentOrigin(dupId, experimentFolderId);
+        resolveRunStartAccepted("labeling-optimizer", dupId, route);
+        chargeRunCredits("labeling-optimizer");
+        useRunsStore.getState().registerRun({
+          id: dupId,
+          tool: "labeling-optimizer",
+          status: "running",
+          progress: 0,
+          stage: "starting",
+          message: "Reconnecting to existing optimization...",
+          route,
+        });
+        navigate(scopedPath(pilot, route));
+        return;
+      }
+      if (isOperationPayloadMismatch(err)) {
+        const conflict = operationConflictFromError(err);
+        resolveRunStartConflict("labeling-optimizer", conflict?.existingRunId);
+        setOperationConflict(conflict);
+        setError(null);
+        return;
+      }
+      if (err instanceof ApiError && err.status >= 400 && err.status < 500) {
+        resolveRunStartRejected("labeling-optimizer");
+      }
       setError(err instanceof Error ? err.message : "Failed to start optimization");
     } finally {
       setIsSubmitting(false);
     }
   };
+
+  const onSubmit = (data: FormData) => void submitOptimization(data, false);
 
   const inputClass =
     "w-full rounded-lg border border-white/12 bg-[#0a0a0a]/70 h-10 px-3 text-[13px] text-white placeholder:text-white/35 focus:border-white/30 focus:outline-none focus:ring-1 focus:ring-white/50";
@@ -353,8 +492,11 @@ export default function LabelingOptimizerTechnical({ pilot = false }: { pilot?: 
     <div className={pilot ? `cv-workspace ${configPageClass} text-[#FAFAFA]` : "relative pb-8 text-white"}>
       <form onSubmit={handleSubmit(onSubmit)} className={pilot ? configGridClass : "space-y-4"}>
           <div className={pilot ? configMainClass : "contents"}>
+            {preview ? <FixtureMonitor /> : null}
             {pilot ? null : <ToolIntro>Pick a symbol, set the calendar window, tune the TP/SL and horizon search grid, then run.</ToolIntro>}
+            <ExperimentContextBar experimentFolderId={experimentFolderId || null} pilot={pilot} className="mb-3" />
 
+            <div id="optimizer-symbol">
             <StepSection
               step={1}
               title="Choose symbol"
@@ -366,8 +508,9 @@ export default function LabelingOptimizerTechnical({ pilot = false }: { pilot?: 
                 selectedSymbols={selectedSymbols}
                 maxSymbols={1}
                 layout="split"
-                tipText="Search by company or ticker (e.g. Intel, INTC). Pick a suggestion or press Enter. Choosing another ticker replaces the current one."
-                onAdd={(sym) => {
+                tipText="Search by company or ticker. Pick a suggestion or press Enter. Choosing another ticker replaces the current one."
+                placeholder="Search company or ticker"
+                  onAdd={(sym) => {
                   setSelectedSymbols([sym]);
                   setValue("symbol", sym, { shouldValidate: true, shouldDirty: true });
                 }}
@@ -378,6 +521,7 @@ export default function LabelingOptimizerTechnical({ pilot = false }: { pilot?: 
               />
               {errors.symbol && <p className="mt-2 text-xs text-red-400">{errors.symbol.message}</p>}
             </StepSection>
+            </div>
 
             <StepSection
               step={2}
@@ -632,6 +776,27 @@ export default function LabelingOptimizerTechnical({ pilot = false }: { pilot?: 
             <ConfigSide
               action={
                 <div className="space-y-2">
+                  <div className="mb-3 space-y-3">
+                    <ExperimentSelector value={experimentFolderId} onChange={setExperimentFolderId} />
+                    <SubmissionUncertainty
+                      tool="labeling-optimizer"
+                      resultsPath={(id) => scopedPath(pilot, `/tools/optimizer/run/${id}`)}
+                    />
+                    <OperationConflictNotice
+                      conflict={operationConflict}
+                      existingRunHref={
+                        operationConflict?.existingRunId
+                          ? scopedPath(pilot, `/tools/optimizer/run/${operationConflict.existingRunId}`)
+                          : null
+                      }
+                      onRetryFresh={() => {
+                        if (lastSubmittedData) void submitOptimization(lastSubmittedData, true);
+                        else void handleSubmit((d) => submitOptimization(d, true))();
+                      }}
+                      onDismiss={() => setOperationConflict(null)}
+                      busy={isSubmitting}
+                    />
+                  </div>
                   <button
                     type="submit"
                     data-help="opt-run"
@@ -688,6 +853,25 @@ export default function LabelingOptimizerTechnical({ pilot = false }: { pilot?: 
                   <p className="text-xs text-red-300">{error}</p>
                 </div>
               ) : null}
+              <ExperimentSelector value={experimentFolderId} onChange={setExperimentFolderId} />
+              <SubmissionUncertainty
+                tool="labeling-optimizer"
+                resultsPath={(id) => scopedPath(pilot, `/tools/optimizer/run/${id}`)}
+              />
+              <OperationConflictNotice
+                conflict={operationConflict}
+                existingRunHref={
+                  operationConflict?.existingRunId
+                    ? scopedPath(pilot, `/tools/optimizer/run/${operationConflict.existingRunId}`)
+                    : null
+                }
+                onRetryFresh={() => {
+                  if (lastSubmittedData) void submitOptimization(lastSubmittedData, true);
+                  else void handleSubmit((d) => submitOptimization(d, true))();
+                }}
+                onDismiss={() => setOperationConflict(null)}
+                busy={isSubmitting}
+              />
               <button
                 type="submit"
                 data-help="opt-run"

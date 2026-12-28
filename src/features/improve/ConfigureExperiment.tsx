@@ -7,6 +7,8 @@ import { runButtonCost } from "@/features/credits/model";
 import { btnPrimary, btnSm, cx } from "@/features/review/components/primitives";
 import { unchangedSettings, VARIANT_COPY, type Variant } from "./variants";
 import { ACTION_TITLE, type Recommendation } from "./recommend";
+import { ExperimentSelector } from "@/features/review/components/ExperimentSelector";
+import { SubmissionUncertainty } from "@/features/reliability/SubmissionUncertainty";
 
 const COMPARED = ["ROC-AUC (decides the verdict)", "PR-AUC", "Balanced accuracy", "Log loss", "Validation loss", "Train–validation gap", "Parameters"];
 
@@ -22,6 +24,9 @@ export function ConfigureExperiment({
   launching,
   error,
   pilot = false,
+  experimentFolderId = "",
+  onExperimentFolderId,
+  sourceRunId,
   onClose,
   onRun,
 }: {
@@ -36,6 +41,9 @@ export function ConfigureExperiment({
   launching: boolean;
   error: string | null;
   pilot?: boolean;
+  experimentFolderId?: string;
+  onExperimentFolderId?: (id: string) => void;
+  sourceRunId?: string | null;
   onClose: () => void;
   onRun: (v: Variant) => void;
 }) {
@@ -135,6 +143,16 @@ export function ConfigureExperiment({
                   Run Experiment — {runButtonCost(quote, loading)}
                 </button>
               </div>
+              {onExperimentFolderId ? (
+                <div className="space-y-2">
+                  <ExperimentSelector
+                    value={experimentFolderId}
+                    onChange={onExperimentFolderId}
+                    sourceRefs={sourceRunId ? [{ kind: "run", asset_id: sourceRunId }] : undefined}
+                  />
+                  <SubmissionUncertainty tool="trainer" resultsPath={(id) => `/tools/trainer/runs/${encodeURIComponent(id)}`} />
+                </div>
+              ) : null}
               <RunCostHint tool="trainer" params={pricing ?? undefined} className="text-right" />
               <p className="text-right text-[11.5px] text-white/35">You will be asked to confirm the credits before training starts.</p>
             </div>

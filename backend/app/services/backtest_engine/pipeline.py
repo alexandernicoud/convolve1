@@ -33,7 +33,16 @@ from . import findings as fd
 from . import incremental as inc
 from . import metrics as mt
 from . import thresholds as th
-from .simulation import ENGINE_VERSION, METHODOLOGY_ID, METHODOLOGY_VERSION, Signal, SimConfig, simulate
+from .simulation import (
+    ENGINE_VERSION,
+    METHODOLOGY_ID,
+    METHODOLOGY_VERSION,
+    POLICY_MULTIPLE_PER_SYMBOL,
+    POLICY_SINGLE_PER_SYMBOL,
+    Signal,
+    SimConfig,
+    simulate,
+)
 
 RESULTS_SCHEMA_VERSION = 2
 _LABEL_RE = re.compile(r"_label(\d)\.png$")
@@ -74,14 +83,14 @@ def _json_safe(o: Any) -> Any:
 
 
 TRADE_COLUMNS = [
-    "sample_id", "symbol", "prob", "label", "decision_ts", "entry_ts", "entry_open", "entry_fill", "shares",
-    "notional", "tp_price", "sl_price", "status", "exit_ts", "exit_reason", "exit_price", "exit_fill", "bars_held",
+    "position_id", "sample_id", "symbol", "prob", "label", "decision_ts", "entry_ts", "entry_open", "entry_fill", "shares",
+    "notional", "tp_price", "sl_price", "horizon_bars", "status", "exit_ts", "exit_reason", "exit_price", "exit_fill", "bars_held",
     "holding_days", "gross_return", "commission", "slippage_cost", "costs", "net_pnl", "net_return", "mark_price",
     "unrealized_pnl", "stale_marks", "flags",
 ]
 EQUITY_COLUMNS = [
-    "date", "cash", "positions_value", "equity", "gross_exposure", "n_positions", "entries", "realized_pnl",
-    "unrealized_pnl", "commission_cum", "slippage_cum", "costs_cum", "drawdown", "stale_marks",
+    "date", "cash", "positions_value", "equity", "gross_exposure", "n_positions", "max_symbol_positions", "max_symbol_exposure",
+    "entries", "realized_pnl", "unrealized_pnl", "commission_cum", "slippage_cum", "costs_cum", "drawdown", "stale_marks",
 ]
 
 
@@ -202,6 +211,12 @@ def run(config: Dict[str, Any], progress: Optional[Callable[[float, str], None]]
         commission_pct=float(config.get("commission_pct", 0.1)),
         slippage_pct=float(config.get("slippage_pct", 0.05)),
         drawdown_halt_pct=float(config["max_drawdown_pct"]) if config.get("max_drawdown_pct") else None,
+        position_policy=str(config.get("position_policy") or POLICY_SINGLE_PER_SYMBOL),
+        max_positions_per_symbol=(
+            int(config["max_positions_per_symbol"])
+            if config.get("max_positions_per_symbol") is not None
+            else None
+        ),
     )
     signals = [Signal(n, samples[n]["symbol"], pd.Timestamp(samples[n]["decision_ts"]), float(prob[i]), samples[n].get("label"))
                for i, n in enumerate(usable)]
@@ -246,7 +261,7 @@ def run(config: Dict[str, Any], progress: Optional[Callable[[float, str], None]]
     pred_rows = [{
         "sample_id": n, "symbol": samples[n]["symbol"], "decision_ts": samples[n]["decision_ts"],
         "earliest_entry_ts": samples[n].get("earliest_entry_ts"), "prob": float(prob[i]),
-        "label": samples[n].get("label"), "signal": int(prob[i] >= thr), "purged": int(n in purged),
+        "threshold": thr, "label": samples[n].get("label"), "signal": int(prob[i] >= thr), "purged": int(n in purged),
     } for i, n in enumerate(usable)]
     _write_csv(out_dir / "predictions.csv", pred_rows, list(pred_rows[0].keys()))
     _write_csv(out_dir / "trades.csv", res.trades, TRADE_COLUMNS)
@@ -254,19 +269,28 @@ def run(config: Dict[str, Any], progress: Optional[Callable[[float, str], None]]
     res.equity.to_csv(out_dir / "equity_daily.csv", index=False, columns=EQUITY_COLUMNS, float_format="%.10g")
     pd.DataFrame(bench["series"]).to_csv(out_dir / "benchmarks_daily.csv", index=False, float_format="%.10g")
 
+    policy_exec_note = (
+        "Multiple independent lots per asset allowed (subject to portfolio limits and available cash)."
+        if sim_cfg.position_policy == POLICY_MULTIPLE_PER_SYMBOL
+        else "At most one open position per asset at a time."
+    )
     results: Dict[str, Any] = {
         "schema_version": RESULTS_SCHEMA_VERSION,
         "methodology": {
             "id": METHODOLOGY_ID, "version": METHODOLOGY_VERSION, "engine_version": ENGINE_VERSION,
+            "position_policy": sim_cfg.position_policy,
+            "max_positions_per_symbol": sim_cfg.max_positions_per_symbol,
             "label": "Price-based portfolio simulation on stored OHLC bars",
             "outcome_convention": to.OUTCOME_CONVENTION, "outcome_spec": spec.as_dict(),
             "execution": (
-                "Decision at the chart's last close; entry at the next bar's open plus slippage; exits by TP/SL/timeout "
-                "on stored bars (SL first when both touch one bar; gap through the stop fills at the open); "
-                "marked to market at each close."
+                "Decision at the chart's last close; entry at the next bar's open plus slippage "
+                "(strictly before any same-bar exits settle); exits by TP/SL/timeout on stored bars "
+                "(SL first when both touch one bar; gap through the stop fills at the open); "
+                f"marked to market at each close. {policy_exec_note}"
             ),
             "limitations": [
                 "OHLC bars do not reveal intrabar order; same-bar TP/SL is resolved stop-first.",
+                "Exposure metrics are measured at end-of-bar closes, not continuously intraday.",
                 "Costs are a flat percentage per side; no spread, borrow, market-impact or partial-fill model.",
                 "Fractional shares are allowed; no lot sizes or minimum order sizes.",
                 "Calendar is the union of stored bars; no external exchange calendar is applied.",
@@ -342,13 +366,217 @@ def _robustness(res, signals, bars, spec, cfg: SimConfig, thr, start, purged, ti
     return out
 
 
-def _validation_threshold(config: Dict[str, Any], model, io, ci) -> Dict[str, Any]:
+def _norm_path(value: Any) -> Optional[str]:
+    if not value:
+        return None
+    try:
+        return str(Path(str(value)).resolve())
+    except (OSError, RuntimeError, ValueError):
+        return str(value)
+
+
+def _epoch(value: Any) -> Optional[int]:
+    if value is None or str(value).strip() == "":
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def checkpoint_identity(config: Dict[str, Any]) -> Dict[str, Any]:
+    """Exact evaluated checkpoint: training run, optional research epoch, and model file."""
+    lineage = config.get("research_lineage") if isinstance(config.get("research_lineage"), dict) else {}
+    epoch = _epoch(config.get("research_epoch"))
+    if epoch is None:
+        epoch = _epoch(lineage.get("research_epoch"))
+    trainer = config.get("trainer_run_id") or lineage.get("trainer_run_id")
+    return {
+        "trainer_run_id": str(trainer) if trainer else None,
+        "model_id": str(config["model_id"]) if config.get("model_id") else None,
+        "research_epoch": epoch,
+        "model_path": _norm_path(config.get("model_path")),
+        "model_checksum": str(config["model_checksum"]) if config.get("model_checksum") else None,
+    }
+
+
+def current_threshold_methodology() -> Dict[str, Any]:
+    return {
+        "rule": th.SELECTION_RULE,
+        "grid": [th.SELECTION_GRID[0], th.SELECTION_GRID[-1], 0.01],
+        "min_predicted_positives": th.MIN_PREDICTED_POSITIVES,
+    }
+
+
+def threshold_reuse_compatible(recorded: Dict[str, Any], config: Dict[str, Any]) -> bool:
+    """Reuse only when checkpoint identity and the F1-max validation-lock rule both match."""
+    methodology = recorded.get("methodology") if isinstance(recorded.get("methodology"), dict) else {}
+    current = current_threshold_methodology()
+    if methodology.get("rule") != current["rule"]:
+        return False
+    if list(methodology.get("grid") or []) != list(current["grid"]):
+        return False
+    if methodology.get("min_predicted_positives") != current["min_predicted_positives"]:
+        return False
+
+    prior_ckpt = recorded.get("checkpoint") if isinstance(recorded.get("checkpoint"), dict) else {}
+    current_ckpt = checkpoint_identity(config)
+    if not any(prior_ckpt.get(k) for k in ("trainer_run_id", "model_id", "model_path", "model_checksum")):
+        return False
+    if current_ckpt.get("trainer_run_id") and prior_ckpt.get("trainer_run_id"):
+        if str(current_ckpt["trainer_run_id"]) != str(prior_ckpt["trainer_run_id"]):
+            return False
+    elif current_ckpt.get("model_id") and prior_ckpt.get("model_id"):
+        if str(current_ckpt["model_id"]) != str(prior_ckpt["model_id"]):
+            return False
+    else:
+        return False
+    if current_ckpt.get("research_epoch") != prior_ckpt.get("research_epoch"):
+        return False
+    if current_ckpt.get("model_path") and prior_ckpt.get("model_path"):
+        if current_ckpt["model_path"] != prior_ckpt["model_path"]:
+            return False
+    if current_ckpt.get("model_checksum") and prior_ckpt.get("model_checksum"):
+        if current_ckpt["model_checksum"] != prior_ckpt["model_checksum"]:
+            return False
+
+    current_val = config.get("validation_dataset_id")
+    prior_val = recorded.get("validation_dataset_id")
+    if current_val or prior_val:
+        if str(current_val or "") != str(prior_val or ""):
+            return False
+    return True
+
+
+def _recorded_locked_threshold(config: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Reuse a previously recorded validation-locked threshold. Never invent one."""
+    raw = config.get("recorded_validation_threshold")
+    if not isinstance(raw, dict):
+        return None
+    try:
+        value = float(raw.get("threshold"))
+    except (TypeError, ValueError):
+        return None
+    if not (0.0 <= value <= 1.0):
+        return None
+    if str(raw.get("source") or "") != "validation_locked":
+        return None
+    if not threshold_reuse_compatible(raw, config):
+        return None
+    return {
+        "threshold": value,
+        "source": "recorded_validation_locked",
+        "reused_from_run_id": raw.get("run_id"),
+        "validation_dataset_id": raw.get("validation_dataset_id") or config.get("validation_dataset_id"),
+        "checkpoint": raw.get("checkpoint"),
+        "methodology": raw.get("methodology"),
+        "caveats": [
+            "Reused a previously recorded validation-locked threshold for this exact checkpoint and selection rule.",
+            "The independent test set was not used to select or replace this threshold.",
+        ],
+    }
+
+
+def _validation_image_root(config: Dict[str, Any]) -> tuple[Optional[Path], Optional[str]]:
+    """Original validation images only. Training and independent test folders are not substitutes."""
+    state = _read_json(config.get("training_state_path")) or {}
+    source = str(config.get("validation_source") or state.get("validation_source") or "")
+    test_dir = config.get("dataset_path") or config.get("dataset_dir")
+    val_dir = config.get("validation_images_dir")
+    train_dir = config.get("training_images_dir")
+    if source == "external_dataset" or config.get("validation_dataset_id") or state.get("validation_dataset_id"):
+        if not val_dir:
+            return None, "the original external validation dataset is not available"
+        root = Path(str(val_dir))
+        if test_dir and Path(str(test_dir)).resolve() == root.resolve():
+            return None, "the independent test dataset cannot be used for threshold selection"
+        if not root.is_dir():
+            return None, "the original external validation dataset is not available"
+        return root, None
+    if not train_dir:
+        return None, "the model's recorded validation files are not available"
+    root = Path(str(train_dir))
+    if test_dir and Path(str(test_dir)).resolve() == root.resolve():
+        return None, "the independent test dataset cannot be used for threshold selection"
+    if not root.is_dir():
+        return None, "the model's recorded validation files are not available"
+    return root, None
+
+
+def assess_validation_threshold_prerequisites(config: Dict[str, Any]) -> Dict[str, Any]:
+    """File-level readiness only. Does not run inference or touch the test set."""
+    recorded = _recorded_locked_threshold(config)
+    if recorded:
+        return {
+            "ready": True,
+            "reused": True,
+            "threshold": recorded["threshold"],
+            "reason": None,
+            "found": None,
+            "expected": None,
+            "validation_dataset_id": recorded.get("validation_dataset_id"),
+        }
     state = _read_json(config.get("training_state_path")) or {}
     val_files = state.get("val_files")
-    tr_dir = config.get("training_images_dir")
-    if not isinstance(val_files, list) or not val_files or not tr_dir:
-        return {"threshold": None, "unavailable": "the model's recorded validation files are not available"}
-    root = Path(tr_dir)
+    if not isinstance(val_files, list) or not val_files:
+        return {
+            "ready": False,
+            "reused": False,
+            "threshold": None,
+            "reason": "the model's recorded validation files are not available",
+            "found": 0,
+            "expected": 0,
+            "validation_dataset_id": config.get("validation_dataset_id") or state.get("validation_dataset_id"),
+        }
+    root, unavailable = _validation_image_root(config)
+    if root is None:
+        return {
+            "ready": False,
+            "reused": False,
+            "threshold": None,
+            "reason": unavailable or "the model's recorded validation files are not available",
+            "found": 0,
+            "expected": len(val_files),
+            "validation_dataset_id": config.get("validation_dataset_id") or state.get("validation_dataset_id"),
+        }
+    index = {p.name: p for p in root.rglob("*.png")}
+    found = 0
+    for name in val_files:
+        if name in index and _LABEL_RE.search(str(name)):
+            found += 1
+    if found < len(val_files):
+        return {
+            "ready": False,
+            "reused": False,
+            "threshold": None,
+            "reason": f"only {found} of {len(val_files)} validation images found",
+            "found": found,
+            "expected": len(val_files),
+            "validation_dataset_id": config.get("validation_dataset_id") or state.get("validation_dataset_id"),
+        }
+    return {
+        "ready": True,
+        "reused": False,
+        "threshold": None,
+        "reason": None,
+        "found": found,
+        "expected": len(val_files),
+        "validation_dataset_id": config.get("validation_dataset_id") or state.get("validation_dataset_id"),
+    }
+
+
+def _validation_threshold(config: Dict[str, Any], model, io, ci) -> Dict[str, Any]:
+    recorded = _recorded_locked_threshold(config)
+    if recorded:
+        return recorded
+    ready = assess_validation_threshold_prerequisites(config)
+    if not ready.get("ready"):
+        return {"threshold": None, "unavailable": ready.get("reason") or "validation threshold prerequisites are missing"}
+    state = _read_json(config.get("training_state_path")) or {}
+    val_files = state.get("val_files") or []
+    root, unavailable = _validation_image_root(config)
+    if root is None:
+        return {"threshold": None, "unavailable": unavailable or "the model's recorded validation files are not available"}
     index = {p.name: p for p in root.rglob("*.png")}
     paths, labels = [], []
     for name in sorted(val_files):
@@ -360,10 +588,17 @@ def _validation_threshold(config: Dict[str, Any], model, io, ci) -> Dict[str, An
         return {"threshold": None, "unavailable": f"only {len(paths)} of {len(val_files)} validation images found"}
     probs = ci.predict_paths(model, paths, batch_size=32)
     sel = th.select_on_validation(labels, probs)
-    sel["source"] = "training_state.json val_files (recorded by the trainer)"
+    external = bool(config.get("validation_dataset_id") or state.get("validation_dataset_id"))
+    sel["source"] = (
+        "original external validation dataset (training_state.json val_files)"
+        if external
+        else "training_state.json val_files (recorded by the trainer)"
+    )
+    sel["validation_dataset_id"] = config.get("validation_dataset_id") or state.get("validation_dataset_id")
     sel["caveats"] = [
         "The validation split was also used for early stopping / checkpoint selection during training.",
         "Validation labels use the training generator's label method (incomplete horizons labelled 0).",
+        "The independent test set was not used for threshold selection.",
     ]
     return sel
 

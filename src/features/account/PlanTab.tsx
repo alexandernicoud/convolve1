@@ -28,11 +28,13 @@ export function PlanTab({
     );
   }
 
-  const freeBeta = Boolean(plans.data?.beta && Object.keys(plans.data.beta).length);
+  const beta = plans.data?.beta as { operating_mode?: string; closed_beta_enabled?: boolean; checkout_enabled?: boolean } | undefined;
+  const closedBeta = beta?.operating_mode === "closed_beta" || beta?.closed_beta_enabled === true;
+  const checkoutOn = beta?.checkout_enabled === true;
 
   return (
     <div className="space-y-6">
-      <BetaBenefitsCard freeBeta={freeBeta} />
+      <BetaBenefitsCard closedBeta={closedBeta} />
       <Card
         title="Current plan"
         action={
@@ -55,11 +57,14 @@ export function PlanTab({
         )}
       </Card>
 
-      <Card title="Billing" description="Payment is not available yet.">
+      <Card title="Billing" description={closedBeta ? "Checkout is disabled in closed beta." : checkoutOn ? "Paid checkout is available." : "Payment is not available yet."}>
         <p className="text-sm leading-relaxed text-white/60">
-          Convolve does not process payments and stores no payment details. Paid plans will be announced on the pricing page
-          before anything can be bought.{" "}
-          {freeBeta ? "Questions about the beta? " : "If you need more credits now, "}
+          {closedBeta
+            ? "Closed beta mode disables new purchases. Existing research and balances remain available. "
+            : checkoutOn
+              ? "Subscriptions and credit packs require an explicit purchase. Nothing is charged automatically. "
+              : "Paid checkout is not available yet. Nothing is charged automatically. "}
+          {closedBeta ? "Questions about the beta? " : "If you need more credits now, "}
           <Link to="/contact" className="text-white underline underline-offset-2">
             contact us
           </Link>

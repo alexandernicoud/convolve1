@@ -22,6 +22,8 @@ type Props = {
   error?: string | null;
   /** "split" puts the search and the selected tickers side by side on wide screens. */
   layout?: "stack" | "split";
+  /** Search field placeholder. Defaults to a clear company/ticker prompt. */
+  placeholder?: string;
 };
 
 /**
@@ -38,6 +40,7 @@ export default function SymbolBasket({
   inputId,
   error,
   layout = "stack",
+  placeholder,
 }: Props) {
   const split = layout === "split";
   const errorId = inputId ? `${inputId}-error` : undefined;
@@ -125,7 +128,10 @@ export default function SymbolBasket({
                 ? "border-red-400/80 ring-1 ring-red-400/40 focus:border-red-400 focus:ring-red-400/60"
                 : "border-white/8 focus:border-white/30 focus:ring-white/50"
             }`}
-            placeholder={single ? "e.g. AAPL or Apple" : "Search a stock — e.g. AAPL or Apple"}
+            placeholder={
+              placeholder ??
+              (single ? "Search company or ticker" : "Search companies or tickers")
+            }
             autoComplete="off"
           />
           {symbolSearchOpen && (symbolSuggestions.length > 0 || symbolSearchLoading) ? (

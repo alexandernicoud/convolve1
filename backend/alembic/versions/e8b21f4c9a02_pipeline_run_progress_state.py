@@ -11,6 +11,8 @@ from typing import Sequence, Union
 from alembic import op
 import sqlalchemy as sa
 
+from app.migration_compat import add_column_if_missing, create_index_if_missing
+
 
 revision: str = "e8b21f4c9a02"
 down_revision: Union[str, Sequence[str], None] = "d7a12c8e3f01"
@@ -19,14 +21,14 @@ depends_on: Union[str, Sequence[str], None] = None
 
 
 def upgrade() -> None:
-    op.add_column("pipeline_runs", sa.Column("progress", sa.Float(), nullable=True, server_default="0"))
-    op.add_column("pipeline_runs", sa.Column("stage", sa.String(), nullable=True))
-    op.add_column("pipeline_runs", sa.Column("message", sa.Text(), nullable=True))
-    op.add_column("pipeline_runs", sa.Column("error_summary", sa.Text(), nullable=True))
-    op.add_column("pipeline_runs", sa.Column("artifact_ref", sa.Text(), nullable=True))
-    op.add_column("pipeline_runs", sa.Column("worker_id", sa.String(), nullable=True))
-    op.add_column("pipeline_runs", sa.Column("finished_at", sa.DateTime(timezone=True), nullable=True))
-    op.create_index("ix_pipeline_runs_status", "pipeline_runs", ["status"], unique=False)
+    add_column_if_missing("pipeline_runs", sa.Column("progress", sa.Float(), nullable=True, server_default="0"))
+    add_column_if_missing("pipeline_runs", sa.Column("stage", sa.String(), nullable=True))
+    add_column_if_missing("pipeline_runs", sa.Column("message", sa.Text(), nullable=True))
+    add_column_if_missing("pipeline_runs", sa.Column("error_summary", sa.Text(), nullable=True))
+    add_column_if_missing("pipeline_runs", sa.Column("artifact_ref", sa.Text(), nullable=True))
+    add_column_if_missing("pipeline_runs", sa.Column("worker_id", sa.String(), nullable=True))
+    add_column_if_missing("pipeline_runs", sa.Column("finished_at", sa.DateTime(timezone=True), nullable=True))
+    create_index_if_missing("ix_pipeline_runs_status", "pipeline_runs", ["status"], unique=False)
 
 
 def downgrade() -> None:

@@ -241,7 +241,7 @@ function SessionHeader({
   const dataset = session?.dataset?.name || (session?.dataset?.id ? `Dataset ${session.dataset.id.slice(-8)}` : null);
   const market = marketLabel(session?.dataset?.market);
   const methodology = sessionMethodology(session);
-  const archLabel = session?.architecture?.label || session?.model?.architecture || null;
+  const archLabel = session?.architecture?.family || session?.architecture?.id || session?.model?.architecture || null;
   return (
     <header className="flex flex-wrap items-start justify-between gap-4 pt-1">
       <div className="min-w-0">

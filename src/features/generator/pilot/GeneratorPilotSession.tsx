@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ArrowRight, Download } from "lucide-react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useLocation, useParams, useSearchParams } from "react-router-dom";
 import { useAdminAccess } from "@/features/admin/useIsAdmin";
 import {
   ApiError,
@@ -19,6 +19,35 @@ import { DatasetBrowser, DatasetSample } from "./DatasetImages";
 import { FindingCards } from "./FindingCards";
 import { GeneratorAssistance, progressAssistance, resultsAssistance } from "./generatorAssistance";
 import { recordedDatasetFindings } from "./recordedFindings";
+import { useConfigurationGuidance } from "@/features/workflow/guidance/controller";
+import { terminalPreviewActive } from "@/features/workflow/guidance/preview";
+import { recordedFacts } from "@/features/workflow/guidance/terminal";
+import { computationWatch, generatorWaiting } from "@/features/workflow/guidance/topics";
+import { refreshOverview, useOverviewRecord } from "@/features/workflow/overviewCache";
+import { observationNote, observeDataset } from "@/features/workflow/evidence";
+import { ResultObservation, UseAsCurrentResearch } from "@/features/workflow/observation";
+import type { ScientificObservation } from "@/features/workflow/evidence";
+import { useWorkflowPage } from "@/features/workflow/provider";
+import { Bone, LoadingRegion, SkeletonPanel, SkeletonStatGrid } from "@/components/skeleton/Skeleton";
+import { ComponentErrorBoundary } from "@/features/reliability/ErrorBoundary";
+import { AssociationNotice } from "@/features/reliability/AssociationNotice";
+import {
+  applyPollOutcome,
+  emptyComputationView,
+  normalizeInstrumentStatus,
+  uncertaintyCopy,
+  type ConfirmedComputationView,
+} from "@/features/reliability/computationStatus";
+import { ExperimentAssign } from "@/features/review/components/ExperimentAssign";
+import { datasetOrganizationId } from "@/features/review/lib/datasetOrg";
+import { FavoriteToggle } from "@/features/review/components/LabelEditor";
+import {
+  ExperimentAssociatePanel,
+  resolveInstrumentExperimentId,
+  withExperimentDestination,
+} from "@/features/research/laboratory";
+import { datasetsApi, type ExperimentAssignmentOutcome } from "@/lib/api";
+import { useAuth } from "@/context/AuthContext";
 
 type JobStatus = "loading" | "running" | "done" | "error" | "cancelled";
 type View = "overview" | "inspection" | "configuration";
@@ -77,6 +106,11 @@ export default function GeneratorPilotSessionPage() {
 function Session() {
   const { runId: runIdParam } = useParams<{ runId: string }>();
   const runId = runIdParam?.trim() ?? "";
+  const location = useLocation();
+  const [searchParams] = useSearchParams();
+  const { user } = useAuth();
+  const experimentFolderId = resolveInstrumentExperimentId({ search: searchParams, runId });
+  const overview = useOverviewRecord();
   const [status, setStatus] = useState<JobStatus>("loading");
   const [phase, setPhase] = useState("");
   const [progress, setProgress] = useState<number | null>(null);
@@ -90,9 +124,23 @@ function Session() {
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
   const [view, setView] = useState<View>("overview");
   const [cancelling, setCancelling] = useState(false);
+  const [assignmentFail, setAssignmentFail] = useState<ExperimentAssignmentOutcome | null>(null);
+  const [confirmedView, setConfirmedView] = useState<ConfirmedComputationView>(() => emptyComputationView(runId || null));
   const etaRef = useRef(createEtaEstimator());
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const tokenRef = useRef(0);
+
+  useEffect(() => {
+    if (!runId || typeof window === "undefined") return;
+    try {
+      const raw = window.sessionStorage.getItem(`convolve:assignment:${runId}`);
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as ExperimentAssignmentOutcome;
+      if (parsed?.status === "failed") setAssignmentFail(parsed);
+    } catch {
+      /* ignore */
+    }
+  }, [runId]);
   const clearPoll = useCallback(() => {
     if (pollRef.current) {
       clearInterval(pollRef.current);
@@ -141,11 +189,19 @@ function Session() {
         try {
           const data = await trainingChartGeneratorApi.getProgress(runId);
           if (token !== tokenRef.current) return;
-          const nextPhase = applyProgress(data);
+          applyProgress(data);
           const normalized = (data.phase || "").toLowerCase();
+          const progressFrac = typeof data.percent === "number" ? fractionOf(data.percent) : null;
+          setConfirmedView((prev) =>
+            applyPollOutcome(prev, runId, {
+              ok: true,
+              status: normalizeInstrumentStatus(normalized === "done" ? "succeeded" : normalized === "error" ? "failed" : normalized) ?? "running",
+              progress: progressFrac,
+            }),
+          );
           useRunsStore.getState().updateRun(runId, {
             status: normalized === "done" ? "succeeded" : normalized === "error" ? "failed" : normalized === "cancelled" || normalized === "canceled" ? "cancelled" : "running",
-            progress: typeof data.percent === "number" ? fractionOf(data.percent) : 0,
+            progress: progressFrac ?? 0,
             stage: data.phase || "running",
             message: data.error_message || data.phase || "Running",
           });
@@ -153,6 +209,7 @@ function Session() {
             clearPoll();
             setStatus("done");
             setEtaSeconds(null);
+            if (user?.id) void refreshOverview(user.id);
             try {
               const artifacts = await trainingChartGeneratorApi.getArtifacts(runId);
               if (token === tokenRef.current) setStats(artifacts);
@@ -169,9 +226,10 @@ function Session() {
           }
         } catch (err) {
           if (token !== tokenRef.current) return;
-          clearPoll();
-          setStatus("error");
+          // Communication failure ≠ computation failure: keep last confirmed state.
+          setConfirmedView((prev) => applyPollOutcome(prev, runId, { ok: false, error: err }));
           setError(err instanceof Error ? err.message : "Lost connection to the generation job");
+          // Keep polling; do not rewrite a confirmed run into failed.
         }
       }, 1500);
     };
@@ -240,11 +298,103 @@ function Session() {
   };
 
   const findings = useMemo(() => (stats ? recordedDatasetFindings(stats) : []), [stats]);
-  const title = savedConfig?.datasetName?.trim() || (runId ? `Dataset ${runId.slice(-6)}` : "Dataset");
+  const overviewDataset = useMemo(
+    () =>
+      overview.data?.datasets.find(
+        (item) =>
+          item.kind !== "test" &&
+          (item.generator_run_id === runId || item.id === `generated:${runId}`),
+      ) ?? null,
+    [overview.data?.datasets, runId],
+  );
+  const title =
+    savedConfig?.datasetName?.trim() ||
+    overviewDataset?.display_name?.trim() ||
+    (overviewDataset?.name && overviewDataset.name !== overviewDataset.dataset_id ? overviewDataset.name : null) ||
+    (runId ? `Dataset ${runId.slice(-6)}` : "Dataset");
+  const effectiveSymbols = savedConfig?.symbols?.trim() || overviewDataset?.symbols?.trim() || null;
+  const effectiveExperimentId =
+    experimentFolderId ||
+    (overviewDataset?.experiment_ids?.length === 1 ? overviewDataset.experiment_ids[0] : null);
   const assistance =
     status === "done"
       ? resultsAssistance(title, findings)
       : progressAssistance(title, phase, status === "error" || status === "cancelled" ? error : null);
+
+  const generationStatus =
+    status === "running" ? "running"
+    : status === "cancelled" ? "cancelled"
+    : status === "done" ? "succeeded"
+    : status === "error" ? (error && /lost connection|not found|unavailable/i.test(error) ? "uncertain" : "failed")
+    : null;
+  const registered = overview.data?.datasets.find((item) =>
+    item.generator_run_id === runId && item.kind === "training" && item.representation === "extracted" && item.dataset_id && !item.catalog_only,
+  );
+  const trainHref = withExperimentDestination(
+    registered?.dataset_id
+      ? `/tools/trainer?datasetId=${encodeURIComponent(registered.dataset_id)}&new=1`
+      : `/tools/trainer?generatorRun=${encodeURIComponent(runId)}&new=1`,
+    effectiveExperimentId,
+  );
+  const label0 = stats?.label_counts?.["0"];
+  const label1 = stats?.label_counts?.["1"];
+  const datasetObservation = status === "done" && runId
+    ? observeDataset({
+        assetId: runId,
+        label0: typeof label0 === "number" ? label0 : null,
+        label1: typeof label1 === "number" ? label1 : null,
+        symbol: savedConfig?.symbols ?? null,
+        timeframe: savedConfig?.timeframe ?? null,
+        horizon: typeof savedConfig?.horizonBars === "number" ? savedConfig.horizonBars : null,
+        lookback: savedConfig?.timespanCount && savedConfig.timespanUnit ? `${savedConfig.timespanCount} ${savedConfig.timespanUnit}` : null,
+        inspectHref: `/tools/generator/runs/${encodeURIComponent(runId)}`,
+      })
+    : null;
+  useWorkflowPage({
+    instrument: "generate",
+    formAsset: registered?.dataset_id ? { kind: "dataset", id: registered.dataset_id } : runId ? { kind: "run", id: runId } : null,
+    requirement: null,
+    evidence: null,
+    observation: datasetObservation,
+  });
+  const terminal = runId && (generationStatus === "succeeded" || generationStatus === "failed" || generationStatus === "cancelled")
+    ? {
+        runId,
+        instrument: "generate" as const,
+        status: generationStatus as "succeeded" | "failed" | "cancelled",
+        identity: [savedConfig?.symbols, savedConfig?.timeframe].filter(Boolean).join(" · ") || "Chart dataset",
+        artifactReady: generationStatus === "succeeded" && Boolean(registered?.dataset_id),
+        facts: recordedFacts([
+          { label: "Charts", value: stats?.total_charts ?? null },
+          { label: "Label 0", value: typeof label0 === "number" ? label0.toLocaleString() : null },
+          { label: "Label 1", value: typeof label1 === "number" ? label1.toLocaleString() : null },
+        ]),
+        detail: generationStatus === "failed" ? error : null,
+        preview: terminalPreviewActive(location.search, "generator"),
+        observation: observationNote(datasetObservation),
+        primary: generationStatus === "succeeded"
+          ? { label: "Train on this dataset", href: trainHref, kind: "continue" as const }
+          : { label: "Inspect this run", href: `/tools/generator/runs/${encodeURIComponent(runId)}`, kind: "inspect" as const },
+        secondary: [{ label: generationStatus === "succeeded" ? "Inspect dataset results" : "Return to configuration", href: generationStatus === "succeeded" ? `/tools/generator/runs/${encodeURIComponent(runId)}` : "/tools/generator", kind: "inspect" as const }],
+      }
+    : null;
+  useConfigurationGuidance({
+    active: status === "running",
+    items: status === "running" ? generatorWaiting({
+      runId,
+      symbols: savedConfig?.symbols,
+      timeframe: savedConfig?.timeframe,
+      timespanCount: savedConfig?.timespanCount,
+      timespanUnit: savedConfig?.timespanUnit,
+      horizonBars: savedConfig?.horizonBars,
+      takeProfitFraction: savedConfig?.takeProfitFraction,
+      stopLossFraction: savedConfig?.stopLossFraction,
+      balanceMode: savedConfig?.balanceMode,
+      rendered,
+    }) : [],
+    computation: runId ? computationWatch(generationStatus, runId) : null,
+    terminal,
+  });
 
   if (!runId) {
     return (
@@ -254,6 +404,8 @@ function Session() {
     );
   }
 
+  const uncertain = uncertaintyCopy(confirmedView);
+
   return (
     <div className="pb-10 font-sans text-[#FAFAFA]">
       <header className="mb-5 flex flex-wrap items-end justify-between gap-4 pt-2">
@@ -262,16 +414,118 @@ function Session() {
             <h2 className="text-[22px] font-semibold leading-none tracking-[-0.03em]">{title}</h2>
           </div>
           <p className="mt-2 text-[14px] text-[#FAFAFA]/55">
-            {savedConfig?.symbols || "Chart generator"} · {status === "running" ? phase || "Running" : status === "done" ? "Completed dataset" : status === "cancelled" ? "Cancelled" : status === "error" ? "Stopped" : "Loading"}
+            {effectiveSymbols || "Chart generator"} · {status === "running" ? phase || "Running" : status === "done" ? "Completed dataset" : status === "cancelled" ? "Cancelled" : status === "error" ? "Stopped" : "Loading"}
           </p>
         </div>
         <nav aria-label="Generator links" className="flex flex-wrap items-center gap-x-5 gap-y-2">
-          <Link to="/tools/generator" className={link}>New dataset</Link>
+          {runId ? (
+            <UseAsCurrentResearch
+              asset={registered?.dataset_id ? { kind: "dataset", id: registered.dataset_id } : { kind: "run", id: runId }}
+            />
+          ) : null}
+          {runId && status === "done" ? (
+            <ExperimentAssign
+              placement="header"
+              kind="dataset"
+              assetId={
+                datasetOrganizationId(
+                  overviewDataset ?? {
+                    id: `generated:${runId}`,
+                    dataset_id: registered?.dataset_id,
+                    generator_run_id: runId,
+                    representation: registered?.dataset_id ? "extracted" : "archive",
+                  },
+                ) ?? `generated:${runId}`
+              }
+              experimentIds={overviewDataset?.experiment_ids}
+              onChanged={() => {
+                if (user?.id) void refreshOverview(user.id);
+              }}
+            />
+          ) : runId ? (
+            <ExperimentAssign
+              placement="header"
+              kind="run"
+              assetId={runId}
+              onChanged={() => {
+                if (user?.id) void refreshOverview(user.id);
+              }}
+            />
+          ) : null}
+          <Link to={withExperimentDestination("/tools/generator", effectiveExperimentId)} className={link}>New dataset</Link>
         </nav>
       </header>
+      {runId ? (
+        <ExperimentAssociatePanel runId={runId} knownExperimentId={effectiveExperimentId} className="mb-4" />
+      ) : null}
       <GeneratorAssistance context={assistance} />
+      {uncertain ? (
+        <div className="mb-4 rounded-lg border border-amber-300/25 bg-amber-300/[0.06] px-3 py-2.5 text-[12.5px] text-white/70" role="status">
+          <p className="font-medium text-white/90">{uncertain.headline}</p>
+          <p className="mt-1 text-white/55">{uncertain.detail}</p>
+          <button
+            type="button"
+            className="mt-2 rounded-md border border-white/20 px-2.5 py-1 text-[12px] text-white/85 hover:border-white/35"
+            onClick={() => {
+              setError(null);
+              setConfirmedView((prev) => ({ ...prev, communicationUncertain: false }));
+              void trainingChartGeneratorApi.getProgress(runId).then((data) => {
+                applyProgress(data);
+                const normalized = (data.phase || "").toLowerCase();
+                setConfirmedView((prev) =>
+                  applyPollOutcome(prev, runId, {
+                    ok: true,
+                    status: normalizeInstrumentStatus(normalized === "done" ? "succeeded" : normalized) ?? "running",
+                    progress: typeof data.percent === "number" ? fractionOf(data.percent) : null,
+                  }),
+                );
+                if (normalized === "done") setStatus("done");
+                else if (normalized === "error") {
+                  setStatus("error");
+                  setError(data.error_message || "Generation failed");
+                } else if (normalized === "cancelled" || normalized === "canceled") setStatus("cancelled");
+                else setStatus("running");
+              }).catch((err: unknown) => {
+                setConfirmedView((prev) => applyPollOutcome(prev, runId, { ok: false, error: err }));
+                setError(err instanceof Error ? err.message : "Status still unavailable");
+              });
+            }}
+          >
+            Retry status
+          </button>
+        </div>
+      ) : null}
+      {assignmentFail ? (
+        <div className="mb-4">
+          <AssociationNotice
+            runId={runId}
+            assignment={assignmentFail}
+            onResolved={() => {
+              setAssignmentFail(null);
+              try {
+                window.sessionStorage.removeItem(`convolve:assignment:${runId}`);
+              } catch {
+                /* ignore */
+              }
+            }}
+          />
+        </div>
+      ) : null}
 
-      {status === "loading" ? <p className="text-[14px] text-[#FAFAFA]/55">Loading this run…</p> : null}
+      {status === "loading" ? (
+        <div className="space-y-4 py-1">
+          <p className="text-[12.5px] font-medium text-[#FAFAFA]/50" aria-live="polite">
+            Opening dataset results
+          </p>
+          <LoadingRegion label="Opening dataset results" className="space-y-4">
+            <SkeletonStatGrid count={4} />
+            <div className="grid gap-4 lg:grid-cols-12">
+              <SkeletonPanel rows={4} className="lg:col-span-7" />
+              <SkeletonPanel rows={4} className="lg:col-span-5" />
+            </div>
+          </LoadingRegion>
+        </div>
+      ) : null}
 
       {status === "running" ? (
         <ProgressView
@@ -303,7 +557,14 @@ function Session() {
           stats={stats}
           config={savedConfig}
           configError={configError}
+          fallbackSymbols={effectiveSymbols}
+          fallbackPeriodStart={overviewDataset?.period_start ?? null}
+          fallbackPeriodEnd={overviewDataset?.period_end ?? null}
+          fallbackTimeframe={overviewDataset?.timeframe ?? null}
+          trainHref={trainHref}
           findings={findings}
+          observation={datasetObservation}
+          registeredDatasetId={registered?.dataset_id ?? null}
           selectedFile={selectedFile}
           onSelect={setSelectedFile}
           view={view}
@@ -312,7 +573,25 @@ function Session() {
           error={error}
         />
       ) : null}
-      {status === "done" && !stats ? <p className="text-[14px] text-[#FAFAFA]/55">{error || "Loading the dataset record…"}</p> : null}
+      {status === "done" && !stats ? (
+        error ? (
+          <p className="text-[14px] text-[#FCA5A5]">{error}</p>
+        ) : (
+          <div className="space-y-4 py-1">
+            <p className="text-[12.5px] font-medium text-[#FAFAFA]/50" aria-live="polite">
+              Opening dataset record
+            </p>
+            <LoadingRegion label="Opening dataset record" className="space-y-4">
+              <div className="flex items-center gap-2">
+                <Bone className="h-5 w-44" />
+                <Bone className="h-5 w-20 rounded-full" />
+              </div>
+              <SkeletonStatGrid count={4} />
+              <SkeletonPanel rows={4} />
+            </LoadingRegion>
+          </div>
+        )
+      ) : null}
     </div>
   );
 }
@@ -401,7 +680,7 @@ function ProgressView({
   const symbol = symbolFromPhase(phase);
   const recordedPercent = shown == null ? null : Math.round(shown * 100);
   return (
-    <div className="space-y-4">
+    <div className="mb-8 scroll-mb-16 space-y-4" data-computation-progress>
       <div className="grid grid-cols-1 gap-3 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,1.4fr)]">
         <section className={`${workspaceSurface} p-4`}>
           <p className="text-[12.5px] text-[#FAFAFA]/45">Recorded progress</p>
@@ -450,7 +729,14 @@ function Completed({
   stats,
   config,
   configError,
+  fallbackSymbols,
+  fallbackPeriodStart,
+  fallbackPeriodEnd,
+  fallbackTimeframe,
+  trainHref,
   findings,
+  observation,
+  registeredDatasetId,
   selectedFile,
   onSelect,
   view,
@@ -462,7 +748,14 @@ function Completed({
   stats: DatasetStats;
   config: TrainingChartGeneratorConfig | null;
   configError: string | null;
+  fallbackSymbols: string | null;
+  fallbackPeriodStart: string | null;
+  fallbackPeriodEnd: string | null;
+  fallbackTimeframe: string | null;
+  trainHref: string;
   findings: ReturnType<typeof recordedDatasetFindings>;
+  observation: ScientificObservation | null;
+  registeredDatasetId: string | null;
   selectedFile: string | null;
   onSelect: (name: string) => void;
   view: View;
@@ -475,7 +768,18 @@ function Completed({
   const n0 = counts?.["0"];
   const n1 = counts?.["1"];
   const binary = keys.length > 0 && keys.every((key) => key === "0" || key === "1") && n0 != null && n1 != null;
-  const symbols = config?.symbols?.split(",").map((item) => item.trim()).filter(Boolean) ?? [];
+  const rawSymbols = config?.symbols?.trim() || fallbackSymbols?.trim() || "";
+  const symbols = rawSymbols ? rawSymbols.split(",").map((item) => item.trim()).filter(Boolean) : [];
+  const periodStart = config?.trainingStartIso || fallbackPeriodStart;
+  const periodEnd = config?.referenceEndIso || fallbackPeriodEnd;
+  const timeframe = stats.timeframe || config?.timeframe || fallbackTimeframe || null;
+  const isDerivedPartial = config?._metadata_source === "derived_partial";
+  const hasLookback = config?.timespanCount != null && Boolean(config?.timespanUnit);
+  const hasTpSl =
+    typeof config?.takeProfitFraction === "number" &&
+    Number.isFinite(config.takeProfitFraction) &&
+    typeof config?.stopLossFraction === "number" &&
+    Number.isFinite(config.stopLossFraction);
   const metrics: WorkspaceMetric[] = [
     {
       id: "charts",
@@ -502,7 +806,7 @@ function Completed({
       id: "image",
       label: "Image",
       value: config?.imageDimension ? `${config.imageDimension} px` : "—",
-      note: stats.chart_type || (config?.useCandles ? "Candlestick" : config ? "Line" : "Not recorded"),
+      note: stats.chart_type || (typeof config?.useCandles === "boolean" ? (config.useCandles ? "Candlestick" : "Line") : "Not recorded"),
       unavailable: config?.imageDimension ? undefined : "missing",
     },
   ];
@@ -530,15 +834,23 @@ function Completed({
           ))}
         </div>
         <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={() => onView("inspection")}
+            className="inline-flex items-center gap-1.5 rounded-full border border-[#2E2E2E] px-3 py-1.5 text-[13px] text-[#FAFAFA]/80 hover:text-[#FAFAFA]"
+          >
+            Inspect dataset
+          </button>
           <button type="button" onClick={onDownload} className="inline-flex items-center gap-1.5 rounded-full border border-[#2E2E2E] px-3 py-1.5 text-[13px] text-[#FAFAFA]/80 hover:text-[#FAFAFA]">
             <Download className="h-3.5 w-3.5" aria-hidden /> Download ZIP
           </button>
           <Link
-            to={`/tools/trainer?generatorRun=${encodeURIComponent(runId)}&new=1`}
+            to={trainHref}
             className="inline-flex items-center gap-1.5 rounded-full bg-[#FAFAFA] px-3 py-1.5 text-[13px] font-semibold text-black"
           >
-            Train model <ArrowRight className="h-3.5 w-3.5" aria-hidden />
+            Train on this dataset <ArrowRight className="h-3.5 w-3.5" aria-hidden />
           </Link>
+          <DatasetOrgControls runId={runId} registeredDatasetId={registeredDatasetId} />
         </div>
       </div>
       {error ? <WarningNote>{error}</WarningNote> : null}
@@ -547,7 +859,7 @@ function Completed({
         <div className="space-y-4">
           <div className="grid grid-cols-1 gap-3 lg:grid-cols-[minmax(0,0.8fr)_minmax(0,1.2fr)]">
             <section className={`${workspaceSurface} p-4`}>
-              <h2 className="text-[13px] font-medium text-[#FAFAFA]/80">Label distribution</h2>
+              <h2 className="text-[13px] font-medium text-[#FAFAFA]/80">Actual generated distribution</h2>
               {binary ? (
                 <div className="mt-4">
                   <p className="font-digits text-[26px] tabular-nums leading-none">{n0.toLocaleString()} <span className="text-[15px] text-[#FAFAFA]/45">/ {n1.toLocaleString()}</span></p>
@@ -555,9 +867,31 @@ function Completed({
                     <AllocationBar left={n0} right={n1} leftLabel={`Label 0 ${(100 * n0 / (n0 + n1 || 1)).toFixed(1)}%`} rightLabel={`Label 1 ${(100 * n1 / (n0 + n1 || 1)).toFixed(1)}%`} />
                   </div>
                   <p className="mt-3 text-[13px] text-[#FAFAFA]/55">
-                    {stats.balanced ? "The written classes match." : "The run kept the classes as generated."}
-                    {stats.removed_for_balance ? ` ${stats.removed_for_balance.toLocaleString()} charts were removed while balancing.` : ""}
+                    {stats.balanced ? "Actual generated images are balanced 50 / 50 (one unique observation per chart)." : "Actual generated images kept the classes as sampled (one unique observation per chart)."}
+                    {stats.removed_for_balance ? ` ${stats.removed_for_balance.toLocaleString()} majority-class charts were trimmed while balancing.` : ""}
                   </p>
+                  {stats.preflight_preview ? (
+                    <dl className="mt-3 space-y-1.5 border-t border-[#262626] pt-3 text-[12px]">
+                      <div className="flex items-baseline justify-between gap-2">
+                        <dt className="text-[#FAFAFA]/50">Natural population (at planning)</dt>
+                        <dd className="text-right font-digits tabular-nums text-[#FAFAFA]/85">
+                          <span className="text-[#A6ECC8]">
+                            {stats.preflight_preview.natural.label1_pct != null ? `${stats.preflight_preview.natural.label1_pct.toFixed(1)}%` : "—"} L1
+                          </span>{" "}
+                          ({stats.preflight_preview.natural.label1_count.toLocaleString()}) ·{" "}
+                          {stats.preflight_preview.natural.label0_pct != null ? `${stats.preflight_preview.natural.label0_pct.toFixed(1)}%` : "—"} L0 (
+                          {stats.preflight_preview.natural.label0_count.toLocaleString()})
+                        </dd>
+                      </div>
+                      <div className="flex items-baseline justify-between gap-2">
+                        <dt className="text-[#FAFAFA]/50">Planned output (at planning)</dt>
+                        <dd className="text-right font-digits tabular-nums text-[#FAFAFA]/75">
+                          {stats.preflight_preview.planned.final_total.toLocaleString()} / {stats.preflight_preview.planned.requested_total.toLocaleString()} (
+                          {stats.preflight_preview.planned.final_label1.toLocaleString()} L1 / {stats.preflight_preview.planned.final_label0.toLocaleString()} L0)
+                        </dd>
+                      </div>
+                    </dl>
+                  ) : null}
                 </div>
               ) : counts ? (
                 <ul className="mt-3 space-y-1 text-[13px]">
@@ -573,48 +907,68 @@ function Completed({
               )}
             </section>
             <section className={`${workspaceSurface} p-4`}>
-              <h2 className="text-[13px] font-medium text-[#FAFAFA]/80">Recorded coverage</h2>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-[13px] font-medium text-[#FAFAFA]/80">
+                  {isDerivedPartial ? "Derived dataset coverage" : "Recorded coverage"}
+                </h2>
+                {isDerivedPartial ? (
+                  <span className="text-[11.5px] text-amber-200/80">Partial metadata · original settings file absent</span>
+                ) : null}
+              </div>
               <div className="mt-3">
                 <KeyValueGrid
                   rows={[
                     ["Symbols", symbols.length ? symbols.join(", ") : "—"],
-                    ["Timeframe", stats.timeframe || config?.timeframe || "—"],
-                    ["Period", config?.trainingStartIso && config.referenceEndIso ? `${config.trainingStartIso} → ${config.referenceEndIso}` : config?.referenceEndIso || "—"],
-                    ["Lookback", config ? `${config.timespanCount} ${config.timespanUnit}` : "—"],
-                    ["Horizon", config ? `${config.horizonBars} bars` : "—"],
-                    ["Take profit / stop", config ? `${(config.takeProfitFraction * 100).toFixed(2)}% / ${(config.stopLossFraction * 100).toFixed(2)}%` : "—"],
+                    ["Timeframe", timeframe || "—"],
+                    ["Period", periodStart && periodEnd ? `${periodStart} → ${periodEnd}` : periodEnd || periodStart || "—"],
+                    ["Lookback", hasLookback ? `${config!.timespanCount} ${config!.timespanUnit}` : "—"],
+                    ["Horizon", typeof config?.horizonBars === "number" ? `${config.horizonBars} bars` : "—"],
+                    ["Take profit / stop", hasTpSl ? `${(config!.takeProfitFraction * 100).toFixed(2)}% / ${(config!.stopLossFraction * 100).toFixed(2)}%` : "—"],
                   ]}
                 />
               </div>
               {stats.breakdown ? (
                 <p className="mt-3 text-[13px] leading-relaxed text-[#FAFAFA]/60">
-                  {stats.breakdown.raw_bars.toLocaleString()} bars checked, {stats.breakdown.label1_found.toLocaleString()} label 1 and {stats.breakdown.label0_found.toLocaleString()} label 0 outcomes found
-                  {stats.breakdown.incomplete_horizon ? `, ${stats.breakdown.incomplete_horizon.toLocaleString()} without a complete horizon` : ""}
-                  {stats.breakdown.invalid_windows ? `, ${stats.breakdown.invalid_windows.toLocaleString()} with missing prices` : ""}
-                  {stats.breakdown.render_failed ? `, ${stats.breakdown.render_failed.toLocaleString()} not rendered` : ""}.
+                  {Number.isFinite(stats.breakdown.raw_bars) ? stats.breakdown.raw_bars.toLocaleString() : "—"} bars checked
+                  {Number.isFinite(stats.breakdown.label1_found) ? `, ${stats.breakdown.label1_found.toLocaleString()} label 1` : ""}
+                  {Number.isFinite(stats.breakdown.label0_found) ? ` and ${stats.breakdown.label0_found.toLocaleString()} label 0 outcomes found` : ""}
+                  {stats.breakdown.incomplete_horizon ? `, ${Number(stats.breakdown.incomplete_horizon).toLocaleString()} without a complete horizon` : ""}
+                  {stats.breakdown.invalid_windows ? `, ${Number(stats.breakdown.invalid_windows).toLocaleString()} with missing prices` : ""}
+                  {stats.breakdown.render_failed ? `, ${Number(stats.breakdown.render_failed).toLocaleString()} not rendered` : ""}.
                 </p>
               ) : null}
             </section>
           </div>
-          {findings.length ? <FindingCards findings={findings} maxColumns={3} /> : <p className="text-[13px] text-[#FAFAFA]/55">The generation report has no recorded size, balance, or data-quality exception.</p>}
-          <DatasetSample runId={runId} onInspect={(filename) => { if (filename) onSelect(filename); onView("inspection"); }} />
+          <ResultObservation observation={observation} />
+          {findings.length ? (
+            <ComponentErrorBoundary label="Dataset findings">
+              <FindingCards findings={findings} maxColumns={3} />
+            </ComponentErrorBoundary>
+          ) : (
+            <p className="text-[13px] text-[#FAFAFA]/55">The generation report has no recorded size, balance, or data-quality exception.</p>
+          )}
+          <ComponentErrorBoundary label="Dataset sample">
+            <DatasetSample runId={runId} onInspect={(filename) => { if (filename) onSelect(filename); onView("inspection"); }} />
+          </ComponentErrorBoundary>
         </div>
       ) : null}
 
       {view === "inspection" ? (
         <div className="space-y-4">
-          <DatasetBrowser runId={runId} selected={selectedFile} onSelect={onSelect} />
+          <ComponentErrorBoundary label="Dataset browser">
+            <DatasetBrowser runId={runId} selected={selectedFile} onSelect={onSelect} />
+          </ComponentErrorBoundary>
           {stats.breakdown ? (
             <section className={`${workspaceSurface} p-4`}>
               <h2 className="mb-3 text-[13px] font-medium">Generation counts</h2>
               <KeyValueGrid
                 rows={[
-                  ["Bars", stats.breakdown.raw_bars.toLocaleString()],
-                  ["Windows checked", stats.breakdown.decision_bars.toLocaleString()],
-                  ["Complete outcomes", stats.breakdown.valid_windows.toLocaleString()],
-                  ["Incomplete horizon", stats.breakdown.incomplete_horizon.toLocaleString()],
-                  ["Missing prices", stats.breakdown.invalid_windows.toLocaleString()],
-                  ["Written", stats.breakdown.final_total.toLocaleString()],
+                  ["Bars", Number.isFinite(stats.breakdown.raw_bars) ? stats.breakdown.raw_bars.toLocaleString() : "—"],
+                  ["Windows checked", Number.isFinite(stats.breakdown.decision_bars) ? stats.breakdown.decision_bars.toLocaleString() : "—"],
+                  ["Complete outcomes", Number.isFinite(stats.breakdown.valid_windows) ? stats.breakdown.valid_windows.toLocaleString() : "—"],
+                  ["Incomplete horizon", Number.isFinite(stats.breakdown.incomplete_horizon) ? stats.breakdown.incomplete_horizon.toLocaleString() : "—"],
+                  ["Missing prices", Number.isFinite(stats.breakdown.invalid_windows) ? stats.breakdown.invalid_windows.toLocaleString() : "—"],
+                  ["Written", Number.isFinite(stats.breakdown.final_total) ? stats.breakdown.final_total.toLocaleString() : "—"],
                 ]}
               />
             </section>
@@ -632,13 +986,70 @@ function Completed({
   );
 }
 
+function DatasetOrgControls({
+  runId,
+  registeredDatasetId,
+}: {
+  runId: string;
+  registeredDatasetId: string | null;
+}) {
+  const { user } = useAuth();
+  const overview = useOverviewRecord();
+  const match = overview.data?.datasets.find(
+    (item) =>
+      item.generator_run_id === runId ||
+      item.id === `generated:${runId}` ||
+      (registeredDatasetId != null && item.dataset_id === registeredDatasetId),
+  );
+  const [favorite, setFavorite] = useState(Boolean(match?.favorite));
+  const [favError, setFavError] = useState<string | null>(null);
+  const [favBusy, setFavBusy] = useState(false);
+  const labelId = registeredDatasetId ?? `generated:${runId}`;
+  const refresh = () => {
+    if (user?.id) void refreshOverview(user.id);
+  };
+
+  useEffect(() => {
+    setFavorite(Boolean(match?.favorite));
+  }, [match?.favorite]);
+
+  const toggleFavorite = async () => {
+    const next = !favorite;
+    setFavorite(next);
+    setFavBusy(true);
+    setFavError(null);
+    try {
+      const overlay = await datasetsApi.updateLabel(labelId, { favorite: next });
+      setFavorite(!!overlay.favorite);
+      refresh();
+    } catch (err) {
+      setFavorite(!next);
+      setFavError(err instanceof Error ? err.message : "Could not update favorite");
+    } finally {
+      setFavBusy(false);
+    }
+  };
+
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <span className="inline-flex min-h-11 items-center rounded-full border border-[#2E2E2E] px-3">
+        <FavoriteToggle on={favorite} disabled={favBusy} onToggle={() => void toggleFavorite()} />
+        <span className="ml-1.5 text-[13px] text-[#FAFAFA]/80">{favorite ? "Favorited" : "Favorite"}</span>
+      </span>
+      {favError ? <span className="text-[12px] text-[#FCA5A5]">{favError}</span> : null}
+    </div>
+  );
+}
+
 function RecordedConfig({ config, stats }: { config: TrainingChartGeneratorConfig; stats: DatasetStats }) {
+  const source = config._metadata_source ?? "recorded_config";
+  const isPartial = source === "derived_partial";
   const groups: { title: string; rows: [string, string][] }[] = [
     {
       title: "Market data",
       rows: [
         ["Symbols", config.symbols || "—"],
-        ["Timeframe", config.timeframe],
+        ["Timeframe", config.timeframe || stats.timeframe || "—"],
         ["Dataset end", config.referenceEndIso || "—"],
         ["Training start", config.trainingStartIso || "—"],
       ],
@@ -646,27 +1057,27 @@ function RecordedConfig({ config, stats }: { config: TrainingChartGeneratorConfi
     {
       title: "Chart",
       rows: [
-        ["Type", config.useCandles ? "Candlestick" : "Line"],
-        ["History", `${config.timespanCount} ${config.timespanUnit}`],
-        ["Image", `${config.imageDimension} px`],
-        ["End offset", String(config.endOffset)],
+        ["Type", typeof config.useCandles === "boolean" ? (config.useCandles ? "Candlestick" : "Line") : stats.chart_type || "—"],
+        ["History", config.timespanCount != null && config.timespanUnit ? `${config.timespanCount} ${config.timespanUnit}` : "—"],
+        ["Image", config.imageDimension != null ? `${config.imageDimension} px` : "—"],
+        ["End offset", config.endOffset != null ? String(config.endOffset) : "—"],
       ],
     },
     {
       title: "Labels",
       rows: [
-        ["Horizon", `${config.horizonBars} bars`],
-        ["Take profit", `${(config.takeProfitFraction * 100).toFixed(2)}%`],
-        ["Stop loss", `${(config.stopLossFraction * 100).toFixed(2)}%`],
+        ["Horizon", typeof config.horizonBars === "number" ? `${config.horizonBars} bars` : "—"],
+        ["Take profit", typeof config.takeProfitFraction === "number" ? `${(config.takeProfitFraction * 100).toFixed(2)}%` : "—"],
+        ["Stop loss", typeof config.stopLossFraction === "number" ? `${(config.stopLossFraction * 100).toFixed(2)}%` : "—"],
         ["Balance", config.balanceMode === "keep_all" ? "Keep all" : config.balanceMode === "match_minority" ? "Balanced" : "—"],
       ],
     },
     {
       title: "Composition",
       rows: [
-        ["Charts per class", String(config.chartsPerLabel)],
+        ["Charts per class", config.chartsPerLabel != null ? String(config.chartsPerLabel) : "—"],
         ["Size mode", config.volumeMode === "by_period" ? "Fixed period" : config.volumeMode === "by_charts" ? "Fixed size" : "—"],
-        ["Extend history", config.extendHistory ? "Yes" : "No"],
+        ["Extend history", typeof config.extendHistory === "boolean" ? (config.extendHistory ? "Yes" : "No") : "—"],
         ["Name", config.datasetName || "—"],
       ],
     },
@@ -683,13 +1094,24 @@ function RecordedConfig({ config, stats }: { config: TrainingChartGeneratorConfi
     });
   }
   return (
-    <div className="grid grid-cols-1 gap-6 sm:grid-cols-2">
-      {groups.map((group) => (
-        <div key={group.title}>
-          <h3 className="mb-2 text-[12.5px] text-[#FAFAFA]/45">{group.title}</h3>
-          <KeyValueGrid cols={2} rows={group.rows} />
-        </div>
-      ))}
+    <div className="space-y-4">
+      {isPartial ? (
+        <WarningNote>
+          The original generator settings file is not stored for this historical run. The populated values below are derived strictly from recorded dataset statistics and provenance; missing fields are shown as — and are not reconstructed from current defaults.
+        </WarningNote>
+      ) : source === "recorded_run_payload" ? (
+        <p className="text-[12.5px] text-[#FAFAFA]/55">
+          Recovered from the recorded run submission payload persisted with this job.
+        </p>
+      ) : null}
+      <div className="grid grid-cols-1 gap-6 sm:grid-cols-2">
+        {groups.map((group) => (
+          <div key={group.title}>
+            <h3 className="mb-2 text-[12.5px] text-[#FAFAFA]/45">{group.title}</h3>
+            <KeyValueGrid cols={2} rows={group.rows} />
+          </div>
+        ))}
+      </div>
     </div>
   );
 }

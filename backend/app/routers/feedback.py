@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, BackgroundTasks, Query, Request, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.auth import require_admin, require_user_id, require_verified_user
 from app.services import contact, feedback
@@ -14,7 +14,12 @@ router = APIRouter(tags=["feedback"])
 
 
 class FeedbackBody(BaseModel):
+    """Answers only. An email in this body is rejected; contact uses the account email."""
+
+    model_config = ConfigDict(extra="forbid")
+
     answers: Dict[str, Any]
+    contact_permission: bool = False
 
 
 @router.get("/api/feedback")
@@ -24,7 +29,9 @@ def get_feedback(request: Request) -> Dict[str, Any]:
 
 @router.post("/api/feedback")
 def post_feedback(body: FeedbackBody, request: Request) -> Dict[str, Any]:
-    return feedback.submit(require_verified_user(request), body.answers)
+    return feedback.submit(
+        require_verified_user(request), body.answers, contact_permission=body.contact_permission,
+    )
 
 
 class ContactBody(BaseModel):

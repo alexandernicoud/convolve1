@@ -1,6 +1,6 @@
 export { ACTIVITY_SERIES, WORKSPACE, WORKSPACE_CHART, WORKSPACE_SERIES } from "./tokens";
 export { TYPE } from "./typography";
-export { BalancedRows, ConfigColumns, ConfigSide, configActionClass, configGridClass, configMainClass, configOverviewClass, configPageClass, focusRing, rowPlan, useConfigViewport, usePaneRemainder, workspaceSurface } from "./layout";
+export { BalancedRows, ConfigColumns, ConfigSide, configActionClass, configGridClass, configMainClass, configOverviewClass, configPageClass, focusRing, rowPlan, useConfigViewport, usePaneRemainder, workspaceCanvas, workspaceElevated, workspaceSurface } from "./layout";
 export { MOBILE_NAV_HEIGHT, PHONE_LAYOUT_QUERY, usePhoneLayout, useWideLayout, WIDE_LAYOUT_QUERY } from "./responsive";
 export { MetricStrip, type WorkspaceMetric } from "./metrics";
 export { AllocationBar, ComparisonMeter, ReferenceScale } from "./evidence";
@@ -8,4 +8,5 @@ export { EpochBlocks, EpochStrip, EpochTrack, StageList, type StageState } from 
 export { ConfigGroup, ConfigSection } from "./section";
 export { fieldClass, fieldHint, fieldLabel, fieldSubtle, KeyValueGrid, NumberField, OptionCard, SegmentedControl, WarningNote } from "./fields";
 export { WorkspaceInfo } from "./info";
+export { ExpandableCollection, type ExpandableCollectionProps, type ExpandablePreview } from "./collections";
 export { GuidedHeaderSlots, GuidedNextAction, openAssistance, useGuided, useGuidedPublication, type GuidedDialog, type GuidedPublication, type ResearchLocation } from "./guided";

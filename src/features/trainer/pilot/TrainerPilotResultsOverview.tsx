@@ -1,6 +1,7 @@
 import { useMemo, useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { ArrowRight } from "lucide-react";
+import { resolveInstrumentExperimentId, withExperimentDestination } from "@/features/research/laboratory";
 import type { TrainingSession } from "@/lib/api";
 import { cx } from "@/features/review/components/primitives";
 import { isFiniteNum } from "@/lib/viz/format";
@@ -128,18 +129,36 @@ function Outcome({ session, runId }: { session: TrainingSession; runId: string }
 }
 
 function NextActions({ session, runId }: { session: TrainingSession; runId: string }) {
+  const [searchParams] = useSearchParams();
+  const originatingExperimentId = resolveInstrumentExperimentId({ search: searchParams, runId });
   const findings = useMemo(() => modelHealth(session, runId), [session, runId]);
   const verdict = skillVerdict(findings);
   const rec = recommendedExperiment(findings);
   const economic = checkpointView(session).methodology === "economic";
-  const backtest = { to: `/tools/backtester?modelRunId=${encodeURIComponent(runId)}`, label: "Backtest model" };
+  const backtest = {
+    to: withExperimentDestination(`/tools/backtester?modelRunId=${encodeURIComponent(runId)}`, originatingExperimentId),
+    label: "Backtest model",
+  };
   const improve = rec
     ? { to: rec.to, label: rec.label }
-    : { to: `/tools/improve?model=${encodeURIComponent(`trained:${runId}`)}&from=trainer`, label: "Improve model" };
-  const analysis = { to: `/tools/analysis?trainer_run=${encodeURIComponent(runId)}`, label: "Analyse model" };
+    : {
+        to: withExperimentDestination(
+          `/tools/improve?model=${encodeURIComponent(`trained:${runId}`)}&from=trainer`,
+          originatingExperimentId,
+        ),
+        label: "Improve model",
+      };
+  const analysis = {
+    to: withExperimentDestination(`/tools/analysis?model=${encodeURIComponent(`trained:${runId}`)}`, originatingExperimentId),
+    label: "Analyse model",
+  };
+  const deploy = {
+    to: withExperimentDestination(`/tools/deploy?trainingRunId=${encodeURIComponent(runId)}`, originatingExperimentId),
+    label: "Deploy",
+  };
   const hub = { to: `/tools/run-log?tab=models&inspect=${encodeURIComponent(`model:${runId}`)}`, label: "Search Hub" };
   const primary = economic || verdict.kind === "skill" || verdict.kind === "unmeasured" ? backtest : improve;
-  const rest = [backtest, improve, analysis, hub].filter((a, i, all) => a.to !== primary.to && all.findIndex((b) => b.to === a.to) === i);
+  const rest = [backtest, improve, analysis, deploy, hub].filter((a, i, all) => a.to !== primary.to && all.findIndex((b) => b.to === a.to) === i);
   return (
     <div className="flex flex-wrap items-center gap-2" data-help="improve-callout">
       <Link to={primary.to} className="inline-flex items-center gap-1.5 rounded-full bg-[#FAFAFA] px-3 py-1.5 text-[12.5px] font-semibold text-black hover:bg-white">

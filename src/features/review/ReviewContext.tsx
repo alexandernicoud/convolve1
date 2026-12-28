@@ -12,6 +12,7 @@ import { datasetsApi, internalModelsApi, reviewApi } from "@/lib/api";
 import { useRunsStore } from "@/state/runsStore";
 import { buildGraph, type AssetRefKind, type Graph } from "./lib/graph";
 import { datasetName, disambiguate, modelName, runName } from "./lib/naming";
+import { canOrganizeDataset, datasetLabelApiId, datasetOrganizationId } from "./lib/datasetOrg";
 
 /** Overview first; Experiments is dedicated folder management; Lineage one click away. */
 export const TABS = ["overview", "experiments", "lineage", "models", "datasets", "runs", "compare"] as const;
@@ -231,7 +232,7 @@ export function ReviewProvider({ children }: { children: React.ReactNode }) {
     (ref: AssetRef) => {
       const a = find(ref);
       if (!a) return false;
-      if (a.kind === "dataset") return !!a.item.dataset_id && a.item.representation !== "archive";
+      if (a.kind === "dataset") return canOrganizeDataset(a.item);
       return a.kind === "model" || a.kind === "run";
     },
     [find],
@@ -241,26 +242,61 @@ export function ReviewProvider({ children }: { children: React.ReactNode }) {
     async (ref: AssetRef, patch: LibraryLabelPatch) => {
       const a = find(ref);
       if (!a) return;
+      const previous =
+        a.kind === "bot"
+          ? null
+          : {
+              display_name: a.item.display_name ?? null,
+              tags: a.item.tags ?? [],
+              favorite: !!a.item.favorite,
+              archived: !!a.item.archived,
+              notes: a.item.notes ?? null,
+            };
+      const optimistic = {
+        display_name: patch.display_name !== undefined ? patch.display_name : previous?.display_name ?? null,
+        tags: patch.tags !== undefined ? patch.tags : previous?.tags ?? [],
+        favorite: patch.favorite !== undefined ? !!patch.favorite : !!previous?.favorite,
+        archived: patch.archived !== undefined ? !!patch.archived : !!previous?.archived,
+        notes: patch.notes !== undefined ? patch.notes : previous?.notes ?? null,
+      };
+      const applyFields = (fields: typeof optimistic) => {
+        setData((prev) => {
+          if (!prev) return prev;
+          if (a.kind === "model") return { ...prev, models: prev.models.map((m) => (m.id === a.item.id ? { ...m, ...fields } : m)) };
+          if (a.kind === "dataset") {
+            const org = datasetOrganizationId(a.item);
+            return {
+              ...prev,
+              datasets: prev.datasets.map((x) => {
+                if (x.id === a.item.id) return { ...x, ...fields };
+                // Keep archive + extracted siblings in sync when they share a generator run.
+                if (org && datasetOrganizationId(x) === org) return { ...x, ...fields };
+                return x;
+              }),
+            };
+          }
+          return { ...prev, runs: prev.runs.map((r) => (r.id === a.item.id ? { ...r, ...fields } : r)) };
+        });
+      };
+      if (previous) applyFields(optimistic);
       try {
         let overlay: Partial<ReviewModel>;
         if (a.kind === "model") overlay = await internalModelsApi.updateLabel(a.item.id, patch);
-        else if (a.kind === "dataset" && a.item.dataset_id) overlay = await datasetsApi.updateLabel(a.item.dataset_id, patch);
-        else if (a.kind === "run") overlay = await reviewApi.updateRunLabel(a.item.id, patch);
+        else if (a.kind === "dataset") {
+          const labelId = datasetLabelApiId(a.item);
+          if (!labelId) return;
+          overlay = await datasetsApi.updateLabel(labelId, patch);
+        } else if (a.kind === "run") overlay = await reviewApi.updateRunLabel(a.item.id, patch);
         else return;
-        const fields = {
+        applyFields({
           display_name: overlay.display_name ?? null,
           tags: overlay.tags ?? [],
           favorite: !!overlay.favorite,
           archived: !!overlay.archived,
           notes: overlay.notes ?? null,
-        };
-        setData((prev) => {
-          if (!prev) return prev;
-          if (a.kind === "model") return { ...prev, models: prev.models.map((m) => (m.id === a.item.id ? { ...m, ...fields } : m)) };
-          if (a.kind === "dataset") return { ...prev, datasets: prev.datasets.map((x) => (x.id === a.item.id ? { ...x, ...fields } : x)) };
-          return { ...prev, runs: prev.runs.map((r) => (r.id === a.item.id ? { ...r, ...fields } : r)) };
         });
       } catch (e) {
+        if (previous) applyFields(previous);
         setError(e instanceof Error ? e.message : "Could not save label");
       }
     },
@@ -284,20 +320,23 @@ export function ReviewProvider({ children }: { children: React.ReactNode }) {
   const focus = params.get("focus");
 
   const update = useCallback(
-    (mut: (p: URLSearchParams) => void) => {
+    (mut: (p: URLSearchParams) => void, replace = true) => {
       setParams(
         (prev) => {
           const next = new URLSearchParams(prev);
           mut(next);
           return next;
         },
-        { replace: true },
+        { replace },
       );
     },
     [setParams],
   );
 
-  const setTab = useCallback((t: TabId) => update((p) => (t === "overview" ? p.delete("tab") : p.set("tab", t))), [update]);
+  const setTab = useCallback(
+    (t: TabId) => update((p) => (t === "overview" ? p.delete("tab") : p.set("tab", t)), false),
+    [update],
+  );
   const inspect = useCallback((r: AssetRef | null) => update((p) => (r ? p.set("inspect", refKey(r)) : p.delete("inspect"))), [update]);
   const setFocus = useCallback((k: string | null) => update((p) => (k ? p.set("focus", k) : p.delete("focus"))), [update]);
   const setCompare = useCallback(
@@ -317,18 +356,19 @@ export function ReviewProvider({ children }: { children: React.ReactNode }) {
   const open = useCallback(
     (t: TabId, r?: AssetRef | null) =>
       update((p) => {
-        if (t === "lineage") p.delete("tab");
+        if (t === "overview") p.delete("tab");
         else p.set("tab", t);
         if (r) p.set("inspect", refKey(r));
-      }),
+      }, false),
     [update],
   );
   const showLineage = useCallback(
     (k: string) =>
       update((p) => {
-        p.delete("tab");
+        p.set("tab", "lineage");
         p.set("focus", k);
-      }),
+        p.delete("inspect");
+      }, false),
     [update],
   );
 

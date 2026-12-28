@@ -7,12 +7,12 @@ const TOPICS: AssistanceTopic[] = [
     id: "equity",
     title: "What the fleet totals are",
     body: "Paper equity is the marked value of bots included in the monetary aggregate. Contributed capital is the starting capital of those bots. Net P&L is equity minus contributed capital. Realised P&L is closed-trade profit after commission. Unrealised P&L is open positions marked at the last completed close, after exit slippage and commission. Time-weighted return removes deployment flows. 24-hour P&L is the change in net P&L over a day, excluding new deployments. Maximum drawdown is the largest peak-to-trough fall of that time-weighted index. Gross exposure is open notional divided by fleet equity.",
-    misconception: "These totals are not a broker account, and they are not the history of every bot ever deployed. Closed and archived bots are left out because closure time is not stored.",
+    misconception: "These totals are not a broker account. Closed bots keep 0 owned equity after capital is returned, while their lifetime realised P&L remains in the paper-account history.",
   },
   {
     id: "currency",
     title: "Currency",
-    body: "Quote currency is inferred from the ticker. It is not stored at deployment. Bots whose currency cannot be converted are excluded from the totals. Converted bots include the exchange-rate move. Totals are not a mix of raw prices from different currencies.",
+    body: "Each paper bot stores its instrument currency at deployment. Fleet totals stay inside one currency compartment. USD, EUR, CHF and GBP are never mixed, and no FX conversion is applied.",
   },
   {
     id: "status",
@@ -22,7 +22,7 @@ const TOPICS: AssistanceTopic[] = [
   {
     id: "paper",
     title: "Paper execution",
-    body: "The fleet records paper_next_open_v1 fills. No order is sent to a broker. Run now, pause, resume, close and archive are the same actions as on the bot page. Close can close open paper positions.",
+    body: "The fleet records paper_multi_lot_v2 fills at the next completed bar open. No order is sent to a broker. Run now, pause, resume, close and archive are the same actions as on the bot page. Close waits for existing financial settlement.",
   },
 ];
 
@@ -37,6 +37,11 @@ export function FleetAssistance() {
       topics: TOPICS,
       findings: [],
       recommendations: [],
+      researchRef: {
+        tool: "fleet",
+        page: "live",
+        label: "Fleet",
+      },
     }),
     [],
   );

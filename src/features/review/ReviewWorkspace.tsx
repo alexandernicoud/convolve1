@@ -18,6 +18,9 @@ import { LoadingRegion, SkeletonPanel, SkeletonStatGrid, SkeletonTable } from "@
 import { ResearchPilotScope } from "@/features/research/pilotScope";
 import { scopedPath } from "@/features/research/pilotRoutes";
 import { SearchHubAssist } from "./pilot/searchHubAssistance";
+import { classifyServiceFailure } from "@/lib/serviceFailure";
+import { noteServiceFailure, noteServiceSuccess } from "@/features/reliability";
+import { ServiceUnavailable } from "@/features/workspace/ServiceUnavailable";
 
 const TAB_META: Record<TabId, { label: string; icon: typeof LayoutGrid }> = {
   overview: { label: "Overview", icon: LayoutGrid },
@@ -54,6 +57,11 @@ function Workspace({ pilot = false }: { pilot?: boolean }) {
     return () => window.removeEventListener("keydown", onKey);
   }, [setTab]);
 
+  useEffect(() => {
+    if (data && !error) noteServiceSuccess("inventory", "/api/review/overview");
+    else if (error) noteServiceFailure("inventory", new Error(error), "/api/review/overview");
+  }, [data, error]);
+
   // Legacy Phase 4 links used ?tab=overview&experiment= — open Experiments detail instead.
   useEffect(() => {
     if (params.get("experiment") && tab === "overview") {
@@ -81,7 +89,7 @@ function Workspace({ pilot = false }: { pilot?: boolean }) {
   return (
     <div className={cx(pilot && "cv-workspace", "pb-6 transition-[padding]", inspected && "xl:pr-[min(560px,90vw)]")}>
       {pilot ? <SearchHubAssist tab={tab} /> : null}
-      <div className={cx(pilot ? "relative z-10" : "sticky top-0 z-20", "mb-4 flex flex-wrap items-end justify-between gap-x-6 gap-y-2 border-b border-white/[0.1] bg-black")}>
+      <div className={cx(pilot ? "relative z-10" : "sticky top-0 z-20", "mb-4 flex flex-wrap items-end justify-between gap-x-6 gap-y-2 border-b border-[#2E2E2E] bg-[#050505]")}>
         <nav className="-mb-px flex flex-wrap" role="tablist" aria-label="Search Hub sections">
           {TABS.map((t, i) => {
             const M = TAB_META[t];
@@ -95,14 +103,14 @@ function Workspace({ pilot = false }: { pilot?: boolean }) {
                 title={`${M.label} (${i + 1})`}
                 onClick={() => setTab(t)}
                 className={cx(
-                  "inline-flex items-center gap-2 border-b-2 px-3 pb-2.5 pt-2.5 text-[13.5px] font-medium transition first:pl-1 focus:outline-none focus-visible:text-white",
-                  active ? "border-white text-white" : "border-transparent text-white/45 hover:text-white/85",
+                  "inline-flex items-center gap-2 border-b-2 px-3 pb-2.5 pt-2.5 text-[13.5px] font-medium transition first:pl-1 focus:outline-none focus-visible:ring-1 focus-visible:ring-[#A6ECC8]/55",
+                  active ? "border-[#A6ECC8] text-[#FAFAFA]" : "border-transparent text-white/45 hover:text-white/85",
                 )}
               >
-                <M.icon className={cx("h-3.5 w-3.5", active ? "text-white" : "text-white/40")} />
+                <M.icon className={cx("h-3.5 w-3.5", active ? "text-[#A6ECC8]" : "text-white/40")} />
                 {M.label}
                 {count[t] ? (
-                  <span className={cx("font-digits text-[12px] tabular-nums", active ? "text-white/60" : "text-white/30")}>
+                  <span className={cx("font-digits text-[12px] tabular-nums", active ? "text-[#A6ECC8]/80" : "text-white/30")}>
                     {count[t]}
                   </span>
                 ) : null}
@@ -132,30 +140,53 @@ function Workspace({ pilot = false }: { pilot?: boolean }) {
       </div>
 
       {error && data ? (
-        <div className="mb-4 rounded-xl border border-red-400/25 px-4 py-3 text-[13.5px] text-red-200/85">{error}</div>
+        <div className="mb-4">
+          <ServiceUnavailable
+            failure={classifyServiceFailure(new Error(error))}
+            stale
+            onRetry={() => {
+              clearAssetDetailCache();
+              void reload();
+            }}
+            className="w-full max-w-none"
+          />
+        </div>
       ) : null}
 
       {loading && !data ? (
-        <LoadingRegion label="Loading Search Hub" className="space-y-4">
-          <SkeletonStatGrid />
-          <div className="grid gap-4 xl:grid-cols-12">
-            <SkeletonTable rows={7} cols={4} className="xl:col-span-8" />
-            <SkeletonPanel rows={5} className="xl:col-span-4" />
-          </div>
-        </LoadingRegion>
-      ) : error && !data ? (
-        <div className={cx(surface, "px-6 py-8")}>
-          <PanelTitle muted>Search Hub is unavailable</PanelTitle>
-          <p className="mt-2 pl-4 text-[14px] text-red-300/85">{error}</p>
-          <p className="mt-2 max-w-2xl pl-4 text-[14px] leading-relaxed text-white/50">
-            The backend may be offline. Per-tool run history stored in this browser is still available:
+        <div className="space-y-3">
+          <p className="text-[12.5px] font-medium text-[#FAFAFA]/50" aria-live="polite">
+            {params.get("experiment") ? "Loading experiment" : "Loading research library"}
           </p>
-          <div className="mt-5 flex flex-wrap gap-2 pl-4">
-            {FAMILIES.map((f) => (
-              <Link key={f.slug} to={`${hub}/${f.slug}`} className={btn}>
-                {f.title}
-              </Link>
-            ))}
+          <LoadingRegion label={params.get("experiment") ? "Loading experiment" : "Loading Search Hub"} className="space-y-4">
+            <SkeletonStatGrid />
+            <div className="grid gap-4 xl:grid-cols-12">
+              <SkeletonTable rows={6} cols={4} className="xl:col-span-8" />
+              <SkeletonPanel rows={5} className="xl:col-span-4" />
+            </div>
+          </LoadingRegion>
+        </div>
+      ) : error && !data ? (
+        <div className="space-y-4">
+          <ServiceUnavailable
+            failure={classifyServiceFailure(new Error(error))}
+            onRetry={() => {
+              clearAssetDetailCache();
+              void reload();
+            }}
+          />
+          <div className={cx(surface, "px-6 py-5")}>
+            <PanelTitle muted>Local run history</PanelTitle>
+            <p className="mt-2 max-w-2xl pl-4 text-[14px] leading-relaxed text-white/50">
+              Per-tool run history stored in this browser may still be available:
+            </p>
+            <div className="mt-4 flex flex-wrap gap-2 pl-4">
+              {FAMILIES.map((f) => (
+                <Link key={f.slug} to={`${hub}/${f.slug}`} className={btn}>
+                  {f.title}
+                </Link>
+              ))}
+            </div>
           </div>
         </div>
       ) : data ? (

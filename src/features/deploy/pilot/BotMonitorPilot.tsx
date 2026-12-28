@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type SyntheticEvent } from "react";
-import { ArrowRight } from "lucide-react";
-import { Link } from "react-router-dom";
+import { ArrowRight, Bell } from "lucide-react";
+import { Link, useSearchParams } from "react-router-dom";
 import { fetchApi, type BotRun, type BotTrade, type BotTradingDetailFull } from "@/lib/api";
 import { captureImageSession, imageSessionCurrent, openAccountImageUrl, releaseAccountObjectUrl } from "@/session/imageBlobs";
 import { SingleBotEquityChart } from "@/components/dashboard/SingleBotEquityChart";
@@ -9,6 +9,11 @@ import { WorkspaceInfo } from "@/features/workspace/info";
 import { workspaceSurface } from "@/features/workspace/layout";
 import { MetricStrip } from "@/features/workspace/metrics";
 import { BotMonitorAssistance } from "./botMonitorAssistance";
+import { BotCapitalPanel } from "./BotCapitalPanel";
+import { BotOperationalPanel } from "./BotOperationalPanel";
+import { BotAnalyticsPanel } from "./BotAnalyticsPanel";
+import { BotNotificationsCard } from "@/features/notifications/BotNotificationsCard";
+import { ComponentErrorBoundary } from "@/features/reliability/ErrorBoundary";
 
 const link = "text-[13px] text-[#FAFAFA]/55 transition hover:text-[#FAFAFA]";
 
@@ -30,6 +35,7 @@ export function BotMonitorPilot({
   onResume,
   onClose,
   onArchive,
+  onRefresh,
 }: {
   botId: string;
   data: BotTradingDetailFull | null;
@@ -46,8 +52,19 @@ export function BotMonitorPilot({
   onResume: () => void;
   onClose: () => void;
   onArchive: () => void;
+  onRefresh?: () => void;
 }) {
-  const [view, setView] = useState<View>("overview");
+  const [searchParams] = useSearchParams();
+  const initialTab = searchParams.get("tab");
+  const [view, setView] = useState<View>(
+    initialTab === "predictions" || initialTab === "trades" || initialTab === "settings" ? initialTab : "overview",
+  );
+  useEffect(() => {
+    const t = searchParams.get("tab");
+    if (t === "overview" || t === "predictions" || t === "trades" || t === "settings") {
+      setView(t);
+    }
+  }, [searchParams]);
   const bot = data?.bot;
   const perf = data?.performance;
   const summary = data?.summary;
@@ -70,6 +87,14 @@ export function BotMonitorPilot({
           </p>
         </div>
         <nav className="flex flex-wrap items-center gap-x-4 gap-y-2">
+          <button
+            type="button"
+            onClick={() => setView("settings")}
+            className={`${link} inline-flex items-center gap-1`}
+          >
+            <Bell className="h-3.5 w-3.5" aria-hidden />
+            <span>Alerts</span>
+          </button>
           <Link to="/tools/deploy/fleet" className={link}>Fleet</Link>
           <Link to="/tools/deploy" className={link}>Deploy</Link>
         </nav>
@@ -109,7 +134,7 @@ export function BotMonitorPilot({
             <SegmentedControl
               value={view}
               ariaLabel="Bot sections"
-              onChange={setView}
+              onChange={(v) => setView(v)}
               options={[
                 ["overview", "Overview"],
                 ["predictions", "Predictions"],
@@ -119,7 +144,7 @@ export function BotMonitorPilot({
             />
           </div>
 
-          {view === "overview" ? <Overview data={data} latest={latest} /> : null}
+          {view === "overview" ? <Overview data={data} latest={latest} onRefresh={onRefresh} /> : null}
           {view === "predictions" ? <Predictions botId={botId} data={data} /> : null}
           {view === "trades" ? <Trades data={data} /> : null}
           {view === "settings" ? <Settings data={data} /> : null}
@@ -129,44 +154,57 @@ export function BotMonitorPilot({
   );
 }
 
-function Overview({ data, latest }: { data: BotTradingDetailFull; latest: BotRun | null }) {
+function Overview({ data, latest, onRefresh }: { data: BotTradingDetailFull; latest: BotRun | null; onRefresh?: () => void }) {
   const bot = data.bot;
   const perf = data.performance;
+  const portfolio = data.portfolio;
   const summary = data.summary;
   const unreal = perf.unrealized_pnl;
   const win = perf.trade_win_rate;
   const sample = perf.trade_win_sample ?? 0;
   return (
     <div className="space-y-3">
-      <WarningNote>
-        Paper execution only. No order reaches a broker. Lifecycle {summary.lifecycle_state} is not the same as a successful run.
-      </WarningNote>
+      {portfolio?.accounting_warning ? (
+        <WarningNote>{portfolio.accounting_warning}</WarningNote>
+      ) : null}
+      {portfolio?.valuation_stale ? (
+        <WarningNote>
+          Latest market observation could not be refreshed; open-position valuation may be stale.
+        </WarningNote>
+      ) : null}
       <MetricStrip
-        label="Performance"
+        label="Portfolio summary"
         metrics={[
           { id: "equity", label: "Equity", value: money(perf.current_equity, false), emphasis: true },
           { id: "realized", label: "Realised P&L", value: money(perf.realized_pnl, true), tone: perf.realized_pnl < 0 ? "negative" : undefined },
-          { id: "unrealized", label: "Unrealised P&L", value: unreal == null ? "—" : money(unreal, true), tone: unreal != null && unreal < 0 ? "negative" : undefined, unavailable: unreal == null ? "missing" : undefined, note: unreal == null ? "Not recorded." : undefined },
-          { id: "return", label: "Total return", value: `${perf.total_return_pct.toFixed(2)}%`, tone: perf.total_return_pct < 0 ? "negative" : undefined },
+          { id: "unrealized", label: "Unrealised P&L", value: unreal == null ? "—" : money(unreal, true), tone: unreal != null && unreal < 0 ? "negative" : undefined, unavailable: unreal == null ? "missing" : undefined },
+          ...(portfolio
+            ? [
+                { id: "avail", label: "Available cash", value: money(portfolio.available_cash, false) },
+                { id: "exp", label: "Gross exposure", value: `${portfolio.gross_exposure_pct.toFixed(1)}%` },
+              ]
+            : [{ id: "win", label: "Win rate", value: win == null || sample === 0 ? "—" : `${(win * 100).toFixed(1)}%`, unavailable: win == null || sample === 0 ? "missing" : undefined }]),
         ]}
       />
-      <MetricStrip
-        label="Activity"
-        metrics={[
-          { id: "open", label: "Open trades", value: String(perf.open_trades_count) },
-          { id: "closed", label: "Closed trades", value: String(perf.closed_trades_count) },
-          { id: "preds", label: "Predictions", value: String(perf.predictions_count) },
-          { id: "win", label: "Win rate", value: win == null || sample === 0 ? "—" : `${(win * 100).toFixed(1)}% · n=${sample}`, unavailable: win == null || sample === 0 ? "missing" : undefined, note: "No closed-trade sample." },
-        ]}
-      />
-      <p className="text-[13px] text-[#FAFAFA]/55">Predictions counts runs whose status is success. Win rate uses closed trades with net P&L above zero.</p>
-      <section className={`${workspaceSurface} flex h-[22rem] flex-col px-4 py-3`}>
-        <div className="mb-1 flex items-center gap-2">
-          <h2 className="text-[13px] font-medium">Equity snapshots</h2>
-          <WorkspaceInfo title="Equity">Each point is a stored snapshot. The line is not compared with a benchmark.</WorkspaceInfo>
-        </div>
-        <SingleBotEquityChart points={data.equity_history} title="" line="#8FB3E0" tickFill="rgba(250,250,250,0.72)" tickSize={12} className="min-h-0 flex-1" />
-      </section>
+      <ComponentErrorBoundary label="Bot analytical reporting" resetKey={bot.id}>
+        <BotAnalyticsPanel
+          botId={bot.id}
+          refreshToken={`${summary.lifecycle_state}:${latest?.id ?? ""}:${perf.closed_trades_count}`}
+        />
+      </ComponentErrorBoundary>
+      <ComponentErrorBoundary label="Bot capital management" resetKey={bot.id}>
+        <BotCapitalPanel
+          botId={bot.id}
+          returnMethodology={portfolio?.return_methodology}
+          onChanged={onRefresh}
+        />
+      </ComponentErrorBoundary>
+      <ComponentErrorBoundary label="Operational status" resetKey={bot.id}>
+        <BotOperationalPanel
+          botId={bot.id}
+          refreshToken={`${summary.lifecycle_state}:${latest?.id ?? ""}:${latest?.status ?? ""}`}
+        />
+      </ComponentErrorBoundary>
       <div className="grid items-stretch gap-3 md:grid-cols-3">
         <Card title="Latest successful output">
           <Fact k="Label-1 output" v={bot.last_confidence == null ? "Not recorded" : bot.last_confidence.toFixed(4)} />
@@ -208,7 +246,7 @@ function Predictions({ botId, data }: { botId: string; data: BotTradingDetailFul
           <table className="w-full min-w-[880px] text-left text-[13px]">
             <thead className="sticky top-0 bg-[#0D0D0D] text-[#FAFAFA]/55">
               <tr>
-                {["Time", "Chart date", "Signal", "Label-1 output", "Run", "Entry", "Trade"].map((h) => (
+                {["Time", "Session", "Signal", "Label-1 output", "Run", "Entry state", "Reason / Lot"].map((h) => (
                   <th key={h} className="px-3 py-2 font-medium">{h}</th>
                 ))}
               </tr>
@@ -217,6 +255,8 @@ function Predictions({ botId, data }: { botId: string; data: BotTradingDetailFul
               {rows.map((r) => {
                 const extra = runs.get(r.run_id);
                 const on = r.run_id === selected;
+                const entryState = r.entry_state ?? extra?.entry_state ?? (extra ? "—" : "—");
+                const rejection = r.entry_rejection_reason ?? extra?.entry_rejection_reason;
                 return (
                   <tr
                     key={r.run_id}
@@ -225,12 +265,18 @@ function Predictions({ botId, data }: { botId: string; data: BotTradingDetailFul
                     className={`cursor-pointer border-t border-[#2E2E2E] ${on ? "bg-[#FAFAFA]/[0.06]" : "hover:bg-[#FAFAFA]/[0.03]"}`}
                   >
                     <td className="px-3 py-1.5 font-digits tabular-nums">{fmtTime(r.run_at)}</td>
-                    <td className="px-3 py-1.5 font-digits tabular-nums">{r.chart_date ? fmtTime(r.chart_date) : "—"}</td>
+                    <td className="px-3 py-1.5 font-digits tabular-nums">{r.decision_session_id ?? (r.chart_date ? fmtTime(r.chart_date) : "—")}</td>
                     <td className="px-3 py-1.5">{r.signal || "—"}</td>
                     <td className="px-3 py-1.5 font-digits tabular-nums">{r.confidence == null ? "—" : r.confidence.toFixed(4)}</td>
                     <td className="px-3 py-1.5">{r.status}</td>
-                    <td className="px-3 py-1.5">{extra?.entry_state || (extra ? "Not recorded" : "—")}</td>
-                    <td className="px-3 py-1.5 font-digits">{r.trade_opened ? r.linked_trade_id ?? "Opened" : "No"}</td>
+                    <td className="px-3 py-1.5">{entryState}</td>
+                    <td className="px-3 py-1.5 font-digits">
+                      {r.trade_opened
+                        ? r.linked_trade_id ?? "Opened"
+                        : rejection
+                          ? rejection.replace(/_/g, " ")
+                          : "—"}
+                    </td>
                   </tr>
                 );
               })}
@@ -268,11 +314,25 @@ function RunInspection({
         </div>
         <p className="font-digits text-[22px] tabular-nums text-[#FAFAFA]">{row.confidence == null ? "—" : row.confidence.toFixed(4)}</p>
       </div>
-      <dl className="mb-4 grid grid-cols-2 gap-3 md:grid-cols-4">
+      <dl className="mb-4 grid grid-cols-2 gap-3 md:grid-cols-5">
         <Fact k="Signal" v={row.signal || "Not recorded"} />
         <Fact k="Legacy label" v={row.label || "Not recorded"} />
         <Fact k="Threshold" v={String(threshold)} />
         <Fact k="Entry state" v={run ? run.entry_state || "Not recorded" : capped ? "Not in the 80 most recent runs" : "Not recorded"} />
+        <Fact
+          k="Explanation"
+          v={
+            row.explanation_status === "available"
+              ? "Explanation available"
+              : row.explanation_status === "unsupported_architecture"
+                ? "Unsupported architecture"
+                : row.explanation_status === "timed_out"
+                  ? "Explanation timed out"
+                  : row.explanation_status === "unavailable"
+                    ? "Explanation unavailable"
+                    : "Not recorded"
+          }
+        />
       </dl>
       {row.status === "error" ? <WarningNote className="mb-3">{run?.error_message || "This run is recorded as an error."}</WarningNote> : null}
       <div className={both ? "grid items-start gap-3 md:grid-cols-2" : "space-y-3"}>
@@ -305,27 +365,83 @@ function Artifact({ title, image }: { title: string; image: ImageState }) {
 }
 
 function Trades({ data }: { data: BotTradingDetailFull }) {
+  const pendings = data.pending_entries ?? [];
   return (
     <div className="space-y-3">
       <section className={`${workspaceSurface} overflow-x-auto px-4 py-4`}>
-        <h2 className="mb-2 text-[17px] font-semibold">Open trades</h2>
-        <p className="mb-3 text-[13px] text-[#FAFAFA]/55">These rows record days held. Notional is not included on the open-trade payload.</p>
-        {data.open_trades_detail.length === 0 ? <p className="text-[13px] text-[#FAFAFA]/70">None</p> : (
-          <table className="w-full min-w-[820px] text-left text-[13px]">
+        <h2 className="mb-1 text-[17px] font-semibold">Open position lots</h2>
+        <p className="mb-3 text-[13px] text-[#FAFAFA]/55">
+          Each qualifying prediction opens an independent lot with its own entry price, quantity, TP/SL levels, and holding horizon.
+        </p>
+        {data.open_trades_detail.length === 0 ? <p className="text-[13px] text-[#FAFAFA]/70">No open positions.</p> : (
+          <table className="w-full min-w-[1060px] text-left text-[13px]">
             <thead className="text-[#FAFAFA]/55">
-              <tr>{["Id", "Entry", "Entry px", "TP", "SL", "Current", "Days held", "Unrealised"].map((h) => <th key={h} className="pb-2 pr-3 font-medium">{h}</th>)}</tr>
+              <tr>
+                {["Lot ID", "Entry", "Qty", "Notional", "Entry px", "Latest px", "Mkt value", "TP", "SL", "Bars / Left", "Unrealised", "Status"].map((h) => (
+                  <th key={h} className="pb-2 pr-3 font-medium">{h}</th>
+                ))}
+              </tr>
             </thead>
             <tbody>
               {data.open_trades_detail.map((t) => (
                 <tr key={t.id} className="border-t border-[#2E2E2E] font-digits tabular-nums">
-                  <td className="py-1.5 pr-3">{t.id}</td>
+                  <td className="py-1.5 pr-3">{t.id.slice(0, 8)}</td>
                   <td className="py-1.5 pr-3">{t.entry_date}</td>
+                  <td className="py-1.5 pr-3">{t.quantity != null ? t.quantity.toFixed(4) : "—"}</td>
+                  <td className="py-1.5 pr-3">{t.position_notional != null ? money(t.position_notional, false) : "—"}</td>
                   <td className="py-1.5 pr-3">{t.entry_price.toFixed(4)}</td>
+                  <td className="py-1.5 pr-3">{t.current_price?.toFixed(4) ?? "—"}</td>
+                  <td className="py-1.5 pr-3">{t.current_market_value != null ? money(t.current_market_value, false) : "—"}</td>
                   <td className="py-1.5 pr-3">{t.tp_price?.toFixed(4) ?? "—"}</td>
                   <td className="py-1.5 pr-3">{t.sl_price?.toFixed(4) ?? "—"}</td>
-                  <td className="py-1.5 pr-3">{t.current_price?.toFixed(4) ?? "—"}</td>
-                  <td className="py-1.5 pr-3">{t.days_held}</td>
-                  <td className={`py-1.5 ${t.unrealized_pnl < 0 ? "text-[#FCA5A5]" : t.unrealized_pnl > 0 ? "text-[#6EE7B7]" : "text-[#FAFAFA]"}`}>{money(t.unrealized_pnl, true)}</td>
+                  <td className="py-1.5 pr-3">
+                    {t.bars_held != null && t.horizon_days != null
+                      ? `${t.bars_held} / ${t.remaining_bars ?? Math.max(0, t.horizon_days - t.bars_held)}`
+                      : `${t.days_held}d`}
+                  </td>
+                  <td className={`py-1.5 pr-3 ${t.unrealized_pnl < 0 ? "text-[#FCA5A5]" : t.unrealized_pnl > 0 ? "text-[#6EE7B7]" : "text-[#FAFAFA]"}`}>
+                    {money(t.unrealized_pnl, true)}
+                    {t.unrealized_return_pct != null ? ` (${t.unrealized_return_pct >= 0 ? "+" : ""}${t.unrealized_return_pct.toFixed(2)}%)` : ""}
+                  </td>
+                  <td className="py-1.5 font-sans">
+                    {t.price_basis_warning ? (
+                      <span className="text-[#FCD34D]" title={t.price_basis_warning}>Basis drift blocked</span>
+                    ) : (
+                      t.status ?? "open"
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </section>
+
+      <section className={`${workspaceSurface} overflow-x-auto px-4 py-4`}>
+        <h2 className="mb-1 text-[17px] font-semibold">Pending entries</h2>
+        <p className="mb-3 text-[13px] text-[#FAFAFA]/55">
+          Accepted BUY signals awaiting the next completed session opening price. Reserved capital is held separately from executed positions.
+        </p>
+        {pendings.length === 0 ? <p className="text-[13px] text-[#FAFAFA]/70">No pending entries.</p> : (
+          <table className="w-full min-w-[780px] text-left text-[13px]">
+            <thead className="text-[#FAFAFA]/55">
+              <tr>
+                {["Run ID", "Decision session", "Intended entry", "Signal", "Score", "Reserved notional", "Est. fee", "Status"].map((h) => (
+                  <th key={h} className="pb-2 pr-3 font-medium">{h}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {pendings.map((r) => (
+                <tr key={r.run_id} className="border-t border-[#2E2E2E] font-digits tabular-nums">
+                  <td className="py-1.5 pr-3">{r.run_id.slice(0, 8)}</td>
+                  <td className="py-1.5 pr-3">{r.decision_session_id ?? "—"}</td>
+                  <td className="py-1.5 pr-3">{r.intended_entry_session ?? "Next valid session"}</td>
+                  <td className="py-1.5 pr-3 font-sans">{r.signal ?? "BUY"}</td>
+                  <td className="py-1.5 pr-3">{r.confidence != null ? r.confidence.toFixed(4) : "—"}</td>
+                  <td className="py-1.5 pr-3">{r.reserved_notional != null ? money(r.reserved_notional, false) : "—"}</td>
+                  <td className="py-1.5 pr-3">{r.reserved_commission != null ? money(r.reserved_commission, false) : "—"}</td>
+                  <td className="py-1.5 font-sans">{r.entry_state}</td>
                 </tr>
               ))}
             </tbody>
@@ -389,7 +505,13 @@ function Settings({ data }: { data: BotTradingDetailFull }) {
         <Fact k="Chart span" v={bot.chart_span_count && bot.chart_span_unit ? `${bot.chart_span_count} ${bot.chart_span_unit}` : "Not recorded"} />
         <Fact k="Threshold" v={String(bot.confidence_threshold)} />
       </Card>
-      <Card title="Capital, costs and schedule">
+      <Card title="Capital, policy, costs and schedule">
+        <Fact k="Engine version" v={cfg.engine_version || "paper_next_open_v1"} />
+        <Fact k="Position policy" v={cfg.position_policy || "single_position_per_symbol"} />
+        <Fact k="Sizing basis" v={cfg.sizing_basis || "realized_cash"} />
+        <Fact k="Max concurrent" v={cfg.max_concurrent_positions != null ? String(cfg.max_concurrent_positions) : "1"} />
+        <Fact k="Max gross exposure" v={cfg.max_gross_exposure_pct != null ? `${cfg.max_gross_exposure_pct}%` : "100%"} />
+        {cfg.max_positions_per_symbol != null ? <Fact k="Max per asset" v={String(cfg.max_positions_per_symbol)} /> : null}
         <Fact k="Starting capital" v={money(cfg.starting_capital, false)} />
         <Fact k="Position size" v={`${cfg.position_size_pct}%`} />
         <Fact k="Commission" v={`${cfg.commission_pct}%`} />
@@ -401,6 +523,7 @@ function Settings({ data }: { data: BotTradingDetailFull }) {
         <Fact k="Timezone" v={cfg.timezone || "Not recorded"} />
         <Fact k="Runtime cap" v={summaryRuntime(data)} />
       </Card>
+      <BotNotificationsCard botId={bot.id} />
       <section className={`${workspaceSurface} px-4 py-3.5 lg:col-span-2`}>
         <h2 className="mb-2 text-[13px] font-medium">Stored execution assumptions</h2>
         {assumptions.length ? assumptions.map(([k, v]) => <Fact key={k} k={k} v={v} />) : (

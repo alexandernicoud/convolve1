@@ -75,13 +75,16 @@ export function RunCostHint({ tool, params, className = "" }: Props) {
   if (!quote || quote.cost <= 0) return null;
   const p = quote.pricing;
   const enforced = quote.mode === "enforce";
+  const remainingAfter = quote.balance != null ? Math.max(quote.balance - quote.cost, 0) : null;
   const status = enforced
     ? quote.sufficient
-      ? quote.balance != null
-        ? `Balance ${quote.balance} → ${Math.max(quote.balance - quote.cost, 0)}`
-        : null
-      : "Your balance does not cover this run."
-    : "Credits are not charged during the beta.";
+      ? remainingAfter != null
+        ? `Run cost ${quote.cost} credits · ${remainingAfter} credits remaining`
+        : `Run cost ${quote.cost} credits`
+      : quote.balance != null
+        ? `Insufficient credits: requires ${quote.cost}, ${quote.balance} remaining.`
+        : "Insufficient credits for this run."
+    : `Estimated ${quote.cost} credits · Credit charging disabled on this server.`;
 
   return (
     <div data-help="credits-estimate" className={`text-[11px] leading-relaxed text-white/40 ${className}`} aria-live="polite">
@@ -100,7 +103,9 @@ export function RunCostHint({ tool, params, className = "" }: Props) {
           {p.clamped ? `, capped at ${p.bounds[1]} credits` : ""}.{" "}
           {p.kind === "fixed"
             ? "Fixed when you start."
-            : "One input is not known yet; the exact price is set when you start, and you are asked again if it is higher."}{" "}
+            : tool === "testdata"
+              ? "This is an estimated eligible chart count, not the generated image count. The generated count is known after the run. Unused credits from an overestimate are returned through the ledger. You are asked again if the server price is higher than you accepted."
+              : "One input is not known yet; the exact price is set when you start, and you are asked again if it is higher."}{" "}
           Failed runs are refunded.{" "}
           <Link to="/help#credits" className="underline decoration-white/20 underline-offset-2 hover:text-white/70">
             Policy {p.version}

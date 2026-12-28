@@ -4,7 +4,7 @@ import { ArrowRight } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { ConvolveMark } from "@/components/brand/ConvolveMark";
 import { CHAIN, asset, backtest, grid, labmaps, screen, training } from "../data";
-import { CHAPTER, ChapterTitle, Container, EASE, cinematicLength, linePath, scale, usePinEnabled, useStep } from "../ui";
+import { CHAPTER, ChapterTitle, Container, EASE, ScrollIn, cinematicLength, linePath, scale, usePinEnabled, useStep } from "../ui";
 import { CtaTrace } from "./CtaTrace";
 
 type CapId = "develop" | "understand" | "test" | "watch";
@@ -279,17 +279,30 @@ function UnderstandVisual() {
   const method = s.smoothgrad ? "SmoothGrad" : "Grad-CAM";
   const host = useRef<HTMLDivElement>(null);
   const [side, setSide] = useState(460);
+  const [stacked, setStacked] = useState(false);
 
   useLayoutEffect(() => {
     const el = host.current;
     if (!el) return;
     const measure = () => {
-      const { width: W, height: H } = el.getBoundingClientRect();
+      const box = el.getBoundingClientRect();
+      const W = box.width;
+      const H = box.height;
       const label = 22;
       const caption = 44;
       const gap = 12;
-      const byH = Math.max(280, H - label - caption - 8);
-      const byW = Math.max(280, (W - gap) / 2);
+      const narrow = W < 720;
+      if (narrow) {
+        const available = Math.max(140, window.innerHeight - box.top - 20);
+        const byW = Math.max(96, (W - gap) / 2);
+        const byH = Math.max(96, available - label - caption - 8);
+        setStacked(false);
+        setSide(Math.floor(Math.min(byW, byH, 280)));
+        return;
+      }
+      const byH = Math.max(200, H - label - caption - 8);
+      const byW = Math.max(160, (W - gap) / 2);
+      setStacked(false);
       setSide(Math.floor(Math.min(byH, byW, 560)));
     };
     measure();
@@ -301,7 +314,10 @@ function UnderstandVisual() {
   return (
     <Stage>
       <div ref={host} className="flex h-[min(100%,94%)] min-h-0 w-full flex-col justify-center">
-        <div className="mx-auto grid w-full grid-cols-2 items-start gap-x-3" style={{ maxWidth: side * 2 + 12 }}>
+        <div
+          className={cn("mx-auto grid w-full items-start gap-3", stacked ? "grid-cols-1" : "grid-cols-2")}
+          style={{ maxWidth: stacked ? side : side * 2 + 12 }}
+        >
           <div className="min-w-0" style={{ width: side }}>
             <p className="mb-1.5 font-mono text-[11px] uppercase tracking-[0.14em] text-white/45">Original chart</p>
             <div className="overflow-hidden rounded-[14px] border border-white/[0.12] bg-black" style={{ width: side, height: side }}>
@@ -466,7 +482,12 @@ function usePhoneLift() {
   const [lift, setLift] = useState(PHONE_LIFT_DESKTOP);
   useEffect(() => {
     const apply = () => {
+      const w = window.innerWidth;
       const h = window.innerHeight;
+      if (w < 1024) {
+        setLift(0);
+        return;
+      }
       // Full 200px at reference desktop; taper on shorter viewports to avoid title/nav overlap.
       if (h >= 900) setLift(PHONE_LIFT_DESKTOP);
       else if (h >= 800) setLift(Math.min(PHONE_LIFT_DESKTOP, 120));
@@ -526,9 +547,13 @@ function WatchVisual({ active }: { active: boolean }) {
     const el = host.current;
     if (!el) return;
     const measure = () => {
-      const { width: W, height: H } = el.getBoundingClientRect();
-      const s = Math.min(W / PHONE_REF_W, (H - 24) / PHONE_REF_H);
-      setScale(Math.max(0.55, Math.min(s, 1.4)) * 1.5);
+      const box = el.getBoundingClientRect();
+      const W = box.width;
+      const narrow = W < 720;
+      const available = narrow ? Math.max(160, window.innerHeight - box.top - 8) : Math.max(0, box.height - 8);
+      const s = Math.min(W / PHONE_REF_W, available / PHONE_REF_H);
+      // Narrow hosts must not force a scale larger than the frame, or the phone paints past the section.
+      setScale(narrow ? Math.max(0.2, Math.min(s, 0.92)) : Math.max(0.55, Math.min(s, 1.4)) * 1.5);
     };
     measure();
     const ro = new ResizeObserver(measure);
@@ -540,7 +565,7 @@ function WatchVisual({ active }: { active: boolean }) {
   const renderedH = Math.round(PHONE_REF_H * scale);
 
   return (
-    <div ref={host} className="flex h-full min-h-0 w-full items-center justify-center overflow-visible">
+    <div ref={host} className="flex h-full min-h-0 w-full items-center justify-center overflow-hidden lg:overflow-visible">
       {/* Independent X wrapper — does not affect flex layout of neighbours */}
       <div
         className="relative shrink-0"
@@ -611,7 +636,7 @@ function WatchVisual({ active }: { active: boolean }) {
 
 function VisualStage({ active }: { active: number }) {
   return (
-    <div className="relative h-full min-h-0 w-full overflow-visible">
+    <div className="relative h-full min-h-0 w-full overflow-hidden lg:overflow-visible">
       {CAPS.map((c, i) => {
         const on = i === active;
         return (
@@ -651,13 +676,13 @@ function CapabilityLayout({
     <div className="flex h-full min-h-0 flex-col">
       {/* Fixed chrome — identical for every stage (no conditional sizing) */}
       <div className="shrink-0">
-        <ChapterTitle line1="More than trading." line2="Develop and research" />
-        <p className={CHAPTER.intro}>
+        <ChapterTitle line1="More than trading." line2="Develop and research" className="max-lg:!text-[1.5rem]" />
+        <p className={cn(CHAPTER.intro, "max-lg:!mt-2 max-lg:text-[14.5px] max-lg:leading-[1.4]")}>
           Your own AI is just the beginning. Develop ideas, understand decisions and discover what actually works.
         </p>
       </div>
 
-      <div className="mt-4 flex shrink-0 flex-wrap items-center gap-2">
+      <div className="mt-2 flex shrink-0 flex-wrap items-center gap-2 lg:mt-4">
         {CAPS.map((c, i) => {
           const on = i === active;
           return (
@@ -684,19 +709,19 @@ function CapabilityLayout({
       </div>
 
       {/* Shared stage grid — only inner contents swap; tight gap so visuals use ~85–95% of remaining height */}
-      <div className="mt-5 grid min-h-0 flex-1 grid-cols-1 items-stretch gap-8 lg:mt-6 lg:grid-cols-12 lg:gap-8">
-        <div className="flex h-full min-h-0 flex-col justify-center lg:col-span-4">
+      <div className="mt-3 grid min-h-0 flex-1 grid-cols-1 grid-rows-[auto_minmax(16rem,1fr)] items-stretch gap-3 lg:mt-6 lg:grid-cols-12 lg:grid-rows-1 lg:gap-8">
+        <div className="flex min-h-0 flex-col justify-center lg:col-span-4 lg:h-full">
           <div>
             {/* Single active copy block — avoids stacked opacity races */}
             <div key={CAPS[active]?.id}>
               <p className="font-mono text-[12px] tracking-[0.16em] text-[#a6ecc8]">{CAPS[active]?.num}</p>
               <h3
-                className="mt-3 tracking-[-0.03em] text-white"
+                className="mt-1 tracking-[-0.03em] text-white max-lg:!text-[1.25rem] lg:mt-3"
                 style={{ fontSize: "clamp(1.85rem, 2.8vw, 2.55rem)", lineHeight: 1.12 }}
               >
                 {CAPS[active]?.title}
               </h3>
-              <p className="mt-4 max-w-[28rem] leading-[1.55] text-white/65" style={{ fontSize: "clamp(1.05rem, 1.25vw, 1.2rem)" }}>
+              <p className="mt-2 max-w-[28rem] leading-[1.45] text-white/65 max-lg:!text-[0.92rem] lg:mt-4 lg:leading-[1.55]" style={{ fontSize: "clamp(1.05rem, 1.25vw, 1.2rem)" }}>
                 {CAPS[active]?.body}
               </p>
             </div>
@@ -706,7 +731,7 @@ function CapabilityLayout({
                 e.preventDefault();
                 document.getElementById("first-model")?.scrollIntoView({ behavior: "smooth", block: "start" });
               }}
-              className="group convolve-magnetic relative mt-8 inline-flex h-[52px] w-fit shrink-0 items-center justify-center gap-2.5 self-start overflow-hidden rounded-full accent-btn convolve-press px-9 text-[14.5px] font-medium tracking-[-0.01em] focus:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--convolve-focus-ring)] focus-visible:ring-offset-2 focus-visible:ring-offset-black"
+              className="group convolve-magnetic relative mt-3 inline-flex h-11 w-fit shrink-0 items-center justify-center gap-2.5 self-start overflow-hidden rounded-full accent-btn convolve-press px-7 text-[14px] font-medium tracking-[-0.01em] focus:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--convolve-focus-ring)] focus-visible:ring-offset-2 focus-visible:ring-offset-black lg:mt-8 lg:h-[52px] lg:px-9 lg:text-[14.5px]"
             >
               <CtaTrace variant="primary" phase={0.2} />
               <span className="relative">Train your first model</span>
@@ -714,7 +739,7 @@ function CapabilityLayout({
             </a>
           </div>
         </div>
-        <div className="h-full min-h-0 lg:col-span-8">
+        <div className="min-h-[12rem] lg:col-span-8 lg:h-full lg:min-h-0">
           <VisualStage active={active} />
         </div>
       </div>
@@ -784,22 +809,95 @@ function PinnedCapabilities() {
   );
 }
 
+function CapVisual({ id, active }: { id: CapId; active: boolean }) {
+  if (id === "develop") return <DevelopVisual />;
+  if (id === "understand") return <UnderstandVisual />;
+  if (id === "test") return <TestVisual />;
+  return <WatchVisual active={active} />;
+}
+
+function CapabilityArticle({ cap }: { cap: (typeof CAPS)[number] }) {
+  const ref = useRef<HTMLElement>(null);
+  const [seen, setSeen] = useState(false);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const io = new IntersectionObserver(
+      ([entry]) => {
+        if (entry?.isIntersecting) setSeen(true);
+      },
+      { threshold: 0.28 }
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, []);
+  return (
+    <ScrollIn>
+      <article ref={ref} className="border-t border-white/[0.06] pt-10">
+        <p className="font-mono text-[12px] tracking-[0.16em] text-[#a6ecc8]">{cap.num}</p>
+        <h3 className="mt-3 tracking-[-0.03em] text-white" style={{ fontSize: "clamp(1.7rem, 7vw, 2.4rem)", lineHeight: 1.12 }}>
+          {cap.title}
+        </h3>
+        <p className="mt-4 max-w-[36rem] text-[16px] leading-relaxed text-white/65">{cap.body}</p>
+        <div
+          className={cn(
+            "relative mt-6 w-full overflow-hidden",
+            cap.id === "watch"
+              ? "aspect-[402/900] max-h-[min(760px,calc(100svh-8rem))]"
+              : cap.id === "understand"
+                ? "h-[min(180vw,820px)] min-h-[560px]"
+                : "h-[min(92vw,520px)] min-h-[300px]"
+          )}
+        >
+          <div className="absolute inset-0">
+            <CapVisual id={cap.id} active={seen} />
+          </div>
+        </div>
+      </article>
+    </ScrollIn>
+  );
+}
+
+/** Phones and short windows: every instrument in document order, tall enough to read, no sticky clip. */
+function CapabilityFlow() {
+  return (
+    <section id="capabilities" className="relative isolate scroll-mt-20 border-t border-white/[0.06] py-16">
+      <Container>
+        <ChapterTitle line1="More than trading." line2="Develop and research" />
+        <p className={CHAPTER.intro}>
+          Your own AI is just the beginning. Develop ideas, understand decisions and discover what actually works.
+        </p>
+        <a
+          href="#first-model"
+          onClick={(e) => {
+            e.preventDefault();
+            document.getElementById("first-model")?.scrollIntoView({ behavior: "smooth", block: "start" });
+          }}
+          className="group convolve-magnetic relative mt-8 inline-flex h-[52px] w-full items-center justify-center gap-2.5 overflow-hidden rounded-full accent-btn convolve-press px-9 text-[14.5px] font-medium tracking-[-0.01em] focus:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--convolve-focus-ring)] focus-visible:ring-offset-2 focus-visible:ring-offset-black sm:w-auto"
+        >
+          <CtaTrace variant="primary" phase={0.2} />
+          <span className="relative">Train your first model</span>
+          <ArrowRight className="relative h-4 w-4 transition-transform duration-200 group-hover:translate-x-1" aria-hidden />
+        </a>
+        <div className="mt-14 space-y-16">
+          {CAPS.map((cap) => (
+            <CapabilityArticle key={cap.id} cap={cap} />
+          ))}
+        </div>
+      </Container>
+    </section>
+  );
+}
+
 export function ProductCapabilities() {
   const pin = usePinEnabled(720);
-  const [manual, setManual] = useState(0);
 
   useEffect(() => {
     preloadCapabilityAssets();
   }, []);
 
   if (!pin) {
-    return (
-      <section id="capabilities" className="relative isolate scroll-mt-20 border-t border-white/[0.06] py-16 lg:py-20">
-        <Container>
-          <CapabilityLayout active={manual} onSelect={setManual} />
-        </Container>
-      </section>
-    );
+    return <CapabilityFlow />;
   }
 
   return (

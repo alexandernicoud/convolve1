@@ -13,6 +13,8 @@ from typing import Sequence, Union
 from alembic import op
 import sqlalchemy as sa
 
+from app.migration_compat import add_column_if_missing, create_index_if_missing, has_table
+
 
 revision: str = "a7c3e5f19b62"
 down_revision: Union[str, Sequence[str], None] = "f3d9b2c71a40"
@@ -23,30 +25,33 @@ BROWSER_ROLES = ("anon", "authenticated")
 
 
 def upgrade() -> None:
-    op.add_column("bots", sa.Column("provenance", sa.String(), nullable=True))
-    op.add_column("bots", sa.Column("source_model_id", sa.String(), nullable=True))
-    op.add_column("bots", sa.Column("source_training_run_id", sa.String(), nullable=True))
-    op.add_column("bots", sa.Column("source_backtest_run_id", sa.String(), nullable=True))
-    op.create_index("ix_bots_source_model_id", "bots", ["source_model_id"], unique=False)
-    op.create_index("ix_bots_source_training_run_id", "bots", ["source_training_run_id"], unique=False)
+    add_column_if_missing("bots", sa.Column("provenance", sa.String(), nullable=True))
+    add_column_if_missing("bots", sa.Column("source_model_id", sa.String(), nullable=True))
+    add_column_if_missing("bots", sa.Column("source_training_run_id", sa.String(), nullable=True))
+    add_column_if_missing("bots", sa.Column("source_backtest_run_id", sa.String(), nullable=True))
+    create_index_if_missing("ix_bots_source_model_id", "bots", ["source_model_id"], unique=False)
+    create_index_if_missing("ix_bots_source_training_run_id", "bots", ["source_training_run_id"], unique=False)
 
-    op.create_table(
-        "asset_labels",
-        sa.Column("id", sa.String(), nullable=False),
-        sa.Column("user_id", sa.Uuid(), nullable=False),
-        sa.Column("kind", sa.String(), nullable=False),
-        sa.Column("asset_id", sa.String(), nullable=False),
-        sa.Column("display_name", sa.String(), nullable=True),
-        sa.Column("tags_json", sa.Text(), nullable=True),
-        sa.Column("favorite", sa.Boolean(), nullable=False, server_default=sa.false()),
-        sa.Column("archived", sa.Boolean(), nullable=False, server_default=sa.false()),
-        sa.Column("notes", sa.Text(), nullable=True),
-        sa.Column("updated_at", sa.DateTime(timezone=True), server_default=sa.text("(CURRENT_TIMESTAMP)"), nullable=False),
-        sa.ForeignKeyConstraint(["user_id"], ["profiles.id"], ondelete="CASCADE"),
-        sa.PrimaryKeyConstraint("id"),
-        sa.UniqueConstraint("user_id", "kind", "asset_id", name="uq_asset_labels_user_kind_asset"),
-    )
-    op.create_index(op.f("ix_asset_labels_user_id"), "asset_labels", ["user_id"], unique=False)
+    if not has_table("asset_labels"):
+        op.create_table(
+            "asset_labels",
+            sa.Column("id", sa.String(), nullable=False),
+            sa.Column("user_id", sa.Uuid(), nullable=False),
+            sa.Column("kind", sa.String(), nullable=False),
+            sa.Column("asset_id", sa.String(), nullable=False),
+            sa.Column("display_name", sa.String(), nullable=True),
+            sa.Column("tags_json", sa.Text(), nullable=True),
+            sa.Column("favorite", sa.Boolean(), nullable=False, server_default=sa.false()),
+            sa.Column("archived", sa.Boolean(), nullable=False, server_default=sa.false()),
+            sa.Column("notes", sa.Text(), nullable=True),
+            sa.Column("updated_at", sa.DateTime(timezone=True), server_default=sa.text("(CURRENT_TIMESTAMP)"), nullable=False),
+            sa.ForeignKeyConstraint(["user_id"], ["profiles.id"], ondelete="CASCADE"),
+            sa.PrimaryKeyConstraint("id"),
+            sa.UniqueConstraint("user_id", "kind", "asset_id", name="uq_asset_labels_user_kind_asset"),
+        )
+        op.create_index(op.f("ix_asset_labels_user_id"), "asset_labels", ["user_id"], unique=False)
+    else:
+        create_index_if_missing("ix_asset_labels_user_id", "asset_labels", ["user_id"], unique=False)
 
     bind = op.get_bind()
     if bind.dialect.name != "postgresql":

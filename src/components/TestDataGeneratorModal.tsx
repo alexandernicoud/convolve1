@@ -13,7 +13,22 @@ import {
   type TestDataGeneratorRequest,
 } from "@/lib/api";
 import { useRunsStore } from "@/state/runsStore";
-import { confirmRun, chargeRunCredits } from "@/state/creditsStore";
+import {
+  confirmRun,
+  chargeRunCredits,
+  resolveRunStartAccepted,
+  resolveRunStartConflict,
+  resolveRunStartRejected,
+} from "@/state/creditsStore";
+import {
+  duplicateSubmissionRunId,
+  isDuplicateSubmission,
+  isOperationPayloadMismatch,
+  operationConflictFromError,
+  OperationConflictNotice,
+  SubmissionUncertainty,
+  type OperationConflictState,
+} from "@/features/reliability";
 import { RunCost, RunCostHint } from "@/components/RunCostHint";
 import FieldTip from "@/components/generator/FieldTip";
 import StepSection from "@/components/generator/StepSection";
@@ -31,15 +46,23 @@ import {
 } from "@/lib/generatorDates";
 import { DateIsoInput } from "@/components/forms/DateIsoInput";
 import { NumericInput } from "@/components/forms/NumericInput";
+import { suggestTestDatasetName } from "@/features/backtest/modelRequirements";
+import type { ExperimentAssignmentOutcome } from "@/lib/api";
 
 interface TestDataGeneratorModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onGenerationStarted: (runId: string) => void;
+  onGenerationStarted: (runId: string, meta?: { experimentAssignment?: ExperimentAssignmentOutcome | null }) => void;
   /** Model currently selected on the Backtester page (uploaded .keras), if any. */
   uploadedModel?: { model_id: string; original_filename: string } | null;
   /** Preselected fitting source, e.g. "trainer:<run_id>" or "generator:<run_id>". */
   defaultSourceKey?: string;
+  /** Actual user-assigned name of the selected model (avoids opaque run-ID labels). */
+  selectedModelName?: string | null;
+  /** Originating experiment folder destination so generated test datasets stay in the experiment. */
+  experimentFolderId?: string | null;
+  /** Human-readable name of the originating experiment folder, if known. */
+  experimentName?: string | null;
   /**
    * Where the generated charts will be used.
    * - test: independent Backtester period (default)
@@ -65,6 +88,7 @@ interface TestGenConfig {
 
 /** Normalized training settings resolved from a model / run (only genuinely known fields). */
 interface FittingInfo {
+  modelName?: string;
   symbols?: string;
   useCandles?: boolean;
   timeframe?: Timeframe;
@@ -75,6 +99,10 @@ interface FittingInfo {
   takeProfitFraction?: number;
   stopLossFraction?: number;
   imageDimension?: number;
+  useSma?: boolean;
+  smaLength?: number;
+  priceAdjustment?: string;
+  inputPipeline?: string;
   trainingPeriodStart?: string | null;
   trainingPeriodEnd?: string | null;
   modelId?: string;
@@ -88,15 +116,29 @@ function asTimeframe(value: unknown): Timeframe | undefined {
   return TIMEFRAMES.includes(value as Timeframe) ? (value as Timeframe) : undefined;
 }
 
-/** Does the metadata carry enough generator settings to configure a fitting test set? */
-function hasGeneratorSettings(info: FittingInfo): boolean {
+function missingFittingFields(info: FittingInfo | null): string[] {
+  if (!info) return ["timeframe", "chart representation", "lookback window", "take-profit", "stop-loss", "prediction horizon", "image dimensions"];
+  const missing: string[] = [];
+  if (info.timeframe == null) missing.push("timeframe");
+  if (info.useCandles == null) missing.push("chart representation");
+  if (info.timespanUnit == null || info.timespanCount == null) missing.push("lookback window");
+  if (info.takeProfitFraction == null) missing.push("take-profit");
+  if (info.stopLossFraction == null) missing.push("stop-loss");
+  if (info.horizonBars == null) missing.push("prediction horizon");
+  if (info.imageDimension == null) missing.push("image dimensions");
+  return missing;
+}
+
+/** Does the metadata carry at least one recorded generator requirement? */
+function hasAnyGeneratorSettings(info: FittingInfo): boolean {
   return (
-    info.timeframe != null &&
-    info.timespanUnit != null &&
-    info.timespanCount != null &&
-    info.horizonBars != null &&
-    info.takeProfitFraction != null &&
-    info.stopLossFraction != null
+    info.timeframe != null ||
+    info.useCandles != null ||
+    (info.timespanUnit != null && info.timespanCount != null) ||
+    info.horizonBars != null ||
+    info.takeProfitFraction != null ||
+    info.stopLossFraction != null ||
+    info.imageDimension != null
   );
 }
 
@@ -117,6 +159,9 @@ function fittingFromGeneratorConfig(
     takeProfitFraction: typeof gc.takeProfitFraction === "number" ? gc.takeProfitFraction : undefined,
     stopLossFraction: typeof gc.stopLossFraction === "number" ? gc.stopLossFraction : undefined,
     imageDimension: typeof gc.imageDimension === "number" ? gc.imageDimension : undefined,
+    useSma: typeof gc.useSma === "boolean" ? gc.useSma : undefined,
+    smaLength: typeof gc.smaLength === "number" ? gc.smaLength : undefined,
+    priceAdjustment: typeof gc.priceAdjustment === "string" ? gc.priceAdjustment : undefined,
     trainingPeriodStart:
       volumeMode === "by_period" && typeof gc.trainingStartIso === "string" ? gc.trainingStartIso : null,
     trainingPeriodEnd: typeof gc.referenceEndIso === "string" ? gc.referenceEndIso : null,
@@ -127,8 +172,11 @@ function fittingFromModelMetadata(meta: ModelTrainingMetadata, modelId?: string)
   const base: FittingInfo = meta.generator_config
     ? fittingFromGeneratorConfig(meta.generator_config as Record<string, unknown>, {})
     : {};
+  const tcfg = (meta.training_config ?? {}) as Record<string, unknown>;
+  const imgFromTcfg = typeof tcfg.image_height === "number" ? tcfg.image_height : undefined;
   return {
     ...base,
+    modelName: typeof meta.model_name === "string" ? meta.model_name : undefined,
     symbols: meta.symbols ?? base.symbols,
     useCandles: meta.useCandles ?? base.useCandles,
     timeframe: asTimeframe(meta.timeframe) ?? base.timeframe,
@@ -138,7 +186,11 @@ function fittingFromModelMetadata(meta: ModelTrainingMetadata, modelId?: string)
     horizonBars: meta.horizonBars ?? base.horizonBars,
     takeProfitFraction: meta.takeProfitFraction ?? base.takeProfitFraction,
     stopLossFraction: meta.stopLossFraction ?? base.stopLossFraction,
-    imageDimension: meta.imageDimension ?? base.imageDimension,
+    imageDimension: meta.imageDimension ?? base.imageDimension ?? imgFromTcfg,
+    useSma: meta.useSma ?? base.useSma,
+    smaLength: meta.smaLength ?? base.smaLength,
+    priceAdjustment: meta.price_adjustment ?? base.priceAdjustment,
+    inputPipeline: meta.input_pipeline ?? (typeof tcfg.input_pipeline === "string" ? tcfg.input_pipeline : undefined),
     trainingPeriodStart: meta.training_period_start ?? base.trainingPeriodStart ?? null,
     trainingPeriodEnd: meta.training_period_end ?? base.trainingPeriodEnd ?? null,
     modelId,
@@ -185,6 +237,9 @@ export default function TestDataGeneratorModal({
   onGenerationStarted,
   uploadedModel,
   defaultSourceKey,
+  selectedModelName,
+  experimentFolderId,
+  experimentName,
   purpose = "test",
 }: TestDataGeneratorModalProps) {
   const runsById = useRunsStore((s) => s.runsById);
@@ -200,7 +255,7 @@ export default function TestDataGeneratorModal({
   // Fitting source ("" = configure manually)
   const [sourceKey, setSourceKey] = useState<string>("");
   const [fitting, setFitting] = useState<FittingInfo | null>(null);
-  const [fittingState, setFittingState] = useState<"idle" | "loading" | "found" | "unavailable">("idle");
+  const [fittingState, setFittingState] = useState<"idle" | "loading" | "found" | "partial" | "unavailable">("idle");
   const [fittingApplied, setFittingApplied] = useState(false);
 
   const [useRawOffsets, setUseRawOffsets] = useState(false);
@@ -209,25 +264,36 @@ export default function TestDataGeneratorModal({
 
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [operationConflict, setOperationConflict] = useState<OperationConflictState | null>(null);
   const { beta: betaInfo } = useBetaInfo();
   const beta = useIsAdmin() ? null : betaInfo;
   const settingsRef = useRef<HTMLDetailsElement>(null);
-  const [settingsOpen, setSettingsOpen] = useState(true);
-  useEffect(() => {
-    setSettingsOpen(!fittingApplied);
-  }, [fittingApplied]);
-  const defaultDatasetName = `${isValidation ? "val" : "test"}_${(selectedSymbols[0] ?? "data").toLowerCase()}_${testEndIso}`;
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const defaultDatasetName = useMemo(
+    () =>
+      suggestTestDatasetName({
+        symbols: selectedSymbols.join(","),
+        timeframe: config.timeframe,
+        startDate: testStartIso,
+        endDate: testEndIso,
+        purpose,
+      }),
+    [selectedSymbols, config.timeframe, testStartIso, testEndIso, purpose],
+  );
 
   useEffect(() => {
     if (!isOpen) return;
     void useRunsStore.getState().mergeRunsFromBackendList(200);
   }, [isOpen]);
 
-  // Preselect the fitting source from the model selected on the page (no reupload needed)
+  // Always sync sourceKey to the currently selected model when opening or switching models
+  // (never retain a previous model's stale sourceKey or inherited settings).
   useEffect(() => {
-    if (!isOpen || !defaultSourceKey) return;
-    setSourceKey((current) => current || defaultSourceKey);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    if (!isOpen) return;
+    setSourceKey(defaultSourceKey ?? "");
+    setDatasetName("");
+    setError(null);
+    setOperationConflict(null);
   }, [isOpen, defaultSourceKey]);
 
   const sourceOptions = useMemo(() => {
@@ -275,15 +341,12 @@ export default function TestDataGeneratorModal({
           });
         }
         if (cancelled) return;
-        if (info && hasGeneratorSettings(info)) {
-          console.info("[testdata] fitting metadata found", { sourceKey, info });
+        if (info && hasAnyGeneratorSettings(info)) {
+          const missing = missingFittingFields(info);
           setFitting(info);
-          setFittingState("found");
+          setFittingState(missing.length === 0 ? "found" : "partial");
         } else {
-          console.info(
-            "[testdata] fitting metadata unavailable: source resolved but carries no generator settings (symbols/timeframe missing)",
-            { sourceKey, info },
-          );
+          setFitting(info);
           setFittingState("unavailable");
         }
       } catch (e) {
@@ -323,8 +386,10 @@ export default function TestDataGeneratorModal({
       takeProfitFraction: fitting.takeProfitFraction ?? c.takeProfitFraction,
       stopLossFraction: fitting.stopLossFraction ?? c.stopLossFraction,
       imageDimension: fitting.imageDimension ?? c.imageDimension,
+      useSma: fitting.useSma ?? c.useSma,
+      smaLength: fitting.smaLength ?? c.smaLength,
     }));
-    // Suggest a non-overlapping test window: day after training end → yesterday
+    // Suggest an independent post-training window (never copy training dates as test dates).
     if (fitting.trainingPeriodEnd) {
       const trainEnd = parseIsoDate(fitting.trainingPeriodEnd);
       const yesterday = parseIsoDate(defaultTestEndIso());
@@ -336,16 +401,61 @@ export default function TestDataGeneratorModal({
       }
     }
     setFittingApplied(true);
-    if (isValidation) {
-      setDatasetName((n) => n || `val_${(fitting.symbols || "data").split(",")[0]?.toLowerCase() || "data"}_${isoDateString(new Date())}`);
-    }
-  }, [fitting, isValidation]);
+  }, [fitting]);
 
-  // Validation from Trainer: apply fitting as soon as metadata resolves so the user only picks the later period.
+  // Automatically inherit recorded model requirements as soon as metadata resolves
+  // (for both Backtester test sets and Trainer validation sets). Open manual chart
+  // settings only when metadata is partial, unavailable, or manual mode is selected.
   useEffect(() => {
-    if (!isOpen || !isValidation || fittingState !== "found" || !fitting || fittingApplied) return;
-    applyFittingSettings();
-  }, [isOpen, isValidation, fittingState, fitting, fittingApplied, applyFittingSettings]);
+    if (!isOpen) return;
+    if ((fittingState === "found" || fittingState === "partial") && fitting && !fittingApplied) {
+      applyFittingSettings();
+    }
+    if (fittingState === "found") {
+      setSettingsOpen(false);
+    } else if (fittingState === "partial" || fittingState === "unavailable" || !sourceKey) {
+      setSettingsOpen(true);
+    }
+  }, [isOpen, fittingState, fitting, fittingApplied, sourceKey, applyFittingSettings]);
+
+  const missingRequirements = useMemo(() => missingFittingFields(fitting), [fitting]);
+
+  /** Detect any user edits that diverge from the model's recorded scientific contract. */
+  const contractOverrides = useMemo(() => {
+    if (!fitting || (fittingState !== "found" && fittingState !== "partial")) return [] as string[];
+    const diffs: string[] = [];
+    if (fitting.timeframe != null && config.timeframe !== fitting.timeframe) {
+      diffs.push(`Timeframe (${config.timeframe} vs model ${fitting.timeframe})`);
+    }
+    if (fitting.useCandles != null && config.useCandles !== fitting.useCandles) {
+      diffs.push(`Chart type (${config.useCandles ? "candlestick" : "line"} vs model ${fitting.useCandles ? "candlestick" : "line"})`);
+    }
+    if (
+      fitting.timespanUnit != null &&
+      fitting.timespanCount != null &&
+      (config.timespanUnit !== fitting.timespanUnit || config.timespanCount !== fitting.timespanCount)
+    ) {
+      diffs.push(`Lookback (${config.timespanCount} ${config.timespanUnit} vs model ${fitting.timespanCount} ${fitting.timespanUnit})`);
+    }
+    if (fitting.horizonBars != null && config.horizonBars !== fitting.horizonBars) {
+      diffs.push(`Horizon (${config.horizonBars} vs model ${fitting.horizonBars} bars)`);
+    }
+    if (fitting.takeProfitFraction != null && Math.abs(config.takeProfitFraction - fitting.takeProfitFraction) > 1e-6) {
+      diffs.push(`Take profit (${(config.takeProfitFraction * 100).toFixed(2)}% vs model ${(fitting.takeProfitFraction * 100).toFixed(2)}%)`);
+    }
+    if (fitting.stopLossFraction != null && Math.abs(config.stopLossFraction - fitting.stopLossFraction) > 1e-6) {
+      diffs.push(`Stop loss (${(config.stopLossFraction * 100).toFixed(2)}% vs model ${(fitting.stopLossFraction * 100).toFixed(2)}%)`);
+    }
+    if (fitting.imageDimension != null && config.imageDimension !== fitting.imageDimension) {
+      diffs.push(`Image size (${config.imageDimension}px vs model ${fitting.imageDimension}px)`);
+    }
+    if (fitting.useSma != null && config.useSma !== fitting.useSma) {
+      diffs.push(`SMA overlay (${config.useSma ? "enabled" : "none"} vs model ${fitting.useSma ? "enabled" : "none"})`);
+    } else if (fitting.useSma && config.useSma && fitting.smaLength != null && config.smaLength !== fitting.smaLength) {
+      diffs.push(`SMA period (${config.smaLength} vs model ${fitting.smaLength})`);
+    }
+    return diffs;
+  }, [fitting, fittingState, config]);
 
   const timespanPresetKey = useMemo(() => {
     const u = config.timespanUnit.toLowerCase();
@@ -394,7 +504,7 @@ export default function TestDataGeneratorModal({
   const validate = (): { message: string; inSettings?: boolean } | null => {
     if (!selectedSymbols.length) return { message: "Add at least one symbol (step 3)." };
     if (beta?.max_symbols && selectedSymbols.length > beta.max_symbols)
-      return { message: `The free beta allows up to ${beta.max_symbols} symbols per test dataset; remove ${selectedSymbols.length - beta.max_symbols} in step 3.` };
+      return { message: `The current limit allows up to ${beta.max_symbols} symbols per test dataset; remove ${selectedSymbols.length - beta.max_symbols} in step 3.` };
     if (!testStart || !testEnd || testStart >= testEnd)
       return { message: `${isValidation ? "Validation" : "Test"} start must be strictly before end (step 2).` };
     if (config.takeProfitFraction <= 0 || config.takeProfitFraction > 1)
@@ -404,7 +514,7 @@ export default function TestDataGeneratorModal({
     if (config.imageDimension < 64 || config.imageDimension > 1024)
       return { message: "Image dimension must be between 64 and 1024 (Chart settings).", inSettings: true };
     if (beta?.max_image_dimension && config.imageDimension > beta.max_image_dimension)
-      return { message: `The free beta allows images up to ${beta.max_image_dimension} px; lower the image size in Chart settings.`, inSettings: true };
+      return { message: `The current limit allows images up to ${beta.max_image_dimension} px; lower the image size in Chart settings.`, inSettings: true };
     if (config.horizonBars < 1) return { message: "Horizon bars must be at least 1 (Chart settings).", inSettings: true };
     if (!useRawOffsets && computedPeriodLength < 1)
       return {
@@ -422,11 +532,32 @@ export default function TestDataGeneratorModal({
       symbols: selectedSymbols.join(","),
       period_length_units: useRawOffsets ? rawPeriodLength : computedPeriodLength,
       img_dim: config.imageDimension,
+      timeframe: config.timeframe,
+      span_unit: config.timespanUnit,
+      span_units_count: config.timespanCount,
+      future_horizon_bars: config.horizonBars,
+      end_offset_units: useRawOffsets ? rawEndOffset : computedEndOffset,
+      test_period_start: testStartIso,
+      test_period_end: testEndIso,
     }),
-    [selectedSymbols, useRawOffsets, rawPeriodLength, computedPeriodLength, config.imageDimension],
+    [
+      selectedSymbols,
+      useRawOffsets,
+      rawPeriodLength,
+      computedPeriodLength,
+      config.imageDimension,
+      config.timeframe,
+      config.timespanUnit,
+      config.timespanCount,
+      config.horizonBars,
+      rawEndOffset,
+      computedEndOffset,
+      testStartIso,
+      testEndIso,
+    ],
   );
 
-  const handleGenerate = async () => {
+  const handleGenerate = async (forceFreshOperation = false) => {
     const validationError = validate();
     if (validationError) {
       setError(validationError.message);
@@ -436,35 +567,51 @@ export default function TestDataGeneratorModal({
       }
       return;
     }
-    if (!(await confirmRun("testdata", pricingParams))) return;
+    const payload: TestDataGeneratorRequest = {
+      symbols: selectedSymbols.join(","),
+      dataset_name: datasetName.trim() || defaultDatasetName,
+      use_candles: config.useCandles,
+      timeframe: config.timeframe,
+      span_unit: config.timespanUnit,
+      span_units_count: config.timespanCount,
+      future_horizon_bars: config.horizonBars,
+      tp_frac: config.takeProfitFraction,
+      sl_frac: config.stopLossFraction,
+      img_dim: config.imageDimension,
+      period_length_units: useRawOffsets ? rawPeriodLength : computedPeriodLength,
+      end_offset_units: useRawOffsets ? rawEndOffset : computedEndOffset,
+      use_sma: config.useSma,
+      sma_length: config.smaLength,
+      test_period_start: testStartIso,
+      test_period_end: testEndIso,
+      training_period_start: fitting?.trainingPeriodStart ?? undefined,
+      training_period_end: fitting?.trainingPeriodEnd ?? undefined,
+      model_id: fitting?.modelId,
+      training_run_id: fitting?.trainingRunId,
+      generator_run_id: fitting?.generatorRunId,
+      experiment_folder_id: experimentFolderId || undefined,
+    };
+
+    setOperationConflict(null);
+    if (
+      !(await confirmRun("testdata", pricingParams, {
+        payload: payload as unknown as Record<string, unknown>,
+        forceFreshOperation,
+      }))
+    ) {
+      return;
+    }
     setError(null);
     setStarting(true);
     try {
-      const payload: TestDataGeneratorRequest = {
-        symbols: selectedSymbols.join(","),
-        dataset_name: datasetName.trim() || defaultDatasetName,
-        use_candles: config.useCandles,
-        timeframe: config.timeframe,
-        span_unit: config.timespanUnit,
-        span_units_count: config.timespanCount,
-        future_horizon_bars: config.horizonBars,
-        tp_frac: config.takeProfitFraction,
-        sl_frac: config.stopLossFraction,
-        img_dim: config.imageDimension,
-        period_length_units: useRawOffsets ? rawPeriodLength : computedPeriodLength,
-        end_offset_units: useRawOffsets ? rawEndOffset : computedEndOffset,
-        use_sma: config.useSma,
-        sma_length: config.smaLength,
-        test_period_start: testStartIso,
-        test_period_end: testEndIso,
-        training_period_start: fitting?.trainingPeriodStart ?? undefined,
-        training_period_end: fitting?.trainingPeriodEnd ?? undefined,
-        model_id: fitting?.modelId,
-        training_run_id: fitting?.trainingRunId,
-        generator_run_id: fitting?.generatorRunId,
-      };
-
       const response = await testDataGeneratorApi.startRun(payload);
+      const qs = new URLSearchParams();
+      qs.set("runId", response.run_id);
+      if (fitting?.trainingRunId) qs.set("modelRunId", fitting.trainingRunId);
+      else if (fitting?.modelId) qs.set("modelId", fitting.modelId);
+      if (experimentFolderId) qs.set("experiment", experimentFolderId);
+      const route = isValidation ? `/tools/trainer?new=1` : `/tools/backtester?${qs.toString()}`;
+      resolveRunStartAccepted("testdata", response.run_id, route);
       chargeRunCredits("testdata");
       useRunsStore.getState().registerRun({
         id: response.run_id,
@@ -473,11 +620,32 @@ export default function TestDataGeneratorModal({
         progress: 0.01,
         stage: "starting",
         message: isValidation ? "Generating validation dataset…" : "Initializing test data generator...",
-        route: isValidation ? `/tools/trainer?new=1` : `/tools/backtester?runId=${response.run_id}`,
+        route,
       });
-      onGenerationStarted(response.run_id);
+      onGenerationStarted(response.run_id, {
+        experimentAssignment: response.experiment_assignment ?? null,
+      });
       onClose();
     } catch (err) {
+      const dupId = duplicateSubmissionRunId(err);
+      if (isDuplicateSubmission(err) && dupId) {
+        const route = isValidation ? `/tools/trainer?new=1` : `/tools/backtester?runId=${dupId}`;
+        resolveRunStartAccepted("testdata", dupId, route);
+        chargeRunCredits("testdata");
+        onGenerationStarted(dupId);
+        onClose();
+        return;
+      }
+      if (isOperationPayloadMismatch(err)) {
+        const conflict = operationConflictFromError(err);
+        resolveRunStartConflict("testdata", conflict?.existingRunId);
+        setOperationConflict(conflict);
+        setError(null);
+        return;
+      }
+      if (err instanceof ApiError && err.status >= 400 && err.status < 500) {
+        resolveRunStartRejected("testdata");
+      }
       setError(err instanceof Error ? err.message : `Failed to start ${periodNoun} data generation`);
     } finally {
       setStarting(false);
@@ -487,28 +655,54 @@ export default function TestDataGeneratorModal({
   if (!isOpen) return null;
 
   const settingRows: Array<[string, string]> | null =
-    fitting && fittingState === "found"
+    fitting && (fittingState === "found" || fittingState === "partial")
       ? [
-          ["Symbols", fitting.symbols ?? "—"],
-          ["Timeframe", fitting.timeframe ?? "—"],
+          ["Timeframe", fitting.timeframe ? fitting.timeframe.toUpperCase() : "Missing"],
           [
-            "Chart window",
+            "Chart style",
+            fitting.useCandles === true
+              ? "Candlestick"
+              : fitting.useCandles === false
+                ? "Line"
+                : "Missing",
+          ],
+          [
+            "Lookback",
             fitting.timespanCount != null && fitting.timespanUnit
               ? `${fitting.timespanCount} ${fitting.timespanUnit}`
-              : "—",
+              : "Missing",
           ],
-          ["Horizon", fitting.horizonBars != null ? `${fitting.horizonBars} bars` : "—"],
-          ["Take profit", fitting.takeProfitFraction != null ? `${(fitting.takeProfitFraction * 100).toFixed(1)}%` : "—"],
-          ["Stop loss", fitting.stopLossFraction != null ? `${(fitting.stopLossFraction * 100).toFixed(1)}%` : "—"],
-          ["Image size", fitting.imageDimension != null ? `${fitting.imageDimension}px` : "—"],
+          [
+            "TP / SL · Horizon",
+            fitting.takeProfitFraction != null && fitting.stopLossFraction != null
+              ? `${+(fitting.takeProfitFraction * 100).toFixed(2)}% / ${+(fitting.stopLossFraction * 100).toFixed(2)}%${
+                  fitting.horizonBars != null ? ` · H${fitting.horizonBars}` : ""
+                }`
+              : "Missing",
+          ],
+          ["Image size", fitting.imageDimension != null ? `${fitting.imageDimension}×${fitting.imageDimension} px` : "Missing"],
+          [
+            "Indicators",
+            fitting.useSma === true
+              ? `SMA(${fitting.smaLength ?? "?"})`
+              : fitting.useSma === false
+                ? "None"
+                : "Not recorded",
+          ],
+          ["Price adjustment", fitting.priceAdjustment ?? "Not recorded"],
           [
             "Training period",
             fitting.trainingPeriodStart || fitting.trainingPeriodEnd
-              ? `${fitting.trainingPeriodStart ?? "unknown"} → ${fitting.trainingPeriodEnd ?? "unknown"}`
-              : "unknown",
+              ? `${fitting.trainingPeriodStart ?? "?"} → ${fitting.trainingPeriodEnd ?? "?"}`
+              : "Not recorded",
           ],
         ]
       : null;
+
+  const modelDisplayTitle =
+    selectedModelName ||
+    fitting?.modelName ||
+    (uploadedModel ? uploadedModel.original_filename.replace(/\.(keras|h5)$/i, "") : null);
 
   // Portal to <body> so the modal is never clipped by ToolLayout / animated parents
   // (those use transform/overflow which create a containing block for position:fixed).
@@ -541,108 +735,148 @@ export default function TestDataGeneratorModal({
         </div>
 
         <div className="min-h-0 flex-1 space-y-6 overflow-y-auto overscroll-contain p-5 sm:p-6">
-          {/* Quick flow */}
-          <div className="rounded-xl border border-white/10 bg-white/[0.03] px-4 py-3 text-sm text-white/70">
-            <span className="font-medium text-white">How it works:</span> pick your trained model, choose a test period
-            after its training data, check the symbols, then press Generate. Everything else is copied from training.
-            {beta ? (
-              <span className="mt-1.5 block text-white/55">
-                Free beta limits: up to <span className="font-medium text-white">{beta.max_symbols} symbols</span> and images up to{" "}
-                <span className="font-medium text-white">{beta.max_image_dimension} px</span> per test dataset. The number of
-                charts is not capped: you get one per trading day in the test period.
+          {beta ? (
+            <div className="rounded-xl border border-[#2E2E2E] bg-[#141414] px-4 py-2.5 text-xs text-white/65">
+              Configured limits: up to <span className="font-medium text-white">{beta.max_symbols} symbols</span> and images up to{" "}
+              <span className="font-medium text-white">{beta.max_image_dimension} px</span> per test dataset.
+            </div>
+          ) : null}
+
+          {/* SECTION A: MODEL REQUIREMENTS (inherited scientific contract) */}
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[#A6ECC8]">
+                Model requirements
+              </p>
+              <span className="text-xs text-white/50">
+                Parameters that must remain compatible with the trained model
               </span>
-            ) : null}
+            </div>
+
+            <StepSection
+              step={1}
+              title={modelDisplayTitle ? `Inherited from ${modelDisplayTitle}` : "Model contract"}
+              description="Chart rendering and labeling parameters are inherited automatically from recorded model metadata."
+            >
+              <div className="mb-1 flex items-center text-sm font-medium text-white/70">
+                <Sparkles className="mr-2 h-4 w-4 text-[#A6ECC8]" />
+                Model metadata source
+                <FieldTip text="Pick the model or training dataset this test set must match. Recorded chart and labeling requirements are inherited automatically." />
+              </div>
+              <select
+                value={sourceKey}
+                onChange={(e) => setSourceKey(e.target.value)}
+                className="w-full rounded-xl border border-[#2E2E2E] bg-[#0D0D0D] px-4 py-3 text-sm text-[#FAFAFA] focus:border-[#A6ECC8]/40 focus:outline-none"
+              >
+                <option value="">Configure manually (no model link)</option>
+                {uploadedModel ? (
+                  <option value="uploaded-model">
+                    {selectedModelName || uploadedModel.original_filename}
+                  </option>
+                ) : null}
+                {sourceOptions.map((o) => (
+                  <option key={o.key} value={o.key}>
+                    {o.key === defaultSourceKey && modelDisplayTitle ? modelDisplayTitle : o.label}
+                  </option>
+                ))}
+                {sourceKey && sourceKey !== "uploaded-model" && !sourceOptions.some((o) => o.key === sourceKey) ? (
+                  <option value={sourceKey}>
+                    {modelDisplayTitle ||
+                      `${sourceKey.startsWith("trainer:") ? "Trained model" : "Training dataset"} · ${sourceKey.split(":")[1]?.slice(-8)}`}
+                  </option>
+                ) : null}
+              </select>
+
+              {fittingState === "loading" ? (
+                <div className="mt-3 flex items-center gap-2 text-xs text-white/60">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  Resolving recorded model requirements…
+                </div>
+              ) : null}
+
+              {fittingState === "unavailable" ? (
+                <div className="mt-3 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-100/95">
+                  <p className="font-medium text-amber-200">No recorded training metadata found for this model.</p>
+                  <p className="mt-1 text-amber-100/80">
+                    Configure timeframe, chart style, lookback window, TP/SL, horizon, and image dimensions explicitly below.
+                    Input dimensions alone do not guarantee scientific compatibility.
+                  </p>
+                </div>
+              ) : null}
+
+              {(fittingState === "found" || fittingState === "partial") && settingRows ? (
+                <div className="mt-3 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div
+                      className={`inline-flex items-center gap-1.5 text-xs font-medium ${
+                        fittingState === "found" ? "text-[#A6ECC8]" : "text-amber-300"
+                      }`}
+                    >
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      {fittingState === "found"
+                        ? "All recorded model requirements inherited automatically"
+                        : "Partial model requirements inherited — confirm missing fields below"}
+                    </div>
+                    {contractOverrides.length > 0 ? (
+                      <button
+                        type="button"
+                        onClick={applyFittingSettings}
+                        className="rounded-lg border border-[#A6ECC8]/40 bg-[#A6ECC8]/10 px-2.5 py-1 text-xs font-medium text-[#A6ECC8] hover:bg-[#A6ECC8]/20"
+                      >
+                        Restore model requirements
+                      </button>
+                    ) : null}
+                  </div>
+                  <div className="grid grid-cols-2 gap-x-4 gap-y-2 rounded-xl border border-[#2E2E2E] bg-[#0D0D0D] p-3 text-xs sm:grid-cols-4">
+                    {settingRows.map(([k, v]) => (
+                      <div key={k}>
+                        <div className="text-white/45">{k}</div>
+                        <div className={`break-words font-mono ${v === "Missing" ? "text-amber-300" : "text-white/90"}`}>{v}</div>
+                      </div>
+                    ))}
+                  </div>
+                  {fittingState === "partial" && missingRequirements.length > 0 ? (
+                    <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-100/90">
+                      Missing from recorded metadata:{" "}
+                      <span className="font-medium text-white">{missingRequirements.join(", ")}</span>. Confirm these fields in
+                      Model chart &amp; label parameters below before generating.
+                    </div>
+                  ) : null}
+                  {contractOverrides.length > 0 ? (
+                    <div className="rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2.5 text-xs text-red-200">
+                      <p className="font-medium text-red-200">
+                        Edited parameters differ from this model&apos;s recorded training contract:
+                      </p>
+                      <p className="mt-1 text-red-200/85">
+                        {contractOverrides.join(" · ")}. Generating with modified requirements will produce a dataset that is
+                        incompatible with this model&apos;s original scientific evaluation contract.
+                      </p>
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+            </StepSection>
           </div>
 
-          {/* Step 1 — Model link */}
-          <StepSection
-            step={1}
-            title="Match your model"
-            description="Select the model this test set should mirror. Its training settings (symbols, timeframe, chart window, TP/SL) are copied automatically."
-          >
-            <div className="mb-1 flex items-center text-sm font-medium text-white/70">
-              <Sparkles className="mr-2 h-4 w-4" />
-              Fitting source
-              <FieldTip text="Pick the model or training dataset this test set should match. All generator settings are copied — you only choose the non-overlapping test period." />
+          {/* SECTION B: TEST CONFIGURATION (intentionally chosen by researcher) */}
+          <div className="space-y-4 border-t border-[#2E2E2E] pt-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[#FAFAFA]/80">
+                Test configuration
+              </p>
+              <span className="text-xs text-white/50">
+                Asset universe, independent historical period, name, and experiment destination
+              </span>
             </div>
-            <select
-              value={sourceKey}
-              onChange={(e) => setSourceKey(e.target.value)}
-              className="w-full rounded-xl border border-white/15 bg-[#0a0a0a]/70 px-4 py-3.5 text-base text-[#F5F5F5] focus:border-white/30 focus:ring-1 focus:ring-white/50"
-            >
-              <option value="">Configure manually (no model link)</option>
-              {uploadedModel ? (
-                <option value="uploaded-model">
-                  Uploaded model · {uploadedModel.original_filename}
-                </option>
-              ) : null}
-              {sourceOptions.map((o) => (
-                <option key={o.key} value={o.key}>
-                  {o.label}
-                </option>
-              ))}
-              {sourceKey && sourceKey !== "uploaded-model" && !sourceOptions.some((o) => o.key === sourceKey) ? (
-                // Preselected source not yet present in the local run store
-                <option value={sourceKey}>
-                  {sourceKey.startsWith("trainer:") ? "Trained model" : "Training dataset"} ·{" "}
-                  {sourceKey.split(":")[1]?.slice(-8)}
-                </option>
-              ) : null}
-            </select>
-
-            {fittingState === "loading" ? (
-              <div className="mt-3 flex items-center gap-2 text-xs text-white/60">
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                Looking up training metadata…
-              </div>
-            ) : null}
-
-            {fittingState === "unavailable" ? (
-              <div className="mt-3 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2.5 text-xs text-amber-100/90">
-                Metadata unavailable — configure test dataset manually.
-              </div>
-            ) : null}
-
-            {fittingState === "found" && settingRows ? (
-              <div className="mt-3 space-y-3">
-                <div className="flex items-center gap-2 text-xs font-medium text-emerald-200/90">
-                  <CheckCircle2 className="h-3.5 w-3.5" />
-                  Training settings found
-                </div>
-                <div className="grid grid-cols-2 gap-x-4 gap-y-1.5 text-xs sm:grid-cols-4">
-                  {settingRows.map(([k, v]) => (
-                    <div key={k}>
-                      <div className="text-white/45">{k}</div>
-                      <div className="break-words font-mono text-white/85">{v}</div>
-                    </div>
-                  ))}
-                </div>
-                <button
-                  type="button"
-                  onClick={applyFittingSettings}
-                  className="inline-flex items-center gap-2 rounded-xl border border-white/30 accent-btn convolve-press px-4 py-2.5 text-sm font-semibold  transition hover:bg-white/90"
-                >
-                  <Sparkles className="h-4 w-4" />
-                  {fittingApplied ? "Re-apply training settings" : "Apply training settings"}
-                </button>
-                {fittingApplied ? (
-                  <p className="text-sm text-white/50">
-                    Settings copied. Only the {periodNoun} period below differs from training — pick a window after{" "}
-                    <span className="font-mono text-white/70">{fitting?.trainingPeriodEnd ?? "the training data"}</span>.
-                  </p>
-                ) : null}
-              </div>
-            ) : null}
-          </StepSection>
 
           {/* Step 2 — Period */}
           <StepSection
             step={2}
-            title={isValidation ? "Choose the validation period" : "Choose the test period"}
+            title={isValidation ? "Choose the validation period" : "Choose the independent test period"}
             description={
               isValidation
                 ? "Pick a later window after training. The Trainer will use it only for checkpoint selection — not gradient updates."
-                : "Pick dates the model has never seen. The timeline shows your training window — keep the test range after it."
+                : "Training dates are never copied as test dates. Pick an independent historical period for evaluation."
             }
           >
             <div
@@ -724,23 +958,46 @@ export default function TestDataGeneratorModal({
           {/* Step 3 — Symbols */}
           <StepSection
             step={3}
-            title="Confirm symbols"
-            description={`These tickers get test charts. When using a fitted model, symbols are copied from training.${
-              beta?.max_symbols ? ` Free beta: up to ${beta.max_symbols} symbols.` : ""
+            title="Test asset universe"
+            description={`Training symbols are suggested automatically, or choose different assets to test generalisation.${
+              beta?.max_symbols ? ` Limit: up to ${beta.max_symbols} symbols.` : ""
             }`}
           >
             <SymbolBasket
               selectedSymbols={selectedSymbols}
               onAdd={(s) => setSelectedSymbols((prev) => (prev.includes(s) ? prev : [...prev, s]))}
               onRemove={(s) => setSelectedSymbols((prev) => prev.filter((x) => x !== s))}
-              tipText="Tickers to generate test charts for. When creating a fitting test set, these are copied from the model's training data."
+              tipText="Tickers to generate test charts for. Training symbols are suggested, and you may also evaluate other assets for generalisation."
             />
           </StepSection>
 
-          {/* Step 4 — Chart settings (secondary) */}
+          <div>
+            <label htmlFor="testdata-name" className="mb-2 flex items-center text-sm font-medium text-[#F5F5F5]/75">
+              Dataset name <span className="ml-1.5 font-normal text-white/40">(optional)</span>
+              <FieldTip text="A human-readable name shown across Backtester and Search Hub. Leave empty to use the suggested name." />
+            </label>
+            <input
+              id="testdata-name"
+              type="text"
+              value={datasetName}
+              onChange={(e) => setDatasetName(e.target.value)}
+              placeholder={defaultDatasetName}
+              className="w-full rounded-lg border border-white/12 bg-[#0a0a0a]/70 h-10 px-3 text-[13px] text-[#F5F5F5] placeholder-[rgba(255,255,255,0.35)] focus:border-white/30 focus:ring-1 focus:ring-white/50"
+            />
+            {experimentFolderId ? (
+              <p className="mt-2 text-xs text-white/60">
+                Experiment destination:{" "}
+                <span className="font-medium text-[#FAFAFA]">{experimentName || experimentFolderId}</span> — this test dataset
+                will be linked to the experiment when generation completes.
+              </p>
+            ) : null}
+          </div>
+          </div>
+
+          {/* Step 4 — Model chart & label parameters (inherited / expandable override) */}
           <details
             ref={settingsRef}
-            className="rounded-2xl border border-white/[0.12] bg-white/[0.035] p-4 md:p-5"
+            className="rounded-2xl border border-[#2E2E2E] bg-[#141414] p-4 md:p-5"
             open={settingsOpen}
             onToggle={(e) => setSettingsOpen((e.currentTarget as HTMLDetailsElement).open)}
           >
@@ -750,9 +1007,13 @@ export default function TestDataGeneratorModal({
                   4
                 </span>
                 <div>
-                  <h3 className="text-[15px] font-semibold leading-7 text-white">Chart settings</h3>
+                  <h3 className="text-[15px] font-semibold leading-7 text-white">
+                    Inherited chart &amp; label parameters {fittingState === "found" ? "(locked to model)" : "(manual confirmation)"}
+                  </h3>
                   <p className="text-[12.5px] leading-relaxed text-white/50">
-                    Usually copied from training. Expand only if you need to adjust timeframe, TP/SL, or image size.
+                    {fittingState === "found"
+                      ? "Automatically inherited from model metadata. Expand to inspect technical parameters — overriding breaks model compatibility."
+                      : "Expand to configure or verify chart representation, timeframe, lookback, TP/SL, horizon, and image dimensions."}
                   </p>
                 </div>
               </div>
@@ -1001,20 +1262,14 @@ export default function TestDataGeneratorModal({
             </p>
           </div>
 
-          <div>
-            <label htmlFor="testdata-name" className="mb-2 flex items-center text-sm font-medium text-[#F5F5F5]/75">
-              Dataset name <span className="ml-1.5 font-normal text-white/40">(optional)</span>
-              <FieldTip text="A name for this test dataset, used in the results and downloads. Leave empty to use the suggested name." />
-            </label>
-            <input
-              id="testdata-name"
-              type="text"
-              value={datasetName}
-              onChange={(e) => setDatasetName(e.target.value)}
-              placeholder={defaultDatasetName}
-              className="w-full rounded-lg border border-white/12 bg-[#0a0a0a]/70 h-10 px-3 text-[13px] text-[#F5F5F5] placeholder-[rgba(255,255,255,0.35)] focus:border-white/30 focus:ring-1 focus:ring-white/50"
-            />
-          </div>
+          <SubmissionUncertainty tool="testdata" />
+          <OperationConflictNotice
+            conflict={operationConflict}
+            existingRunHref={operationConflict?.existingRunId ? "/tools/run-log" : null}
+            onRetryFresh={() => void handleGenerate(true)}
+            onDismiss={() => setOperationConflict(null)}
+            busy={starting}
+          />
 
           {/* Error */}
           {error && (

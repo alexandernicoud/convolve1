@@ -279,7 +279,7 @@ def _cube(df_res: pd.DataFrame, col: str, tp_values, sl_values, horizons):
     return cube
 
 
-def neighbourhood(cube, ti, si, hi):
+def neighbourhood(cube, ti, si, hi, *, higher_is_better: bool = True):
     best = cube[ti, si, hi]
     vals = []
     for dt in (-1, 0, 1):
@@ -294,8 +294,12 @@ def neighbourhood(cube, ti, si, hi):
                         vals.append(float(v))
     if not vals or not np.isfinite(best):
         return None
-    arr = np.asarray(vals)
-    ratio = arr / best if abs(best) > 1e-12 else np.full_like(arr, np.nan)
+    arr = np.asarray(vals, dtype=float)
+    if higher_is_better:
+        ratio = arr / best if abs(best) > 1e-12 else np.full_like(arr, np.nan)
+    else:
+        with np.errstate(divide="ignore", invalid="ignore"):
+            ratio = np.where(np.abs(arr) > 1e-12, best / arr, np.where(np.abs(best) <= 1e-12, 1.0, np.inf))
     tp_line = cube[:, si, hi]
     return {
         "best": float(best),
@@ -323,14 +327,26 @@ def classify_region(nb) -> str:
 
 
 def configured_vs_applied(cfg: dict, engine) -> list[dict]:
-    applied = {
-        "tp_min_pct": engine.TP_MIN * 100, "tp_max_pct": engine.TP_MAX * 100,
-        "sl_min_pct": engine.SL_MIN * 100, "sl_max_pct": engine.SL_MAX * 100,
-        "horizon_min": engine.HORIZON_MIN, "horizon_max": engine.HORIZON_MAX,
-        "grid_tp_steps": engine.TP_STEPS, "grid_sl_steps": engine.SL_STEPS,
-        "fee_rate_pct": engine.FEE_RATE * 100, "min_trades": engine.MIN_TRADES,
-        "objective": "max_cagr",
-    }
+    spec = getattr(engine, "_ACTIVE", None)
+    if spec is not None:
+        applied = {
+            "timeframe": spec.timeframe,
+            "tp_min_pct": float(spec.tp_values[0] * 100), "tp_max_pct": float(spec.tp_values[-1] * 100),
+            "sl_min_pct": float(spec.sl_values[0] * 100), "sl_max_pct": float(spec.sl_values[-1] * 100),
+            "horizon_min": int(spec.horizon_values[0]), "horizon_max": int(spec.horizon_values[-1]),
+            "grid_tp_steps": int(spec.tp_values.size), "grid_sl_steps": int(spec.sl_values.size),
+            "fee_rate_pct": float(spec.fee_per_side * 100), "min_trades": int(spec.min_trades),
+            "objective": spec.objective_key,
+        }
+    else:
+        applied = {
+            "tp_min_pct": engine.TP_MIN * 100, "tp_max_pct": engine.TP_MAX * 100,
+            "sl_min_pct": engine.SL_MIN * 100, "sl_max_pct": engine.SL_MAX * 100,
+            "horizon_min": engine.HORIZON_MIN, "horizon_max": engine.HORIZON_MAX,
+            "grid_tp_steps": engine.TP_STEPS, "grid_sl_steps": engine.SL_STEPS,
+            "fee_rate_pct": engine.FEE_RATE * 100, "min_trades": engine.MIN_TRADES,
+            "objective": "max_cagr",
+        }
     rows = []
     for key, used in applied.items():
         if key not in cfg:
@@ -344,9 +360,16 @@ def configured_vs_applied(cfg: dict, engine) -> list[dict]:
             except (TypeError, ValueError):
                 match = False
         note = None
+        spec = getattr(engine, "_ACTIVE", None)
         if key == "min_trades":
-            note = "Not applied when selecting the highest-scoring candidate."
-            match = False
+            if spec is not None and spec.apply_min_trades:
+                note = (
+                    "Applied before ranking. Counted trades are take-profit exits plus stop exits. "
+                    "A horizon expiry is not counted."
+                )
+            else:
+                note = "Not applied when selecting the highest-scoring candidate."
+                match = False
         rows.append({"field": key, "configured": want, "applied": used, "match": bool(match), "note": note})
     return rows
 
@@ -378,7 +401,9 @@ def walk_forward(df_price: pd.DataFrame, engine):
         test_res = engine.run_grid_search(test, progress=None)
     if res.empty:
         return {"available": False, "reason": "Training grid produced no results."}
-    pick = res.nlargest(1, "compounded_cagr_pct").iloc[0]
+    pick = engine.select_winner(res)
+    if pick is None:
+        return {"available": False, "reason": "No eligible configuration on the training bars. The minimum was not relaxed."}
     tp, sl, h = float(pick["tp_frac"]), float(pick["sl_frac"]), int(pick["horizon_days"])
     pct = None
     if not test_res.empty:
@@ -389,16 +414,31 @@ def walk_forward(df_price: pd.DataFrame, engine):
         if not row.empty:
             v = float(row["compounded_return_pct"].iloc[0])
             pct = float((test_res["compounded_return_pct"] < v).mean() * 100.0)
+    spec = getattr(engine, "_ACTIVE", None)
+    column = spec.column if spec is not None else "compounded_cagr_pct"
+    higher = True if spec is None else spec.higher_is_better
+    objective_pct = None
+    if not test_res.empty and column in test_res.columns and column in pick and np.isfinite(pick[column]):
+        pool = test_res[test_res["eligible"]] if "eligible" in test_res.columns else test_res
+        vals = pool[column].to_numpy(dtype=float)
+        vals = vals[np.isfinite(vals)]
+        if vals.size:
+            chosen = float(pick[column])
+            objective_pct = float((vals < chosen).mean() * 100.0) if higher else float((vals > chosen).mean() * 100.0)
     return {
         "available": True,
         "train_fraction": TRAIN_FRACTION,
+        "objective_key": None if spec is None else spec.objective_key,
+        "objective_label": None if spec is None else spec.short,
         "train": {
             "start": str(train.index[0].date()), "end": str(train.index[-1].date()), "bars": int(len(train)),
             "selected": {"tp": tp, "sl": sl, "h": h},
             "in_sample_return_pct": _f(pick["compounded_return_pct"], 2),
+            "in_sample_objective": _f(pick[column], 4) if column in pick else None,
         },
         "test": _segment_eval(test, tp, sl, h, engine),
         "test_percentile_label_model": _f(pct, 1),
+        "test_percentile_objective": _f(objective_pct, 1),
     }
 
 
@@ -412,7 +452,12 @@ def run_audit(df_price: pd.DataFrame, df_res: pd.DataFrame, out_dir: str, *, sym
     sl_values = np.sort(df_res["sl_frac"].unique())
     horizons = np.sort(df_res["horizon_days"].unique()).astype(int)
 
-    best = df_res.nlargest(1, "compounded_cagr_pct").iloc[0]
+    spec = getattr(engine, "_ACTIVE", None)
+    rank_column = spec.column if spec is not None else "compounded_cagr_pct"
+    higher = True if spec is None else bool(spec.higher_is_better)
+    best = engine.select_winner(df_res)
+    if best is None:
+        return _audit_no_eligible(df_price, df_res, out_dir, symbol=symbol, start=start, end=end, engine=engine, config=config, log=log)
     tp, sl, h = float(best["tp_frac"]), float(best["sl_frac"]), int(best["horizon_days"])
     ti = int(np.searchsorted(tp_values, tp))
     si = int(np.searchsorted(sl_values, sl))
@@ -424,10 +469,17 @@ def run_audit(df_price: pd.DataFrame, df_res: pd.DataFrame, out_dir: str, *, sym
     reproduced = abs(lab["equity_final"] - float(best["equity_final"])) <= 1e-6 * max(1.0, float(best["equity_final"]))
 
     cube_lab = _cube(df_res, "compounded_cagr_pct", tp_values, sl_values, horizons)
-    best_val = float(best["compounded_cagr_pct"])
-    ties = int(np.sum(np.isclose(cube_lab, best_val, rtol=1e-9, atol=1e-9)))
-    tie_rows = df_res[np.isclose(df_res["compounded_cagr_pct"], best_val, rtol=1e-9, atol=1e-9)]
-    nb_lab = neighbourhood(cube_lab, ti, si, hi)
+    rank_frame = df_res.copy()
+    if "eligible" in rank_frame.columns:
+        rank_frame["_rank_value"] = np.where(rank_frame["eligible"].to_numpy(), rank_frame[rank_column], np.nan)
+    else:
+        rank_frame["_rank_value"] = rank_frame[rank_column]
+    cube_rank = _cube(rank_frame, "_rank_value", tp_values, sl_values, horizons)
+    best_val = float(best[rank_column])
+    tie_pool = rank_frame[np.isfinite(rank_frame["_rank_value"].to_numpy(dtype=float))]
+    tie_rows = tie_pool[np.isclose(tie_pool["_rank_value"], best_val, rtol=1e-9, atol=1e-9)]
+    ties = int(len(tie_rows))
+    nb_lab = neighbourhood(cube_rank, ti, si, hi, higher_is_better=higher)
 
     log("audit: mark-to-market grid")
     if cube_mtm is None:
@@ -440,16 +492,24 @@ def run_audit(df_price: pd.DataFrame, df_res: pd.DataFrame, out_dir: str, *, sym
                     "cagr_pct": _f(cube_mtm[a, b, c], 2),
                     "label_model_cagr_pct": _f(cube_lab[a, b, c], 2)}
 
-    finite = cube_lab[np.isfinite(cube_lab)]
-    near_best = int(np.sum(finite >= 0.9 * best_val)) if best_val > 0 else None
+    finite = cube_rank[np.isfinite(cube_rank)]
+    if higher and best_val > 0:
+        near_best = int(np.sum(finite >= 0.9 * best_val))
+    elif not higher and np.isfinite(best_val):
+        near_best = int(np.sum(finite <= (best_val * 1.1 if best_val > 0 else best_val)))
+    else:
+        near_best = None
 
-    # Rows with identical outcomes at the same TP/horizon differ only in an SL that never
-    # triggered; they are one candidate, not several.
-    top = df_res.sort_values("compounded_cagr_pct", ascending=False).head(TOP_CANDIDATES * 20)
+    # Identical objective values at the same take-profit and horizon collapse to one row.
+    if spec is not None:
+        from app.services.label_optimizer_spec import select_frame
+        top = select_frame(df_res, spec).head(TOP_CANDIDATES * 20)
+    else:
+        top = df_res.sort_values("compounded_cagr_pct", ascending=False).head(TOP_CANDIDATES * 20)
     groups: list[tuple[pd.Series, list[float]]] = []
     seen: dict[tuple, int] = {}
     for _, r in top.iterrows():
-        key = (round(float(r["compounded_cagr_pct"]), 6), float(r["tp_frac"]), int(r["horizon_days"]), int(r["trades"]))
+        key = (round(float(r[rank_column]), 6), float(r["tp_frac"]), int(r["horizon_days"]), int(r["trades"]))
         if key in seen:
             groups[seen[key]][1].append(float(r["sl_frac"]))
             continue
@@ -462,10 +522,11 @@ def run_audit(df_price: pd.DataFrame, df_res: pd.DataFrame, out_dir: str, *, sym
         a = int(np.searchsorted(tp_values, r["tp_frac"]))
         b = int(np.searchsorted(sl_values, r["sl_frac"]))
         c = int(np.searchsorted(horizons, int(r["horizon_days"])))
-        nb = neighbourhood(cube_lab, a, b, c)
+        nb = neighbourhood(cube_rank, a, b, c, higher_is_better=higher)
         candidates.append({
             "rank": rank, "tp": float(r["tp_frac"]), "sl": float(r["sl_frac"]), "h": int(r["horizon_days"]),
             "sl_min": min(sls), "sl_max": max(sls), "tied": len(sls),
+            "objective_value": _f(r[rank_column], 4),
             "cagr_pct": _f(r["compounded_cagr_pct"], 2),
             "mtm_cagr_pct": _f(cube_mtm[a, b, c], 2) if cube_mtm is not None else None,
             "trades": int(r["trades"]),
@@ -504,16 +565,12 @@ def run_audit(df_price: pd.DataFrame, df_res: pd.DataFrame, out_dir: str, *, sym
             "id": "in_sample",
             "severity": "critical",
             "title": "Selection and evaluation use the same data",
-            "detail": (f"The reported score is the maximum over {int(np.isfinite(cube_lab).sum()):,} "
-                       f"parameter combinations evaluated on the same {n_bars} bars. No holdout or walk-forward "
-                       "is applied inside the optimizer."),
-        },
-        {
-            "id": "config_ignored",
-            "severity": "high",
-            "title": "Configured search settings are not passed to the optimizer",
-            "detail": ("Only symbol/start/end reach 7.2.py; TP/SL ranges, grid steps, fee, min trades and "
-                       "objective from the form are stored but the script's built-in defaults are used."),
+            "detail": (
+                f"The selected cell is the {'maximum' if higher else 'minimum'} of "
+                f"{int(np.isfinite(cube_rank).sum()):,} eligible combinations from {len(df_res):,} simulated cells, "
+                f"on the same {n_bars} research bars. The diagnostic walk-forward split does not replace that cell. "
+                "A reserved evaluation period, when one was constructed, is not part of this ranking."
+            ),
         },
         {
             "id": "win_rate_definition",
@@ -525,16 +582,18 @@ def run_audit(df_price: pd.DataFrame, df_res: pd.DataFrame, out_dir: str, *, sym
         {
             "id": "drawdown_realized_only",
             "severity": "medium",
-            "title": "Drawdown ignores open positions; metrics.json drawdown is always 0",
-            "detail": ("max_drawdown_pct is measured on realized linear P/L only. export_metrics_json "
-                       "computes min(0, max(-100, dd)) on a positive number, so metrics.json always reports 0."),
+            "title": "Drawdown is realised linear equity, not marked portfolio equity",
+            "detail": (
+                "max_drawdown is the deepest drop of realised linear label-payoff equity, stored as a positive fraction. "
+                "Open positions are not marked, and this is not a compounded mark-to-market drawdown."
+            ),
         },
         {
             "id": "gap_fills",
             "severity": "low",
             "title": "Gaps through TP/SL fill at the level",
-            "detail": ("For horizons above one day, a bar that opens beyond SL is filled at the SL level rather "
-                       "than at the open. Not relevant for a 1-day horizon."),
+            "detail": ("For horizons above one bar, a bar that opens beyond the stop is filled at the stop level rather "
+                       "than at the open. Not relevant for a one-bar horizon."),
         },
         {
             "id": "short_window",
@@ -543,6 +602,16 @@ def run_audit(df_price: pd.DataFrame, df_res: pd.DataFrame, out_dir: str, *, sym
             "detail": f"The window covers {years:.2f} years; CAGR extrapolates compounding over that span.",
         },
     ]
+    if spec is None or not spec.applied:
+        defects.insert(2, {
+            "id": "config_ignored",
+            "severity": "high",
+            "title": "Configured search settings were not passed to the optimizer",
+            "detail": (
+                "This artifact used the fixed daily grid. Take-profit, stop-loss, horizon, fee, minimum trades and "
+                "the objective menu were not applied. No minimum-trade filter was used."
+            ),
+        })
 
     region = classify_region(nb_lab)
     oos_ok = bool(wf.get("available") and wf["test"]["mark_to_market_return_pct"] is not None
@@ -555,8 +624,25 @@ def run_audit(df_price: pd.DataFrame, df_res: pd.DataFrame, out_dir: str, *, sym
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "symbol": symbol, "start": start, "end": end,
         "bars": n_bars, "years": _f(years, 3),
-        "objective": {"key": "compounded_cagr_pct",
-                      "label": "Compounded CAGR of the label-payoff simulation (single objective)"},
+        "outcome": "selected",
+        "engine_version": None if spec is None or not spec.applied else spec.engine_version,
+        "objective": (
+            spec.objective_public() if spec is not None and spec.applied else {
+                "key": "compounded_cagr_pct",
+                "menu_key": "max_cagr",
+                "label": "Compounded CAGR of the label-payoff simulation (single objective)",
+                "direction": "descending",
+                "unit": "percent",
+                "kind": "cagr",
+                "definition": "Legacy ranking. No minimum-trade filter was applied.",
+            }
+        ),
+        "eligibility": None if spec is None else spec.ranking_record()["eligibility"],
+        "counts": {
+            "simulated": int(len(df_res)),
+            "finite": int(np.isfinite(df_res[rank_column].to_numpy(dtype=float)).sum()),
+            "eligible": int(np.isfinite(cube_rank).sum()),
+        },
         "evaluation": "in_sample",
         "payoff_model": {
             "name": "label_payoff",
@@ -568,7 +654,9 @@ def run_audit(df_price: pd.DataFrame, df_res: pd.DataFrame, out_dir: str, *, sym
         },
         "best": {
             "tp": tp, "sl": sl, "h": h,
-            "cagr_pct": _f(best_val, 2),
+            "cagr_pct": _f(best["compounded_cagr_pct"], 2),
+            "objective_value": _f(best_val, 4),
+            "tie_break": None if spec is None or not spec.applied else spec.ranking_record()["tie_break"],
             "total_return_pct": _f(best["compounded_return_pct"], 2),
             "linear_pl_per_year_pct": _f(best["pnl_linear_per_year_pct"], 2),
             "trades_counted": int(best["trades"]),
@@ -604,7 +692,7 @@ def run_audit(df_price: pd.DataFrame, df_res: pd.DataFrame, out_dir: str, *, sym
             "label_model": nb_lab,
             "mark_to_market": nb_mtm,
             "cells_within_10pct_of_best": near_best,
-            "grid_cells": int(np.isfinite(cube_lab).sum()),
+            "grid_cells": int(np.isfinite(cube_rank).sum()),
         },
         "walk_forward": wf,
         "configuration": configured_vs_applied(config or {}, engine),
@@ -629,10 +717,19 @@ def run_audit(df_price: pd.DataFrame, df_res: pd.DataFrame, out_dir: str, *, sym
         "horizons": [int(x) for x in horizons],
         "label_model": [[[_f(cube_lab[a, b, c], 1) for a in range(len(tp_values))]
                          for b in range(len(sl_values))] for c in range(len(horizons))],
+        "objective_model": [[[_f(cube_rank[a, b, c], 4) for a in range(len(tp_values))]
+                             for b in range(len(sl_values))] for c in range(len(horizons))],
         "mark_to_market": ([[[_f(cube_mtm[a, b, c], 1) for a in range(len(tp_values))]
                              for b in range(len(sl_values))] for c in range(len(horizons))]
                            if cube_mtm is not None else None),
         "best": {"tp": tp, "sl": sl, "h": h},
+        "score": None if spec is None or not spec.applied else {
+            "label": spec.short,
+            "unit": spec.unit,
+            "kind": spec.kind,
+            "lower_is_better": not spec.higher_is_better,
+            "definition": spec.definition,
+        },
     }
 
     with open(os.path.join(out_dir, "optimizer_audit.json"), "w") as f:
@@ -640,6 +737,84 @@ def run_audit(df_price: pd.DataFrame, df_res: pd.DataFrame, out_dir: str, *, sym
     with open(os.path.join(out_dir, "optimizer_surface.json"), "w") as f:
         json.dump(surface, f, separators=(",", ":"))
     log("audit: written optimizer_audit.json, optimizer_surface.json")
+    return audit
+
+
+def _audit_no_eligible(df_price, df_res, out_dir, *, symbol, start, end, engine, config, log) -> dict:
+    """A completed search in which every cell failed the objective or the trade minimum."""
+    spec = getattr(engine, "_ACTIVE", None)
+    tp_values = np.sort(df_res["tp_frac"].unique())
+    sl_values = np.sort(df_res["sl_frac"].unique())
+    horizons = np.sort(df_res["horizon_days"].unique()).astype(int)
+    cube_lab = _cube(df_res, "compounded_cagr_pct", tp_values, sl_values, horizons)
+    counts = spec.counts(df_res) if spec is not None else {
+        "requested": int(len(df_res)), "simulated": int(len(df_res)),
+        "finite": int(np.isfinite(cube_lab).sum()), "eligible": 0,
+    }
+    log("audit: no eligible configuration")
+    audit = {
+        "version": AUDIT_VERSION,
+        "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "symbol": symbol, "start": start, "end": end,
+        "bars": int(len(df_price)), "years": None,
+        "outcome": "no_eligible",
+        "engine_version": None if spec is None else spec.engine_version,
+        "objective": spec.objective_public() if spec is not None else {"key": "compounded_cagr_pct", "label": "Compounded CAGR"},
+        "eligibility": None if spec is None else spec.ranking_record()["eligibility"],
+        "counts": counts,
+        "evaluation": "in_sample",
+        "payoff_model": {
+            "name": "label_payoff",
+            "entry": "Open of each bar, one new position per bar",
+            "sizing": "1/h of equity per position (parallel positions)",
+            "exits": "TP / SL at level; ambiguous same-bar resolved SL first",
+            "expiry": "Booked at 0% (cost only)",
+            "costs_round_trip_pct": _f(float(engine.TOTAL_COST_FRAC) * 100, 3),
+        },
+        "best": None,
+        "exits": {"tp_hits": 0, "sl_hits": 0, "expiries": 0, "expiry_mean_move_pct": None, "expiry_negative_share": None},
+        "mark_to_market": {
+            "description": "Not computed. No cell was eligible, so there is no selected configuration to revalue.",
+            "cagr_pct": None, "total_return_pct": None, "max_dd_marked_pct": None, "label_max_dd_marked_pct": None,
+            "best_under_mtm": None, "grid_available": False,
+        },
+        "asset": {"total_return_pct": None, "cagr_pct": None},
+        "robustness": {"region": "unknown", "label_model": None, "mark_to_market": None, "cells_within_10pct_of_best": None, "grid_cells": 0},
+        "walk_forward": {"available": False, "reason": "No eligible configuration on the research bars. The minimum was not relaxed."},
+        "configuration": configured_vs_applied(config or {}, engine),
+        "defects": [{
+            "id": "no_eligible",
+            "severity": "high",
+            "title": "No configuration met the ranking rule",
+            "detail": (
+                f"{counts['simulated']:,} cells were simulated and {counts['finite']:,} had a finite objective. "
+                f"None had a finite objective and at least {None if spec is None else spec.min_trades} counted trades. "
+                "Counted trades are take-profit and stop exits. Expiries are not counted. The threshold was not relaxed."
+            ),
+        }],
+        "candidates": [],
+        "verdict": {"evidence": "insufficient", "recommend": False, "out_of_sample_beats_buy_and_hold": False},
+        "series": {"dates": [], "label_model_pct": [], "mark_to_market_pct": [], "asset_pct": []},
+    }
+    surface = {
+        "tp_values": [float(x) for x in tp_values],
+        "sl_values": [float(x) for x in sl_values],
+        "horizons": [int(x) for x in horizons],
+        "label_model": [[[_f(cube_lab[a, b, c], 1) for a in range(len(tp_values))]
+                         for b in range(len(sl_values))] for c in range(len(horizons))],
+        "objective_model": [[[None for _a in tp_values] for _b in sl_values] for _c in horizons],
+        "mark_to_market": None,
+        "best": None,
+        "score": None if spec is None else {
+            "label": spec.short, "unit": spec.unit, "kind": spec.kind,
+            "lower_is_better": not spec.higher_is_better, "definition": spec.definition,
+        },
+    }
+    with open(os.path.join(out_dir, "optimizer_audit.json"), "w") as f:
+        json.dump(audit, f, separators=(",", ":"))
+    with open(os.path.join(out_dir, "optimizer_surface.json"), "w") as f:
+        json.dump(surface, f, separators=(",", ":"))
+    log("audit: written no-eligible optimizer_audit.json")
     return audit
 
 

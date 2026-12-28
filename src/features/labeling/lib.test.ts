@@ -17,6 +17,7 @@ import {
   signedLogTicks,
   surfaceFromAudit,
   surfaceFromHeatmaps,
+  LEGACY_SCORE,
   type Audit,
   type Grid2,
 } from "./lib";
@@ -212,8 +213,10 @@ const tiny: Surface = {
       [11, 12],
     ],
   ],
+  cagr: null,
   mtm: null,
   best: { tp: 0.02, sl: 0.03, h: 5 },
+  score: LEGACY_SCORE,
   source: "audit",
 };
 

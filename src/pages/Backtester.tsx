@@ -9,20 +9,41 @@ import {
   XCircle,
   Loader2,
   RefreshCw,
+  FolderOpen,
+  ArrowRight,
 } from "lucide-react";
 import { useRunsStore } from "@/state/runsStore";
 import { scopedPath } from "@/features/research/pilotRoutes";
-import { confirmRun, chargeRunCredits } from "@/state/creditsStore";
+import {
+  confirmRun,
+  chargeRunCredits,
+  resolveRunStartAccepted,
+  resolveRunStartConflict,
+  resolveRunStartRejected,
+} from "@/state/creditsStore";
+import {
+  duplicateSubmissionRunId,
+  isDuplicateSubmission,
+  isOperationPayloadMismatch,
+  operationConflictFromError,
+  OperationConflictNotice,
+  SubmissionUncertainty,
+  type OperationConflictState,
+} from "@/features/reliability";
 import { RunCost, RunCostHint } from "@/components/RunCostHint";
 import {
+  ApiError,
   realtimeBacktesterApi,
   testDataGeneratorApi,
   internalModelsApi,
   datasetsApi,
+  reviewApi,
   getTrainerModelMetadata,
   getUploadedModelMetadata,
   type InternalModel,
   type DatasetListItem,
+  type ExperimentFolder,
+  type ExperimentAssignmentOutcome,
   type BacktestStatusResponse,
   type BacktestDatasetCapabilities,
   type BacktestRunRequest,
@@ -30,23 +51,58 @@ import {
   type TestDataGeneratorResultResponse,
   type GlobalRun,
   type ModelTrainingMetadata,
+  type ReviewDataset,
+  type ReviewOverviewResponse,
 } from "@/lib/api";
 import { candidatesLast, lifecycleSuffix } from "@/lib/modelLifecycle";
+import {
+  describePortfolioPolicyInteraction,
+  POSITION_POLICY_MULTIPLE,
+  POSITION_POLICY_OPTIONS,
+  POSITION_POLICY_SINGLE,
+  positionPolicyLabel,
+  type PositionPolicy,
+} from "@/features/backtest/positionPolicy";
 import ModelUploader from "@/components/ModelUploader";
 import DatasetUploader from "@/components/DatasetUploader";
 import TestDataGeneratorModal from "@/components/TestDataGeneratorModal";
-import RecentRunsBlock from "@/components/RecentRunsBlock";
+import RecentBacktestsPanel from "@/features/backtest/components/RecentBacktestsPanel";
 import StepSection from "@/components/generator/StepSection";
 import { CheckList, Field, FieldGroup, Note, Segmented, StepGrid, ToolIntro, toolUI, type CheckItem } from "@/components/workspace/ToolUI";
-import { datasetListLabel, modelListLabel } from "@/features/review/lib/naming";
+import { datasetListLabel, datasetName, modelListLabel } from "@/features/review/lib/naming";
+import {
+  datasetRelatedToModel,
+  experimentMemberDatasets,
+  experimentMemberModels,
+  findInternalModel,
+  LazyResearchArtifactPicker,
+  modelCompatibleWithDataset,
+  pickBySelectionPriority,
+  resolveInternalModel,
+} from "@/features/research";
 import { ExperimentSelector } from "@/features/review/components/ExperimentSelector";
-import { modelTestCompatibility } from "@/features/backtest/compatibility";
+import { ExperimentContextBar, rememberRunExperimentOrigin, withExperimentDestination } from "@/features/research/laboratory";
+import {
+  evaluateModelDatasetCompatibility,
+  fromBackendCompatibility,
+} from "@/features/backtest/compatibility";
+import { resolveModelRequirements } from "@/features/backtest/modelRequirements";
+import { SelectedModelCard } from "@/features/backtest/components/SelectedModelCard";
+import { SelectedDatasetCard } from "@/features/backtest/components/SelectedDatasetCard";
 import { NumericInput } from "@/components/forms/NumericInput";
 import { PeriodCompare } from "@/features/backtest/pilot/PeriodCompare";
+import { ExperimentAssign } from "@/features/review/components/ExperimentAssign";
 import { ConfigSide, configGridClass, configMainClass, useConfigViewport } from "@/features/workspace/layout";
 import { BacktestAssistance, configAssistance } from "@/features/backtest/pilot/backtestAssistance";
-import { useWorkflowPage } from "@/features/workflow/provider";
+import { useConfigurationGuidance } from "@/features/workflow/guidance/controller";
+import { FixtureMonitor, usePreviewOffer, useTerminalPreview } from "@/features/workflow/guidance/preview";
+import { periodFacts, type Guidance } from "@/features/workflow/guidance/logic";
+import { observePeriods } from "@/features/workflow/evidence";
 import { WorkflowCue } from "@/features/workflow/navigator";
+import { ResultObservation } from "@/features/workflow/observation";
+import { useWorkflowPage } from "@/features/workflow/provider";
+import { refreshOverview } from "@/features/workflow/overviewCache";
+import { useAuth } from "@/context/AuthContext";
 
 type SourceMode = "library" | "upload";
 
@@ -121,6 +177,8 @@ interface BacktesterConfig {
   thresholdMode: "fixed" | "validation";
   maxExposurePct: number;
   maxConcurrentPositions: number;
+  positionPolicy: PositionPolicy;
+  maxPositionsPerSymbol: number | null;
 }
 
 function formatRunStamp(ts: number): string {
@@ -138,7 +196,8 @@ function runLabel(run: GlobalRun, names?: Map<string, string>): string {
 export default function Backtester({ pilot = false }: { pilot?: boolean }) {
   useConfigViewport(pilot);
   const navigate = useNavigate();
-  const [searchParams] = useSearchParams();
+  const { user } = useAuth();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { registerRun } = useRunsStore();
   const runsById = useRunsStore((s) => s.runsById);
   const [experimentFolderId, setExperimentFolderId] = useState(() => searchParams.get("experiment") || "");
@@ -146,6 +205,8 @@ export default function Backtester({ pilot = false }: { pilot?: boolean }) {
   const [uploadedModel, setUploadedModel] = useState<UploadedModel | null>(null);
   const [internalModels, setInternalModels] = useState<InternalModel[]>([]);
   const [selectedInternalModel, setSelectedInternalModel] = useState<InternalModel | null>(null);
+  const [modelLibraryOpen, setModelLibraryOpen] = useState(false);
+  const [datasetLibraryOpen, setDatasetLibraryOpen] = useState(false);
   const [activityTrainerRunId, setActivityTrainerRunId] = useState("");
   const [activityTestdataRunId, setActivityTestdataRunId] = useState("");
   /** Optional research checkpoint epoch from a Scientific Research Mode trainer run. */
@@ -162,12 +223,6 @@ export default function Backtester({ pilot = false }: { pilot?: boolean }) {
   const [paramsSourceKey, setParamsSourceKey] = useState("");
   const [paramsSourceLabel, setParamsSourceLabel] = useState<string | null>(null);
   const [paramsSourceError, setParamsSourceError] = useState<string | null>(null);
-  const [currentRunId, setCurrentRunId] = useState<string | null>(null);
-  const [runStatus, setRunStatus] = useState<BacktestStatusResponse | null>(null);
-  const [runLogs, setRunLogs] = useState<string>("");
-  const [pollingInterval, setPollingInterval] = useState<NodeJS.Timeout | null>(null);
-  const pollingTokenRef = useRef(0);
-  const logsEndRef = useRef<HTMLDivElement>(null);
   const [uploadedDataset, setUploadedDataset] = useState<UploadedDataset | null>(null);
   /** Tracks whether the active dataset came from a local ZIP upload (keeps the uploader chip). */
   const [datasetFromUpload, setDatasetFromUpload] = useState(false);
@@ -183,11 +238,6 @@ export default function Backtester({ pilot = false }: { pilot?: boolean }) {
     key: testDataRunId ?? undefined,
     done: !!testDataResult,
     active: !!testDataRunId && !testDataResult,
-  });
-  const backtestShown = useSmoothProgress(runStatus?.progress ?? 0, {
-    key: currentRunId ?? undefined,
-    done: runStatus?.status === "succeeded",
-    active: runStatus?.status === "running",
   });
   const [testDataError, setTestDataError] = useState<string | null>(null);
 
@@ -205,12 +255,64 @@ export default function Backtester({ pilot = false }: { pilot?: boolean }) {
     thresholdMode: "validation",
     maxExposurePct: 100,
     maxConcurrentPositions: 10,
+    positionPolicy: POSITION_POLICY_SINGLE,
+    maxPositionsPerSymbol: null,
   });
 
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const submitInFlightRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
-  const [datasetCaps, setDatasetCaps] = useState<BacktestDatasetCapabilities | null>(null);
-  const [datasetCapsError, setDatasetCapsError] = useState<string | null>(null);
+  const [operationConflict, setOperationConflict] = useState<OperationConflictState | null>(null);
+  const [datasetCapsState, setDatasetCapsState] = useState<
+    | { status: "idle"; key: null; caps: null; error: null; errorStatus: null }
+    | { status: "loading"; key: string; caps: null; error: null; errorStatus: null }
+    | { status: "ready"; key: string; caps: BacktestDatasetCapabilities; error: null; errorStatus: null }
+    | { status: "error"; key: string; caps: null; error: string; errorStatus: number | null }
+  >({ status: "idle", key: null, caps: null, error: null, errorStatus: null });
+  const capsRequestIdRef = useRef(0);
+  const datasetsRef = useRef<DatasetListItem[]>(datasets);
+  datasetsRef.current = datasets;
+  const handledTestDataRunRef = useRef<string | null>(null);
+  const [metadataRetryNonce, setMetadataRetryNonce] = useState(0);
+  const [capsRetryNonce, setCapsRetryNonce] = useState(0);
+  const [testDataAssignmentWarning, setTestDataAssignmentWarning] = useState<string | null>(null);
+  const [experimentFolders, setExperimentFolders] = useState<ExperimentFolder[]>([]);
+  const [overview, setOverview] = useState<ReviewOverviewResponse | null>(null);
+  const reviewAnchorRef = useRef<HTMLDivElement>(null);
+  const establishedModelRef = useRef(false);
+  const establishedDatasetRef = useRef(false);
+  const inheritedConfigRef = useRef(false);
+  const inheritLoadedRef = useRef(false);
+  const fromBacktestId = searchParams.get("fromBacktest");
+
+  useEffect(() => {
+    let live = true;
+    reviewApi
+      .listExperiments()
+      .then((r) => {
+        if (live) setExperimentFolders((r.experiments ?? []).filter((e) => !e.archived));
+      })
+      .catch(() => {
+        /* best-effort experiment name resolution */
+      });
+    reviewApi
+      .getOverview()
+      .then((record) => {
+        if (live) setOverview(record);
+      })
+      .catch(() => {
+        /* membership is used only for unambiguous preselection */
+      });
+    return () => {
+      live = false;
+    };
+  }, []);
+
+  const experimentNameById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const f of experimentFolders) map.set(f.id, f.name);
+    return map;
+  }, [experimentFolders]);
 
   const fieldClass = toolUI.field;
 
@@ -254,16 +356,54 @@ export default function Backtester({ pilot = false }: { pilot?: boolean }) {
     void loadDatasets();
   }, [loadDatasets]);
 
+  const syncDatasetQueryParam = useCallback(
+    (nextDatasetId: string) => {
+      setSearchParams(
+        (prev) => {
+          const cur = prev.get("datasetId") ?? "";
+          if (cur === nextDatasetId) return prev;
+          const next = new URLSearchParams(prev);
+          if (nextDatasetId) next.set("datasetId", nextDatasetId);
+          else next.delete("datasetId");
+          return next;
+        },
+        { replace: true },
+      );
+    },
+    [setSearchParams],
+  );
+
   const applyDatasetSelection = useCallback(
-    (datasetId: string, extras?: { total_images?: number; example_filenames?: string[] }) => {
+    (
+      datasetId: string,
+      extras?: {
+        total_images?: number;
+        example_filenames?: string[];
+        preserveTestDataBanner?: boolean;
+      },
+    ) => {
+      // Replacing or clearing a dataset invalidates stale upload state and prior test-data run UI.
+      // Never wipe datasetCaps directly without triggering the readiness effect; bump capsRetryNonce below
+      // so even re-selecting the same dataset re-evaluates cleanly and never strands in a pending state.
+      setError(null);
+      if (!extras?.preserveTestDataBanner) {
+        setTestDataRunId(null);
+        setTestDataResult(null);
+        setTestDataStatus(null);
+        setTestDataError(null);
+        setShowTestDataBanner(false);
+        setTestDataAssignmentWarning(null);
+        setActivityTestdataRunId("");
+      }
       if (!datasetId) {
         setUploadedDataset(null);
         setPickedDatasetId("");
         setDatasetFromUpload(false);
         setConfig((prev) => ({ ...prev, datasetId: undefined }));
+        syncDatasetQueryParam("");
         return;
       }
-      const row = datasets.find((d) => d.dataset_id === datasetId);
+      const row = datasetsRef.current.find((d) => d.dataset_id === datasetId);
       setPickedDatasetId(datasetId);
       setDatasetFromUpload(false);
       setUploadedDataset({
@@ -276,14 +416,18 @@ export default function Backtester({ pilot = false }: { pilot?: boolean }) {
         },
       });
       setConfig((prev) => ({ ...prev, datasetId }));
+      setCapsRetryNonce((n) => n + 1);
+      syncDatasetQueryParam(datasetId);
     },
-    [datasets],
+    [syncDatasetQueryParam],
   );
 
   const applyDatasetAsTestSet = useCallback(
-    (result: TestDataGeneratorResultResponse) => {
+    (result: TestDataGeneratorResultResponse, preserveTestDataBanner = true) => {
+      establishedDatasetRef.current = true;
       applyDatasetSelection(result.dataset_id, {
         total_images: result.summary?.total_images ?? 0,
+        preserveTestDataBanner,
       });
       void loadDatasets();
     },
@@ -303,7 +447,9 @@ export default function Backtester({ pilot = false }: { pilot?: boolean }) {
         if (cancelled) return;
         setInternalModels(candidatesLast(models.filter((m) => !m.archived)));
         const wantedRun = searchParams.get("modelRunId");
-        const wantedModel = searchParams.get("modelId");
+        // `model` is an experiment-maturity alias; prefer explicit modelId / modelRunId.
+        const wantedModel = searchParams.get("modelId") || searchParams.get("model");
+        if (wantedRun || wantedModel) establishedModelRef.current = true;
         const wantedResearchEpoch = searchParams.get("researchEpoch");
         const wantedResearchCriterion = searchParams.get("researchCriterion");
         if (wantedResearchEpoch && Number.isFinite(Number(wantedResearchEpoch))) {
@@ -332,7 +478,7 @@ export default function Backtester({ pilot = false }: { pilot?: boolean }) {
             setActivityTrainerRunId(wantedRun);
           }
         } else if (wantedModel) {
-          const match = models.find((m) => m.model_id === wantedModel);
+          const match = findInternalModel(models, wantedModel);
           if (match) {
             setSourceMode("library");
             setSelectedInternalModel(match);
@@ -349,106 +495,252 @@ export default function Backtester({ pilot = false }: { pilot?: boolean }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Deep-link datasetId once the registry is available
+  const deepLinkedDatasetRef = useRef<string | null>(null);
+  // Deep-link datasetId once on initial arrival (never snaps back after user replaces dataset)
   useEffect(() => {
     const wanted = searchParams.get("datasetId");
     if (!wanted || datasets.length === 0) return;
-    if (pickedDatasetId === wanted) return;
-    applyDatasetSelection(wanted);
+    establishedDatasetRef.current = true;
+    if (deepLinkedDatasetRef.current === wanted) return;
+    deepLinkedDatasetRef.current = wanted;
+    if (pickedDatasetId !== wanted) {
+      applyDatasetSelection(wanted);
+    }
   }, [searchParams, datasets, pickedDatasetId, applyDatasetSelection]);
+
+  const inheritedStatusRef = useRef<BacktestStatusResponse | null>(null);
+  useEffect(() => {
+    if (!fromBacktestId) return;
+    let cancelled = false;
+    const applyInherited = (status: BacktestStatusResponse) => {
+      const cfg = (status.config ?? {}) as Record<string, unknown>;
+      const trainerRun = typeof cfg.trainer_run_id === "string" ? cfg.trainer_run_id : null;
+      const modelId = typeof cfg.model_id === "string" ? cfg.model_id : null;
+      const datasetId =
+        (typeof cfg.dataset_id === "string" && cfg.dataset_id) || status.dataset_meta?.dataset_id || null;
+      if (trainerRun || modelId) {
+        establishedModelRef.current = true;
+        const match = findInternalModel(internalModels, trainerRun || modelId);
+        if (match) {
+          setSourceMode("library");
+          setSelectedInternalModel((cur) =>
+            !cur || cur.metadata_available === false || cur.model_id === match.model_id || cur.training_run_id === match.training_run_id
+              ? match
+              : cur,
+          );
+          setUploadedModel(null);
+        } else if (trainerRun && internalModels.length === 0) {
+          setSourceMode("library");
+          setSelectedInternalModel((cur) =>
+            cur ?? {
+              model_id: trainerRun,
+              kind: "trained",
+              training_run_id: trainerRun,
+              name: `Trainer run ${trainerRun.slice(-8)}`,
+              metadata_available: false,
+            },
+          );
+          setUploadedModel(null);
+        }
+      }
+      if (datasetId && datasets.some((d) => d.dataset_id === datasetId)) {
+        establishedDatasetRef.current = true;
+        if (pickedDatasetId !== datasetId) applyDatasetSelection(datasetId);
+      }
+      if (!inheritLoadedRef.current) {
+        inheritLoadedRef.current = true;
+        inheritedConfigRef.current = true;
+        setConfig((prev) => ({
+          ...prev,
+          ...(typeof cfg.confidence_threshold === "number" ? { confidenceThreshold: cfg.confidence_threshold } : {}),
+          ...(typeof cfg.tp_pct === "number" ? { tpPct: cfg.tp_pct } : {}),
+          ...(typeof cfg.sl_pct === "number" ? { slPct: cfg.sl_pct } : {}),
+          ...(typeof cfg.img_size === "number" ? { imgSize: cfg.img_size } : {}),
+          ...(typeof cfg.starting_capital === "number" ? { startingCapital: cfg.starting_capital } : {}),
+          ...(typeof cfg.position_size_pct === "number" ? { positionSizePct: cfg.position_size_pct } : {}),
+          ...(typeof cfg.commission_pct === "number" ? { commissionPct: cfg.commission_pct } : {}),
+          ...(typeof cfg.slippage_pct === "number" ? { slippagePct: cfg.slippage_pct } : {}),
+          ...(typeof cfg.max_drawdown_pct === "number" ? { maxDrawdownPct: cfg.max_drawdown_pct } : {}),
+          ...(cfg.threshold_mode === "fixed" || cfg.threshold_mode === "validation"
+            ? { thresholdMode: cfg.threshold_mode }
+            : {}),
+          ...(typeof cfg.max_exposure_pct === "number" ? { maxExposurePct: cfg.max_exposure_pct } : {}),
+          ...(typeof cfg.max_concurrent_positions === "number"
+            ? { maxConcurrentPositions: cfg.max_concurrent_positions }
+            : {}),
+        }));
+      }
+    };
+    if (inheritedStatusRef.current) {
+      applyInherited(inheritedStatusRef.current);
+      return;
+    }
+    void realtimeBacktesterApi
+      .getStatus(fromBacktestId)
+      .then((status) => {
+        if (cancelled) return;
+        inheritedStatusRef.current = status;
+        applyInherited(status);
+      })
+      .catch(() => {
+        inheritLoadedRef.current = true;
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [fromBacktestId, internalModels, datasets, pickedDatasetId, applyDatasetSelection]);
+
+  useEffect(() => {
+    if (fromBacktestId && !inheritLoadedRef.current) return;
+    if (internalModels.length === 0 && datasets.length === 0) return;
+    const overviewDatasets = overview?.datasets ?? [];
+    const overviewModels = overview?.models ?? [];
+    const currentDataset =
+      datasets.find((d) => d.dataset_id === pickedDatasetId) ??
+      datasets.find((d) => d.dataset_id === searchParams.get("datasetId")) ??
+      null;
+    const currentReviewDataset: ReviewDataset | undefined = currentDataset
+      ? overviewDatasets.find((d) => d.dataset_id === currentDataset.dataset_id || d.id === currentDataset.dataset_id)
+      : undefined;
+
+    if (!establishedModelRef.current && !selectedInternalModel && !uploadedModel) {
+      const relatedLineage = currentReviewDataset
+        ? internalModels.filter((m) => datasetRelatedToModel(currentReviewDataset, m))
+        : [];
+      const experiment = experimentMemberModels(internalModels, overviewModels, experimentFolderId).filter((m) =>
+        currentDataset ? modelCompatibleWithDataset(m, currentDataset) : true,
+      );
+      const library = currentDataset
+        ? internalModels.filter((m) => modelCompatibleWithDataset(m, currentDataset))
+        : [];
+      const pick = pickBySelectionPriority({
+        related: relatedLineage,
+        experiment,
+        library,
+      });
+      if (pick) {
+        setSourceMode("library");
+        setSelectedInternalModel(pick.item);
+        setUploadedModel(null);
+        establishedModelRef.current = true;
+      }
+    }
+
+    if (!establishedDatasetRef.current && !pickedDatasetId && !uploadedDataset && selectedInternalModel) {
+      const testDatasets = datasets.filter((d) => d.kind === "test" && !d.archived);
+      const related = testDatasets.filter((d) => {
+        const review = overviewDatasets.find((row) => row.dataset_id === d.dataset_id || row.id === d.dataset_id);
+        return review ? datasetRelatedToModel(review, selectedInternalModel) : false;
+      });
+      const experiment = experimentMemberDatasets(testDatasets, experimentFolderId, "test").filter((d) =>
+        modelCompatibleWithDataset(selectedInternalModel, d),
+      );
+      const library = testDatasets.filter((d) => modelCompatibleWithDataset(selectedInternalModel, d));
+      const pick = pickBySelectionPriority({ related, experiment, library });
+      if (pick) {
+        establishedDatasetRef.current = true;
+        applyDatasetSelection(pick.item.dataset_id);
+      }
+    }
+  }, [
+    fromBacktestId,
+    internalModels,
+    datasets,
+    overview,
+    experimentFolderId,
+    pickedDatasetId,
+    selectedInternalModel,
+    uploadedModel,
+    uploadedDataset,
+    searchParams,
+    applyDatasetSelection,
+  ]);
 
   useEffect(() => {
     const q = searchParams.get("runId");
     if (!q) return;
-    const run = useRunsStore.getState().runsById[q];
-    if (run?.tool === "backtester" && (run.status === "running" || run.status === "queued")) {
-      setCurrentRunId(q);
+    const run = runsById[q];
+    if (run?.tool === "backtester") {
+      // Redirect legacy ?runId= links directly to the canonical persistent run session.
+      navigate(
+        scopedPath(pilot, withExperimentDestination(`/tools/backtester/runs/${encodeURIComponent(q)}`, experimentFolderId)),
+        { replace: true },
+      );
+      return;
     }
     if (run?.tool === "testdata") {
       setTestDataRunId(q);
       setActivityTestdataRunId(q);
     }
-  }, [searchParams]);
+  }, [searchParams, runsById, navigate, pilot, experimentFolderId]);
 
-  useEffect(() => {
-    if (logsEndRef.current) {
-      logsEndRef.current.scrollIntoView({ behavior: "smooth" });
-    }
-  }, [runLogs]);
+const DEFAULT_MODEL_DERIVED_CONFIG = {
+  confidenceThreshold: 0.5,
+  tpPct: 2.0,
+  slPct: 2.0,
+  imgSize: 224,
+  commissionPct: 0.1,
+  slippagePct: 0.05,
+} as const;
 
-  useEffect(() => {
-    if (!currentRunId) return;
-
-    let interval: ReturnType<typeof setInterval> | null = null;
-    let failures = 0;
-    const pollStatus = async () => {
-      try {
-        const status = await realtimeBacktesterApi.getStatus(currentRunId);
-        failures = 0;
-        setRunStatus(status);
-        setRunLogs(status.log_tail);
-        useRunsStore.getState().updateRun(currentRunId, {
-          status: status.status === "interrupted" || status.status === "cancelled" ? "failed" : status.status,
-          progress: status.progress,
-          stage: status.status || "running",
-          message: status.message || "Running",
-        });
-
-        const terminal = status.terminal ?? ["succeeded", "failed", "cancelled", "interrupted"].includes(status.status);
-        if (terminal && interval) clearInterval(interval);
-        if (status.status === "succeeded") {
-          navigate(scopedPath(pilot, `/tools/backtester/runs/${currentRunId}`));
-        }
-      } catch (err) {
-        console.warn("Backtest status poll failed:", err);
-        failures += 1;
-        if (failures >= 5 && interval) {
-          clearInterval(interval);
-          setError("Lost contact with the server while polling this backtest. Open it from Recent backtests to check its status.");
-        }
-      }
-    };
-
-    void pollStatus();
-    const token = ++pollingTokenRef.current;
-    interval = setInterval(pollStatus, 1000);
-    setPollingInterval(interval);
-
-    return () => {
-      if (interval) clearInterval(interval);
-      if (token === pollingTokenRef.current) {
-        pollingTokenRef.current += 1;
-      }
-    };
-  }, [currentRunId, navigate, pilot]);
-
-  useEffect(() => {
-    return () => {
-      if (pollingInterval) clearInterval(pollingInterval);
-    };
-  }, [pollingInterval]);
+  const resetModelDerivedState = () => {
+    setModelMetadata(null);
+    setMetadataError(null);
+    setParamsSourceKey("");
+    setParamsSourceLabel(null);
+    setParamsSourceError(null);
+    setShowParamsSourcePicker(false);
+    setResearchEpoch(null);
+    setResearchCriterion(null);
+    setTestDataRunId(null);
+    setTestDataResult(null);
+    setTestDataStatus(null);
+    setTestDataError(null);
+    setShowTestDataBanner(false);
+    setTestDataAssignmentWarning(null);
+    handledTestDataRunRef.current = null;
+    setCapsRetryNonce((n) => n + 1);
+  };
 
   const handleModelUploaded = (model: UploadedModel) => {
+    establishedModelRef.current = true;
+    resetModelDerivedState();
     setSourceMode("upload");
     setUploadedModel(model);
     setSelectedInternalModel(null);
     setActivityTrainerRunId("");
-    setConfig((prev) => ({ ...prev, modelId: model.model_id }));
+    setConfig((prev) => ({
+      ...prev,
+      ...DEFAULT_MODEL_DERIVED_CONFIG,
+      modelId: model.model_id,
+    }));
     setError(null);
   };
 
   const handleModelRemoved = () => {
+    resetModelDerivedState();
     setUploadedModel(null);
-    setModelMetadata(null);
-    setConfig((prev) => ({ ...prev, modelId: undefined }));
+    setConfig((prev) => ({
+      ...prev,
+      ...DEFAULT_MODEL_DERIVED_CONFIG,
+      modelId: undefined,
+    }));
   };
 
   const selectInternalModel = (model: InternalModel | null) => {
+    // Immediately invalidate stale inherited metadata, derived config, and compatibility before resolving the new model.
+    establishedModelRef.current = true;
+    inheritedConfigRef.current = false;
+    resetModelDerivedState();
     setSelectedInternalModel(model);
     if (model) {
       setSourceMode("library");
       setUploadedModel(null);
-      setConfig((prev) => ({ ...prev, modelId: undefined }));
+      setConfig((prev) => ({
+        ...prev,
+        ...DEFAULT_MODEL_DERIVED_CONFIG,
+        modelId: undefined,
+      }));
       if (model.kind === "trained" && model.training_run_id) {
         setActivityTrainerRunId(model.training_run_id);
       } else if (model.kind === "trained") {
@@ -456,11 +748,42 @@ export default function Backtester({ pilot = false }: { pilot?: boolean }) {
       } else {
         setActivityTrainerRunId("");
       }
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev);
+          if (model.kind === "trained") {
+            next.set("modelRunId", model.training_run_id || model.model_id);
+            next.delete("modelId");
+          } else {
+            next.set("modelId", model.model_id);
+            next.delete("modelRunId");
+          }
+          return next;
+        },
+        { replace: true },
+      );
+    } else {
+      setActivityTrainerRunId("");
+      setConfig((prev) => ({
+        ...prev,
+        ...DEFAULT_MODEL_DERIVED_CONFIG,
+        modelId: undefined,
+      }));
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev);
+          next.delete("modelRunId");
+          next.delete("modelId");
+          return next;
+        },
+        { replace: true },
+      );
     }
   };
 
   const switchSourceMode = (mode: SourceMode) => {
     if (mode === sourceMode) return;
+    resetModelDerivedState();
     setSourceMode(mode);
     setError(null);
     if (mode === "library") {
@@ -470,20 +793,36 @@ export default function Backtester({ pilot = false }: { pilot?: boolean }) {
         setPickedDatasetId("");
         setDatasetFromUpload(false);
         setActivityTestdataRunId("");
-        setConfig((prev) => ({ ...prev, datasetId: undefined, modelId: undefined }));
+        setConfig((prev) => ({
+          ...prev,
+          ...DEFAULT_MODEL_DERIVED_CONFIG,
+          datasetId: undefined,
+          modelId: undefined,
+        }));
       } else {
-        setConfig((prev) => ({ ...prev, modelId: undefined }));
+        setConfig((prev) => ({
+          ...prev,
+          ...DEFAULT_MODEL_DERIVED_CONFIG,
+          modelId: undefined,
+        }));
       }
     } else {
       setSelectedInternalModel(null);
       setActivityTrainerRunId("");
-      setModelMetadata(null);
-      setMetadataError(null);
       if (!datasetFromUpload) {
         setUploadedDataset(null);
         setPickedDatasetId("");
         setActivityTestdataRunId("");
-        setConfig((prev) => ({ ...prev, datasetId: undefined }));
+        setConfig((prev) => ({
+          ...prev,
+          ...DEFAULT_MODEL_DERIVED_CONFIG,
+          datasetId: undefined,
+        }));
+      } else {
+        setConfig((prev) => ({
+          ...prev,
+          ...DEFAULT_MODEL_DERIVED_CONFIG,
+        }));
       }
     }
   };
@@ -541,7 +880,7 @@ export default function Backtester({ pilot = false }: { pilot?: boolean }) {
         setModelMetadata(meta);
         if (!meta) {
           setMetadataError("No training metadata found for this model.");
-        } else if (sourceMode === "library" && selectedInternalModel?.kind === "trained") {
+        } else if (sourceMode === "library" && selectedInternalModel?.kind === "trained" && !inheritedConfigRef.current) {
           // Prepopulate compatible execution settings from training/research identity; user can still edit.
           applyMetaToConfig(meta);
         }
@@ -556,7 +895,7 @@ export default function Backtester({ pilot = false }: { pilot?: boolean }) {
     return () => {
       cancelled = true;
     };
-  }, [selectedInternalModel, uploadedModel, resolveModelMetadata, sourceMode]);
+  }, [selectedInternalModel, uploadedModel, resolveModelMetadata, sourceMode, metadataRetryNonce]);
 
   const applyMetaToConfig = (meta: ModelTrainingMetadata) => {
     setModelMetadata(meta);
@@ -695,9 +1034,6 @@ export default function Backtester({ pilot = false }: { pilot?: boolean }) {
     }
     const model = internalModels.find((m) => `${m.kind}:${m.model_id}` === value) ?? null;
     selectInternalModel(model);
-    if (model?.kind === "trained" && !uploadedDataset && !pickedDatasetId) {
-      setIsTestDataModalOpen(true);
-    }
   };
 
   const handleActivityTrainerPicked = (runId: string) => {
@@ -715,9 +1051,6 @@ export default function Backtester({ pilot = false }: { pilot?: boolean }) {
         metadata_available: false,
       });
     }
-    if (!uploadedDataset && !pickedDatasetId) {
-      setIsTestDataModalOpen(true);
-    }
   };
 
   const handleDatasetUploaded = (dataset: UploadedDataset) => {
@@ -727,11 +1060,13 @@ export default function Backtester({ pilot = false }: { pilot?: boolean }) {
     setDatasetFromUpload(true);
     setActivityTestdataRunId("");
     setConfig((prev) => ({ ...prev, datasetId: dataset.dataset_id }));
+    setCapsRetryNonce((n) => n + 1);
     setError(null);
     void loadDatasets();
   };
 
   const handleDatasetRemoved = () => {
+    establishedDatasetRef.current = true;
     setUploadedDataset(null);
     setPickedDatasetId("");
     setDatasetFromUpload(false);
@@ -739,6 +1074,7 @@ export default function Backtester({ pilot = false }: { pilot?: boolean }) {
     setConfig((prev) => ({ ...prev, datasetId: undefined }));
   };
   const handleDatasetPicked = (datasetId: string) => {
+    establishedDatasetRef.current = true;
     setActivityTestdataRunId("");
     applyDatasetSelection(datasetId);
   };
@@ -760,17 +1096,56 @@ export default function Backtester({ pilot = false }: { pilot?: boolean }) {
     }
   };
 
-  const handleTestDataGenerationStarted = (runId: string) => {
+  const handleTestDataGenerationStarted = (
+    runId: string,
+    meta?: { experimentAssignment?: ExperimentAssignmentOutcome | null },
+  ) => {
     setTestDataRunId(runId);
     setTestDataResult(null);
     setTestDataStatus(null);
     setTestDataError(null);
+    setTestDataAssignmentWarning(
+      meta?.experimentAssignment?.status === "failed"
+        ? meta.experimentAssignment.message ||
+          "Test dataset generation started, but experiment folder linking failed. You can link it after completion."
+        : null,
+    );
     setTestDataBannerMessage("Generating test dataset…");
     setShowTestDataBanner(true);
+    setSearchParams(
+      (prev) => {
+        const next = new URLSearchParams(prev);
+        next.set("runId", runId);
+        return next;
+      },
+      { replace: true },
+    );
   };
+
+  const handleContinueWithGeneratedDataset = useCallback(() => {
+    if (!testDataResult) return;
+    applyDatasetSelection(testDataResult.dataset_id, {
+      total_images: testDataResult.summary?.total_images ?? 0,
+      preserveTestDataBanner: false,
+    });
+    setSearchParams(
+      (prev) => {
+        const next = new URLSearchParams(prev);
+        next.delete("runId");
+        next.set("datasetId", testDataResult.dataset_id);
+        return next;
+      },
+      { replace: true },
+    );
+    void loadDatasets();
+    requestAnimationFrame(() => {
+      reviewAnchorRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    });
+  }, [testDataResult, applyDatasetSelection, setSearchParams, loadDatasets]);
 
   useEffect(() => {
     if (!testDataRunId) return;
+    if (handledTestDataRunRef.current === testDataRunId) return;
 
     let isActive = true;
     let interval: ReturnType<typeof setInterval> | null = null;
@@ -787,13 +1162,22 @@ export default function Backtester({ pilot = false }: { pilot?: boolean }) {
         });
 
         if (status.status === "succeeded") {
+          handledTestDataRunRef.current = testDataRunId;
+          if (interval) clearInterval(interval);
           const result = await testDataGeneratorApi.getResult(testDataRunId);
           if (!isActive) return;
           setTestDataResult(result);
-          applyDatasetAsTestSet(result);
+          if (result.experiment_assignment?.status === "failed") {
+            setTestDataAssignmentWarning(
+              result.experiment_assignment.message ||
+                "Test dataset was generated, but could not be linked to the experiment folder automatically.",
+            );
+          }
+          applyDatasetAsTestSet(result, true);
+          if (user?.id) void refreshOverview(user.id);
           setShowTestDataBanner(false);
-          if (interval) clearInterval(interval);
         } else if (status.status === "failed") {
+          handledTestDataRunRef.current = testDataRunId;
           setTestDataError(status.message || "Test data generation failed");
           setShowTestDataBanner(false);
           if (interval) clearInterval(interval);
@@ -813,7 +1197,7 @@ export default function Backtester({ pilot = false }: { pilot?: boolean }) {
       isActive = false;
       if (interval) clearInterval(interval);
     };
-  }, [testDataRunId, applyDatasetAsTestSet]);
+  }, [testDataRunId, applyDatasetAsTestSet, user?.id]);
 
   const testFolders = datasets.filter((d) => d.kind === "test");
   const otherFolders = datasets.filter((d) => d.kind !== "test");
@@ -821,28 +1205,180 @@ export default function Backtester({ pilot = false }: { pilot?: boolean }) {
     sourceMode === "library" ? Boolean(selectedInternalModel) : Boolean(uploadedModel);
   const hasDataset = Boolean(uploadedDataset);
   const datasetIdForCaps = uploadedDataset?.dataset_id ?? null;
+
+  const resolvedModel = useMemo(
+    () =>
+      resolveModelRequirements({
+        model: sourceMode === "library" ? selectedInternalModel : null,
+        metadata: modelMetadata,
+        localFileName: sourceMode === "upload" ? uploadedModel?.original_filename ?? null : null,
+      }),
+    [sourceMode, selectedInternalModel, modelMetadata, uploadedModel],
+  );
+
+  const activeModelRef = useMemo(() => {
+    if (sourceMode === "library" && selectedInternalModel) {
+      if (selectedInternalModel.kind === "trained") {
+        return { trainer_run_id: selectedInternalModel.training_run_id || selectedInternalModel.model_id };
+      }
+      return { model_id: selectedInternalModel.model_id };
+    }
+    if (sourceMode === "upload" && uploadedModel?.model_id) {
+      return { model_id: uploadedModel.model_id };
+    }
+    return undefined;
+  }, [sourceMode, selectedInternalModel, uploadedModel]);
+
+  const activeModelRefKey = activeModelRef?.trainer_run_id
+    ? `tr:${activeModelRef.trainer_run_id}`
+    : activeModelRef?.model_id
+      ? `m:${activeModelRef.model_id}`
+      : "";
+
+  const currentCapsKey = datasetIdForCaps ? `${datasetIdForCaps}::${activeModelRefKey}` : null;
+
   useEffect(() => {
-    setDatasetCaps(null);
-    setDatasetCapsError(null);
-    if (!datasetIdForCaps) return;
-    let alive = true;
+    const reqId = ++capsRequestIdRef.current;
+    if (!datasetIdForCaps || !currentCapsKey) {
+      setDatasetCapsState({ status: "idle", key: null, caps: null, error: null, errorStatus: null });
+      return;
+    }
+
+    const controller = new AbortController();
+    let timedOut = false;
+    const timeoutId = window.setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, 15_000);
+
+    setDatasetCapsState({ status: "loading", key: currentCapsKey, caps: null, error: null, errorStatus: null });
+
     realtimeBacktesterApi
-      .getDatasetCapabilities(datasetIdForCaps)
-      .then((c) => alive && setDatasetCaps(c))
-      .catch((e) => alive && setDatasetCapsError(e instanceof Error ? e.message : "Could not read dataset capabilities"));
+      .getDatasetCapabilities(datasetIdForCaps, activeModelRef, { signal: controller.signal })
+      .then((c) => {
+        window.clearTimeout(timeoutId);
+        if (capsRequestIdRef.current !== reqId || controller.signal.aborted) return;
+        if (!c || (c.engine !== "v1" && c.engine !== "v2")) {
+          setDatasetCapsState({
+            status: "error",
+            key: currentCapsKey,
+            caps: null,
+            error: "Unexpected dataset readiness response from server.",
+            errorStatus: null,
+          });
+          return;
+        }
+        setDatasetCapsState({ status: "ready", key: currentCapsKey, caps: c, error: null, errorStatus: null });
+      })
+      .catch((e) => {
+        window.clearTimeout(timeoutId);
+        if (capsRequestIdRef.current !== reqId) return;
+        if (timedOut) {
+          setDatasetCapsState({
+            status: "error",
+            key: currentCapsKey,
+            caps: null,
+            error: "Dataset readiness check timed out.",
+            errorStatus: null,
+          });
+          return;
+        }
+        if (controller.signal.aborted) return;
+        const status = e instanceof ApiError ? e.status : null;
+        const message = e instanceof Error ? e.message : "Could not read dataset capabilities";
+        setDatasetCapsState({
+          status: "error",
+          key: currentCapsKey,
+          caps: null,
+          error: message,
+          errorStatus: status,
+        });
+      });
+
     return () => {
-      alive = false;
+      window.clearTimeout(timeoutId);
+      controller.abort();
     };
-  }, [datasetIdForCaps]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [datasetIdForCaps, activeModelRefKey, currentCapsKey, capsRetryNonce]);
+
+  const capsMatchesSelection = Boolean(currentCapsKey && datasetCapsState.key === currentCapsKey);
+  const datasetCaps = capsMatchesSelection && datasetCapsState.status === "ready" ? datasetCapsState.caps : null;
+  const datasetCapsLoading = Boolean(currentCapsKey && (!capsMatchesSelection || datasetCapsState.status === "loading"));
+  const datasetCapsError = capsMatchesSelection && datasetCapsState.status === "error" ? datasetCapsState.error : null;
+  const datasetCapsErrorStatus = capsMatchesSelection && datasetCapsState.status === "error" ? datasetCapsState.errorStatus : null;
+
+  const pickedDataset = datasets.find((d) => d.dataset_id === pickedDatasetId);
+
+  const structuredCompat = useMemo(() => {
+    if (!hasDataset) return null;
+    if (datasetCaps?.compatibility) {
+      return fromBackendCompatibility(datasetCaps.compatibility);
+    }
+    const cc = datasetCaps?.chart_contract;
+    const ld = datasetCaps?.label_definition;
+    return evaluateModelDatasetCompatibility(resolvedModel, {
+      datasetId: uploadedDataset?.dataset_id ?? pickedDataset?.dataset_id ?? null,
+      kind: pickedDataset?.kind ?? cc?.kind ?? null,
+      symbols: pickedDataset?.symbols ?? cc?.symbols ?? null,
+      timeframe: pickedDataset?.timeframe ?? ld?.timeframe ?? cc?.timeframe ?? null,
+      useCandles: pickedDataset?.use_candles ?? cc?.use_candles ?? null,
+      timespanUnit: pickedDataset?.timespan_unit ?? cc?.timespan_unit ?? null,
+      timespanCount: pickedDataset?.timespan_count ?? cc?.timespan_count ?? null,
+      imageDimension: pickedDataset?.image_dimension ?? cc?.image_dimension ?? null,
+      useSma: pickedDataset?.use_sma ?? cc?.use_sma ?? null,
+      smaLength: pickedDataset?.sma_length ?? cc?.sma_length ?? null,
+      takeProfitFraction: ld?.tp_frac ?? pickedDataset?.take_profit_fraction ?? cc?.take_profit_fraction ?? null,
+      stopLossFraction: ld?.sl_frac ?? pickedDataset?.stop_loss_fraction ?? cc?.stop_loss_fraction ?? null,
+      horizonBars: ld?.horizon_bars ?? pickedDataset?.horizon_bars ?? cc?.horizon_bars ?? null,
+      periodStart: pickedDataset?.period_start ?? cc?.period_start ?? null,
+      periodEnd: pickedDataset?.period_end ?? cc?.period_end ?? null,
+      priceAdjustment: datasetCaps?.price_adjustment ?? pickedDataset?.price_adjustment ?? cc?.price_adjustment ?? null,
+    });
+  }, [hasDataset, datasetCaps, resolvedModel, uploadedDataset, pickedDataset]);
+
   const isV2 = datasetCaps?.engine === "v2";
+  const showV2PortfolioControls = !datasetCaps || isV2;
   const labelDef = datasetCaps?.label_definition ?? null;
 
   const marketDataMissing = datasetCaps?.market_data_missing ?? [];
+  const hardIncompatible = structuredCompat?.status === "incompatible";
+  const capsUnsupported = marketDataMissing.length > 0;
+  const capsFatalError =
+    datasetCapsError != null &&
+    datasetCapsErrorStatus != null &&
+    datasetCapsErrorStatus >= 400 &&
+    datasetCapsErrorStatus < 500;
+  const validationPrereq = modelMetadata?.validation_threshold_prerequisites;
+  const validationThresholdBlocked =
+    Boolean(isV2) &&
+    config.thresholdMode === "validation" &&
+    selectedInternalModel?.kind === "trained" &&
+    (metadataLoading ||
+      Boolean(metadataError) ||
+      validationPrereq?.ready === false ||
+      (modelMetadata?.validation_dataset_id != null &&
+        pickedDatasetId !== "" &&
+        modelMetadata.validation_dataset_id === pickedDatasetId));
+  const validationThresholdReason =
+    metadataLoading && config.thresholdMode === "validation"
+      ? "Checking the original validation dataset for threshold selection…"
+      : modelMetadata?.validation_dataset_id && pickedDatasetId === modelMetadata.validation_dataset_id
+        ? "The independent test dataset cannot be used for validation threshold selection."
+        : metadataError && config.thresholdMode === "validation"
+        ? "Training metadata could not be loaded, so the original validation threshold cannot be prepared."
+        : validationPrereq?.ready === false
+          ? `Validation threshold unavailable: ${validationPrereq.reason || "original validation prerequisites are missing"}`
+          : null;
   const canRun =
     hasModel &&
     hasDataset &&
     !isSubmitting &&
-    marketDataMissing.length === 0 &&
+    !datasetCapsLoading &&
+    !hardIncompatible &&
+    !capsUnsupported &&
+    !capsFatalError &&
+    !validationThresholdBlocked &&
     (!datasetIdForCaps || datasetCaps != null || datasetCapsError != null);
 
   const pricingParams = useMemo(
@@ -854,9 +1390,8 @@ export default function Backtester({ pilot = false }: { pilot?: boolean }) {
     [uploadedDataset, config.sampleSize, isV2],
   );
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-
+  const submitBacktest = async (forceFreshOperation = false) => {
+    if (submitInFlightRef.current) return;
     if (sourceMode === "library" && !selectedInternalModel) {
       setError("Pick a model from the library (or switch to Upload)");
       return;
@@ -875,104 +1410,230 @@ export default function Backtester({ pilot = false }: { pilot?: boolean }) {
       return;
     }
 
-    if (!(await confirmRun("backtester", pricingParams))) return;
+    if (validationThresholdBlocked) {
+      setError(validationThresholdReason || "Validation threshold prerequisites are missing.");
+      return;
+    }
 
-    setIsSubmitting(true);
-    setError(null);
-    setCurrentRunId(null);
-    setRunStatus(null);
-    setRunLogs("");
+    const datasetPath = `backend/datasets/${uploadedDataset.dataset_id}/images`;
 
-    try {
-      const datasetPath = `backend/datasets/${uploadedDataset.dataset_id}/images`;
-
-      let modelRef: {
-        trainer_run_id?: string;
-        model_id?: string;
-        research_epoch?: number;
-        research_criterion?: string;
+    let modelRef: {
+      trainer_run_id?: string;
+      model_id?: string;
+      research_epoch?: number;
+      research_criterion?: string;
+    };
+    if (selectedInternalModel?.kind === "trained") {
+      modelRef = {
+        trainer_run_id: selectedInternalModel.training_run_id || selectedInternalModel.model_id,
       };
-      if (selectedInternalModel?.kind === "trained") {
-        modelRef = {
-          trainer_run_id: selectedInternalModel.training_run_id || selectedInternalModel.model_id,
-        };
-        if (researchEpoch != null) {
-          modelRef.research_epoch = researchEpoch;
-          if (researchCriterion) modelRef.research_criterion = researchCriterion;
+      if (researchEpoch != null) {
+        modelRef.research_epoch = researchEpoch;
+        if (researchCriterion) modelRef.research_criterion = researchCriterion;
+      }
+    } else if (selectedInternalModel) {
+      modelRef = { model_id: selectedInternalModel.model_id };
+    } else {
+      modelRef = { model_id: uploadedModel!.model_id };
+    }
+
+    const common = {
+      ...modelRef,
+      dataset_path: datasetPath,
+      sample_size: config.sampleSize,
+      confidence_threshold: config.confidenceThreshold,
+      img_size: config.imgSize,
+      starting_capital: config.startingCapital,
+      position_size_pct: config.positionSizePct,
+      commission_pct: config.commissionPct,
+      slippage_pct: config.slippagePct,
+      max_drawdown_pct: config.maxDrawdownPct,
+    };
+    // v2 exits come from the dataset's stored label definition, so TP/SL are not sent.
+    const requestData: BacktestRunRequest = isV2
+      ? {
+          ...common,
+          engine: "v2",
+          threshold_mode: config.thresholdMode,
+          max_exposure_pct: config.maxExposurePct,
+          max_concurrent_positions: config.maxConcurrentPositions,
+          position_policy: config.positionPolicy,
+          max_positions_per_symbol:
+            config.positionPolicy === POSITION_POLICY_MULTIPLE && config.maxPositionsPerSymbol != null
+              ? config.maxPositionsPerSymbol
+              : null,
+          experiment_folder_id: experimentFolderId || undefined,
         }
-      } else if (selectedInternalModel) {
-        modelRef = { model_id: selectedInternalModel.model_id };
-      } else {
-        modelRef = { model_id: uploadedModel!.model_id };
+      : {
+          ...common,
+          engine: datasetCaps ? "v1" : "auto",
+          tp_pct: config.tpPct,
+          sl_pct: config.slPct,
+          experiment_folder_id: experimentFolderId || undefined,
+        };
+
+    submitInFlightRef.current = true;
+    setIsSubmitting(true);
+    setOperationConflict(null);
+    try {
+      if (
+        !(await confirmRun("backtester", pricingParams, {
+          payload: requestData as unknown as Record<string, unknown>,
+          forceFreshOperation,
+        }))
+      ) {
+        return;
       }
 
-      const common = {
-        ...modelRef,
-        dataset_path: datasetPath,
-        sample_size: config.sampleSize,
-        confidence_threshold: config.confidenceThreshold,
-        img_size: config.imgSize,
-        starting_capital: config.startingCapital,
-        position_size_pct: config.positionSizePct,
-        commission_pct: config.commissionPct,
-        slippage_pct: config.slippagePct,
-        max_drawdown_pct: config.maxDrawdownPct,
-      };
-      // v2 exits come from the dataset's stored label definition, so TP/SL are not sent.
-      const requestData: BacktestRunRequest = isV2
-        ? {
-            ...common,
-            engine: "v2",
-            threshold_mode: config.thresholdMode,
-            max_exposure_pct: config.maxExposurePct,
-            max_concurrent_positions: config.maxConcurrentPositions,
-            experiment_folder_id: experimentFolderId || undefined,
-          }
-        : {
-            ...common,
-            engine: datasetCaps ? "v1" : "auto",
-            tp_pct: config.tpPct,
-            sl_pct: config.slPct,
-            experiment_folder_id: experimentFolderId || undefined,
-          };
+      setError(null);
 
       const response = await realtimeBacktesterApi.startRun(requestData);
       const runId = response.run_id;
+      const assignment = response.experiment_assignment;
+      const resolvedExpId = assignment?.experiment_folder_id || experimentFolderId || null;
+      if (assignment?.status === "failed" && typeof window !== "undefined") {
+        try {
+          window.sessionStorage.setItem(`convolve:assignment:${runId}`, JSON.stringify(assignment));
+        } catch {
+          /* ignore */
+        }
+      }
+      const dest = scopedPath(
+        pilot,
+        withExperimentDestination(`/tools/backtester/runs/${runId}`, resolvedExpId),
+      );
+      rememberRunExperimentOrigin(runId, resolvedExpId);
+      resolveRunStartAccepted("backtester", runId, dest);
       chargeRunCredits("backtester");
 
       registerRun({
         id: runId,
         tool: "backtester",
-        status: "running",
+        status: "queued",
         progress: 0,
-        stage: "starting",
-        message: "Initializing backtester...",
-        route: `/tools/backtester/runs/${runId}`,
+        stage: "queued",
+        message: "Accepted and queued for execution",
+        route: dest,
       });
 
-      setCurrentRunId(runId);
+      navigate(dest);
     } catch (err) {
+      const dupId = duplicateSubmissionRunId(err);
+      if (isDuplicateSubmission(err) && dupId) {
+        const dest = scopedPath(
+          pilot,
+          withExperimentDestination(`/tools/backtester/runs/${dupId}`, experimentFolderId),
+        );
+        rememberRunExperimentOrigin(dupId, experimentFolderId);
+        resolveRunStartAccepted("backtester", dupId, dest);
+        chargeRunCredits("backtester");
+        registerRun({
+          id: dupId,
+          tool: "backtester",
+          status: "running",
+          progress: 0,
+          stage: "preparing",
+          message: "Reconnecting to accepted backtest",
+          route: dest,
+        });
+        navigate(dest);
+        return;
+      }
+      if (isOperationPayloadMismatch(err)) {
+        const conflict = operationConflictFromError(err);
+        resolveRunStartConflict("backtester", conflict?.existingRunId);
+        setOperationConflict(conflict);
+        setError(null);
+        return;
+      }
+      if (err instanceof ApiError && err.status >= 400 && err.status < 500) {
+        resolveRunStartRejected("backtester");
+      }
       console.error("Failed to start backtester:", err);
       setError(err instanceof Error ? err.message : "Failed to start backtest");
     } finally {
+      submitInFlightRef.current = false;
       setIsSubmitting(false);
     }
+  };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    void submitBacktest(false);
   };
 
   const modelSelectValue = selectedInternalModel
     ? `${selectedInternalModel.kind}:${selectedInternalModel.model_id}`
     : "";
 
-  const pickedDataset = datasets.find((d) => d.dataset_id === pickedDatasetId);
-  const activeDatasetName =
-    pickedDataset?.display_name || pickedDataset?.name || testDataResult?.dataset_name || uploadedDataset?.dataset_id || "";
-  const activeModelName = selectedInternalModel
-    ? modelListLabel(selectedInternalModel)
-    : uploadedModel
-      ? uploadedModel.original_filename || uploadedModel.model_id
-      : "";
+  const activeDatasetName = useMemo(() => {
+    if (pickedDataset) {
+      return datasetName({
+        id: pickedDataset.dataset_id,
+        dataset_id: pickedDataset.dataset_id,
+        name: pickedDataset.name,
+        display_name: pickedDataset.display_name,
+        auto_name: pickedDataset.auto_name,
+        kind: pickedDataset.kind,
+        source: pickedDataset.kind === "test" ? "testdata" : "generator",
+        symbols: pickedDataset.symbols,
+        timeframe: pickedDataset.timeframe,
+        take_profit_fraction: pickedDataset.take_profit_fraction,
+        stop_loss_fraction: pickedDataset.stop_loss_fraction,
+        horizon_bars: pickedDataset.horizon_bars,
+      }).title;
+    }
+    if (testDataResult?.dataset_id && testDataResult.dataset_id === uploadedDataset?.dataset_id) {
+      return testDataResult.dataset_name || "Generated test set";
+    }
+    return uploadedDataset?.dataset_id || "";
+  }, [pickedDataset, testDataResult, uploadedDataset]);
+
+  const activeDatasetExperiments = useMemo(() => {
+    const ids = new Set<string>(pickedDataset?.experiment_ids ?? []);
+    if (ids.size === 0 && experimentFolderId && testDataResult?.dataset_id === pickedDatasetId) {
+      ids.add(experimentFolderId);
+    }
+    return Array.from(ids)
+      .map((id) => experimentNameById.get(id))
+      .filter((n): n is string => Boolean(n));
+  }, [pickedDataset, experimentFolderId, testDataResult, pickedDatasetId, experimentNameById]);
+
+  const activeModelName = resolvedModel?.displayName ||
+    (selectedInternalModel
+      ? modelListLabel(selectedInternalModel)
+      : uploadedModel
+        ? uploadedModel.original_filename || uploadedModel.model_id
+        : "");
   const testDataBusy = Boolean(testDataRunId && !testDataResult && !testDataError);
   const pct = (n: number) => `${Number(n.toFixed(3))}%`;
+
+  const compatibilityCheckItem: CheckItem = !hasDataset
+    ? { label: "Compatibility", state: "pending", value: "Checked after test data" }
+    : datasetCapsLoading
+      ? { label: "Compatibility", state: "pending", value: "Checking with server…" }
+      : structuredCompat?.status === "incompatible"
+        ? {
+            label: "Compatibility",
+            state: "bad",
+            value: "Incompatible with model",
+            detail: structuredCompat.hardMismatches.map((m) => m.detail).join("; "),
+          }
+        : structuredCompat?.status === "compatible"
+          ? {
+              label: "Compatibility",
+              state: structuredCompat.methodologicalNotes.some((n) => n.severity === "warning") ? "warn" : "ok",
+              value: structuredCompat.methodologicalNotes.some((n) => n.severity === "warning")
+                ? "Compatible (review methodological notes)"
+                : "Compatible",
+              detail: structuredCompat.methodologicalNotes.map((n) => n.detail).join(" ") || undefined,
+            }
+          : {
+              label: "Compatibility",
+              state: "info",
+              value: "Insufficient metadata to verify",
+              detail: structuredCompat?.summary,
+            };
 
   const readiness: CheckItem[] = [
     {
@@ -990,73 +1651,82 @@ export default function Backtester({ pilot = false }: { pilot?: boolean }) {
             ? "Loading training metadata…"
             : metadataError
               ? metadataError
-              : modelMetadata
-                ? "Training metadata linked"
-                : undefined
+              : resolvedModel?.source === "recorded"
+                ? "Model requirements recorded"
+                : resolvedModel?.source === "partial"
+                  ? `Partial metadata (missing: ${resolvedModel.missingCriticalFields.join(", ")})`
+                  : "Manual configuration required (no recorded training metadata)"
         : undefined,
     },
     {
       label: "Test data",
       state: !hasDataset ? "pending" : pickedDataset?.kind === "training" ? "warn" : "ok",
       value: hasDataset
-        ? `${activeDatasetName}${uploadedDataset?.summary.total_images ? ` · ${uploadedDataset.summary.total_images} images` : ""}`
+        ? `${activeDatasetName}${uploadedDataset?.summary.total_images ? ` · ${uploadedDataset.summary.total_images.toLocaleString("en-US")} charts` : ""}`
         : "Not selected",
       detail:
         pickedDataset?.kind === "training"
           ? "Training dataset: not an independent test if the model was trained on it."
           : undefined,
     },
-    {
-      label: "Compatibility",
-      ...modelTestCompatibility({
-        modelDatasetId: selectedInternalModel?.dataset_id,
-        modelSymbols: selectedInternalModel?.symbols,
-        modelTimeframe: selectedInternalModel?.timeframe,
-        testDatasetId: hasDataset ? uploadedDataset?.dataset_id : null,
-        testSymbols: pickedDataset?.symbols,
-        testTimeframe: pickedDataset?.timeframe,
-      }),
-    },
+    compatibilityCheckItem,
     {
       label: "Engine",
       state: !datasetIdForCaps
         ? "pending"
-        : datasetCapsError
-          ? "warn"
-          : !datasetCaps
-            ? "pending"
-            : marketDataMissing.length > 0
+        : datasetCapsLoading
+          ? "pending"
+          : datasetCapsError
+            ? capsFatalError
+              ? "bad"
+              : "warn"
+            : capsUnsupported
               ? "bad"
               : isV2
                 ? "ok"
                 : "warn",
       value: !datasetIdForCaps
         ? "Checked after test data"
-        : datasetCapsError
-          ? "Decided by the server at start"
-          : !datasetCaps
-            ? "Checking dataset…"
-            : marketDataMissing.length > 0
+        : datasetCapsLoading
+          ? "Checking dataset…"
+          : datasetCapsError
+            ? capsFatalError
+              ? "Unavailable"
+              : "Check failed (server decides at start)"
+            : capsUnsupported
               ? "Cannot be backtested"
               : isV2
                 ? "Price-based simulation (v2)"
                 : "Legacy label-payoff estimate",
       detail:
-        datasetCaps && marketDataMissing.length > 0
-          ? datasetCaps.reason
-          : datasetCaps && !isV2
-            ? "Not a price-based trading simulation."
-            : undefined,
+        datasetCapsError
+          ? datasetCapsError
+          : datasetCaps && capsUnsupported
+            ? datasetCaps.reason
+            : datasetCaps && !isV2
+              ? "Not a price-based trading simulation."
+              : undefined,
     },
     {
       label: "Threshold",
-      state: isV2 ? (config.thresholdMode === "validation" ? "ok" : "warn") : "info",
+      state: isV2
+        ? config.thresholdMode === "validation"
+          ? validationThresholdBlocked
+            ? "bad"
+            : "ok"
+          : "warn"
+        : "info",
       value: isV2
         ? config.thresholdMode === "validation"
-          ? "Selected on validation data"
+          ? validationPrereq?.reused
+            ? "Reused recorded validation-locked threshold"
+            : "Selected on the original validation data"
           : `Fixed ${config.confidenceThreshold} (exploratory)`
         : `Fixed ${config.confidenceThreshold}`,
-      detail: isV2 && config.thresholdMode === "validation" ? "Locked before the test set is scored." : undefined,
+      detail:
+        isV2 && config.thresholdMode === "validation"
+          ? validationThresholdReason || "Locked on the model's recorded validation images before the test set is scored."
+          : undefined,
     },
     {
       label: "Exits",
@@ -1077,20 +1747,47 @@ export default function Backtester({ pilot = false }: { pilot?: boolean }) {
       label: "Capital",
       state: "info",
       value: `${config.startingCapital.toLocaleString()} · ${pct(config.positionSizePct)} per trade · stop at ${pct(config.maxDrawdownPct)} drawdown`,
+      detail: showV2PortfolioControls
+        ? `Max ${config.maxConcurrentPositions} open lots · ${pct(config.maxExposurePct)} exposure cap`
+        : undefined,
     },
+    ...(showV2PortfolioControls
+      ? [
+          {
+            label: "Position policy",
+            state: "ok" as const,
+            value: positionPolicyLabel(config.positionPolicy),
+            detail:
+              config.positionPolicy === POSITION_POLICY_MULTIPLE && config.maxPositionsPerSymbol != null
+                ? `Up to ${config.maxPositionsPerSymbol} concurrent lots per asset (global cap ${config.maxConcurrentPositions})`
+                : config.positionPolicy === POSITION_POLICY_MULTIPLE
+                  ? `Independent simultaneous lots per asset allowed within global cap (${config.maxConcurrentPositions})`
+                  : "At most 1 open lot per asset at a time",
+          },
+        ]
+      : []),
   ];
 
   const missingReason = !hasModel
     ? sourceMode === "library"
-      ? "Pick a library model."
+      ? "Choose a model from the research library."
       : "Upload a .keras model."
     : !hasDataset
       ? sourceMode === "library"
-        ? "Generate or pick a test dataset."
+        ? "Browse the research library or generate a matching test set."
         : "Upload a test dataset ZIP."
-      : marketDataMissing.length > 0
-        ? "This test dataset cannot be backtested."
-        : null;
+      : datasetCapsLoading
+        ? "Checking dataset compatibility and execution engine…"
+        : capsFatalError
+          ? datasetCapsError || "Selected dataset could not be verified."
+          : hardIncompatible
+            ? structuredCompat?.hardMismatches[0]?.detail ||
+              "Selected dataset is incompatible with this model's requirements."
+            : capsUnsupported
+              ? datasetCaps?.reason || "Stored market data is missing. Regenerate this test dataset to backtest."
+              : validationThresholdBlocked
+                ? validationThresholdReason
+                : null;
 
   const sourceSwitch = (
     <Segmented<SourceMode>
@@ -1104,9 +1801,46 @@ export default function Backtester({ pilot = false }: { pilot?: boolean }) {
     />
   );
   const span = pilot ? "lg:col-span-2" : "";
+  const backtestResultsPath = (id: string) => scopedPath(pilot, `/tools/backtester/runs/${id}`);
+  const disabledReasonNotice =
+    !canRun && !isSubmitting && missingReason ? (
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-white/[0.08] bg-white/[0.03] px-3 py-2 text-[12px] leading-snug text-[#FCD34D]">
+        <span className="min-w-0 flex-1">{missingReason}</span>
+        {datasetCapsError ? (
+          <button
+            type="button"
+            onClick={() => setCapsRetryNonce((n) => n + 1)}
+            className="shrink-0 rounded border border-white/20 px-2 py-0.5 text-[11.5px] font-medium text-[#FAFAFA] transition hover:border-white/35 hover:bg-white/[0.06]"
+          >
+            Retry check
+          </button>
+        ) : null}
+      </div>
+    ) : datasetCapsError && !isSubmitting ? (
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#F59E0B]/30 bg-[#F59E0B]/10 px-3 py-1.5 text-[12px] leading-snug text-[#FCD34D]">
+        <span className="min-w-0 flex-1">Readiness check failed — server will validate at start.</span>
+        <button
+          type="button"
+          onClick={() => setCapsRetryNonce((n) => n + 1)}
+          className="shrink-0 rounded border border-[#F59E0B]/40 px-2 py-0.5 text-[11.5px] font-medium text-[#FAFAFA] transition hover:bg-[#F59E0B]/20"
+        >
+          Retry
+        </button>
+      </div>
+    ) : null;
+
   const runControls = (
-    <div className="flex flex-col gap-2.5" data-tour="bt-run">
+    <div ref={reviewAnchorRef} className="flex flex-col gap-2.5" data-tour="bt-run">
+      <SubmissionUncertainty tool="backtester" resultsPath={backtestResultsPath} />
+      <OperationConflictNotice
+        conflict={operationConflict}
+        existingRunHref={operationConflict?.existingRunId ? backtestResultsPath(operationConflict.existingRunId) : null}
+        onRetryFresh={() => void submitBacktest(true)}
+        onDismiss={() => setOperationConflict(null)}
+        busy={isSubmitting}
+      />
       {error ? <Note tone="bad">{error}</Note> : null}
+      {disabledReasonNotice}
       <button
         type="submit"
         data-help="bt-run"
@@ -1142,6 +1876,16 @@ export default function Backtester({ pilot = false }: { pilot?: boolean }) {
       })
     : null;
 
+  const periodObservation = hasModel && hasDataset ? observePeriods({
+    assetId: selectedInternalModel?.kind === "trained" ? selectedInternalModel.training_run_id || selectedInternalModel.model_id : selectedInternalModel?.model_id || "evaluation",
+    leftLabel: "Training period",
+    rightLabel: "Evaluation period",
+    leftStart: modelMetadata?.training_period_start ?? null,
+    leftEnd: modelMetadata?.training_period_end ?? null,
+    rightStart: pickedDataset?.period_start ?? testDataResult?.summary.start_date ?? null,
+    rightEnd: pickedDataset?.period_end ?? testDataResult?.summary.end_date ?? null,
+    inspectHref: "/tools/backtester",
+  }) : null;
   useWorkflowPage({
     instrument: "evaluate",
     formAsset: selectedInternalModel
@@ -1153,10 +1897,118 @@ export default function Backtester({ pilot = false }: { pilot?: boolean }) {
         ? { label: "Select compatible evaluation data." }
         : null,
     evidence: null,
+    observation: periodObservation,
   });
+  const period = periodFacts({
+    trainingStart: modelMetadata?.training_period_start,
+    trainingEnd: modelMetadata?.training_period_end,
+    testStart: pickedDataset?.period_start ?? testDataResult?.summary.start_date,
+    testEnd: pickedDataset?.period_end ?? testDataResult?.summary.end_date,
+    trainingDataset: pickedDataset?.kind === "training",
+  });
+  const modelKey = selectedInternalModel
+    ? `${selectedInternalModel.kind}:${selectedInternalModel.model_id}`
+    : "none";
+  const dataKey = pickedDatasetId || uploadedDataset?.dataset_id || "none";
+  const backtestItems: Guidance[] = !pilot
+    ? []
+    : !hasModel
+      ? [
+          {
+            id: "backtest.model",
+            instrument: "evaluate",
+            contextKey: "none",
+            priority: 1,
+            purpose: "A backtest needs a model.",
+            headline: "Choose a model",
+            explanation: "Evaluation needs a trained or uploaded model. Selecting one does not start a backtest.",
+            primaryLabel: "Choose a model",
+            primaryTarget: "backtest-model",
+          },
+        ]
+      : !hasDataset
+        ? [
+            {
+              id: "backtest.data",
+              instrument: "evaluate",
+              contextKey: modelKey,
+              priority: 1,
+              purpose: "A backtest needs evaluation data.",
+              headline: "Select evaluation data",
+              explanation: "The model is selected. No evaluation folder is selected, and choosing another dataset does not by itself establish an independent test.",
+              primaryLabel: "Select evaluation data",
+              primaryTarget: "backtest-data",
+            },
+          ]
+        : period.trainingDataset
+          ? [
+              {
+                id: "backtest.training-data",
+                instrument: "evaluate",
+                contextKey: `${modelKey}:${dataKey}`,
+                priority: 2,
+                purpose: "A training folder is not an independent test.",
+                headline: "This folder is training data",
+                explanation: "The selected folder is a training dataset. Scoring a model on data it was trained on is not an independent test.",
+                primaryLabel: "Review the folder",
+                primaryTarget: "backtest-data",
+              },
+            ]
+          : period.overlap
+            ? [
+                {
+                  id: "backtest.overlap",
+                  instrument: "evaluate",
+                  contextKey: `${modelKey}:${dataKey}`,
+                  priority: 2,
+                  purpose: "Recorded periods overlap.",
+                  headline: "The recorded periods overlap",
+                  explanation: "These two recorded periods overlap. Overlap is not, by itself, a leakage verdict, and a gap is not proof that the test was unused during model selection.",
+                  primaryLabel: "Review the periods",
+                  primaryTarget: "backtest-data",
+                },
+              ]
+            : period.incomplete
+              ? [
+                  {
+                    id: "backtest.independence",
+                    instrument: "evaluate",
+                    contextKey: `${modelKey}:${dataKey}`,
+                    priority: 2,
+                    purpose: "Independence is not recorded.",
+                    headline: "Independence is not established",
+                    explanation: "Recorded dates do not confirm training independence; exploratory backtesting remains available.",
+                    primaryLabel: "Review periods",
+                    primaryTarget: "backtest-data",
+                  },
+                ]
+              : [];
+  const preview = usePreviewOffer("backtester");
+  const terminalPreview = useTerminalPreview("backtester");
+  useConfigurationGuidance(terminalPreview ?? preview ?? { active: Boolean(pilot) && !isSubmitting, items: backtestItems });
+
+  const fromAnalysisNonTest =
+    searchParams.get("from") === "analysis" &&
+    searchParams.get("analysisDatasetRole") === "non_test";
 
   return (
     <div className={pilot ? "cv-workspace relative flex min-h-0 flex-1 flex-col gap-3 text-[#FAFAFA] lg:overflow-hidden" : "relative pb-8 text-white"}>
+        {preview ? <FixtureMonitor /> : null}
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
+          <ExperimentContextBar experimentFolderId={experimentFolderId || null} pilot={pilot} className="min-w-0 flex-1" />
+          {testDataResult?.dataset_id ? (
+            <ExperimentAssign placement="header" kind="dataset" assetId={testDataResult.dataset_id} />
+          ) : testDataRunId ? (
+            <ExperimentAssign placement="header" kind="run" assetId={testDataRunId} />
+          ) : null}
+        </div>
+        {fromAnalysisNonTest && !pickedDataset ? (
+          <div className="shrink-0">
+            <Note>
+              The dataset inspected in Analysis is a training or non-test dataset, so it was not carried over as an independent Backtester test set. Choose an independent test dataset from your research library or generate one matched to this model below.
+            </Note>
+          </div>
+        ) : null}
         {pilot ? (
           <PeriodCompare
             trainingStart={modelMetadata?.training_period_start}
@@ -1187,252 +2039,379 @@ export default function Backtester({ pilot = false }: { pilot?: boolean }) {
             <StepGrid stack={pilot}>
             {sourceMode === "library" ? (
               <>
+                <div id="backtest-model">
                 <StepSection
                   step={1}
                   title="Model"
                   status={hasModel ? "done" : "todo"}
-                  description="A workspace model or a completed trainer run. The file on disk is used directly."
+                  description="Select a trained or uploaded model from your research library."
                 >
                   {pilot ? <WorkflowCue active={!hasModel}>Choose a trained model.</WorkflowCue> : null}
                   {pilot ? <div className="mb-3">{sourceSwitch}</div> : null}
                   <div className="space-y-3">
-                    {internalModels.length > 0 ? (
-                      <Field label="Workspace models" tip="Models already on this server from training or earlier uploads.">
-                        <select
-                          value={modelSelectValue}
-                          onChange={(e) => handleInternalModelSelected(e.target.value)}
-                          className={fieldClass}
-                        >
-                          <option value="">Select a model…</option>
-                          {internalModels.map((m) => (
-                            <option key={`${m.kind}:${m.model_id}`} value={`${m.kind}:${m.model_id}`}>
-                              {m.kind === "trained" ? "Trained" : "Uploaded"} · {modelListLabel(m)}
-                              {lifecycleSuffix(m)}
-                            </option>
-                          ))}
-                        </select>
-                      </Field>
-                    ) : null}
-
-                    {trainerRunsFromActivity.length > 0 ? (
-                      <Field
-                        label={
-                          <>
-                            Or a trainer run
-                            <Link
-                              to={scopedPath(pilot, "/tools/run-log")}
-                              className="ml-auto text-[11px] font-normal text-white/45 underline-offset-2 hover:text-white/80 hover:underline"
+                    {selectedInternalModel && resolvedModel ? (
+                      <>
+                        <SelectedModelCard
+                          requirements={resolvedModel}
+                          loadingMetadata={metadataLoading}
+                          metadataError={metadataError}
+                          onRetryMetadata={() => setMetadataRetryNonce((n) => n + 1)}
+                          onChangeModel={() => setModelLibraryOpen(true)}
+                          onClearModel={() => {
+                            selectInternalModel(null);
+                            setActivityTrainerRunId("");
+                          }}
+                        />
+                        {researchEpoch != null ? (
+                          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#A6ECC8]/30 bg-[#A6ECC8]/10 px-3 py-2 text-[12px] text-[#FAFAFA]">
+                            <span>
+                              Research checkpoint epoch {researchEpoch}
+                              {researchCriterion ? ` (${researchCriterion})` : ""} will be materialised for this backtest.
+                            </span>
+                            <button
+                              type="button"
+                              className="text-[12px] text-[#A6ECC8] underline underline-offset-2 hover:text-white"
+                              onClick={() => {
+                                setResearchEpoch(null);
+                                setResearchCriterion(null);
+                              }}
                             >
-                              Open run log
-                            </Link>
-                          </>
-                        }
-                      >
-                        <select
-                          value={activityTrainerRunId}
-                          onChange={(e) => handleActivityTrainerPicked(e.target.value)}
-                          className={fieldClass}
-                          aria-label="Completed trainer run"
-                        >
-                          <option value="">Select a completed trainer run…</option>
-                          {trainerRunsFromActivity.map((r) => (
-                            <option key={r.id} value={r.id}>
-                              {runLabel(r, modelNamesByRun)} · {formatRunStamp(r.updated_at)}
-                            </option>
-                          ))}
-                        </select>
-                      </Field>
+                              Use primary saved model instead
+                            </button>
+                          </div>
+                        ) : null}
+                      </>
                     ) : (
-                      <p className={toolUI.hint}>
-                        No trainer runs in activity yet.{" "}
+                      <div className="flex flex-wrap items-center gap-2.5">
+                        <button
+                          type="button"
+                          onClick={() => setModelLibraryOpen(true)}
+                          className="inline-flex min-h-10 items-center gap-2 rounded-xl bg-[#FAFAFA] px-4 py-2 text-[13.5px] font-semibold text-[#050505] transition hover:bg-white"
+                        >
+                          <FolderOpen className="h-4 w-4" aria-hidden />
+                          Browse research library
+                        </button>
                         <button
                           type="button"
                           onClick={() => switchSourceMode("upload")}
-                          className="text-white/80 underline underline-offset-2 hover:text-white"
+                          className={`${toolUI.secondaryBtn} h-10`}
                         >
-                          Switch to Upload
-                        </button>{" "}
-                        or train a model first.
-                      </p>
+                          Upload local .keras
+                        </button>
+                      </div>
                     )}
 
-                    {selectedInternalModel ? (
-                      <Note tone="ok">
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="min-w-0">
-                            <p className="truncate font-medium text-emerald-50">
-                              Ready · {activeModelName}
-                              {researchEpoch != null ? ` · research e${researchEpoch}` : ""}
-                            </p>
-                            <p className="text-[12px] text-emerald-100/70">
-                              {researchEpoch != null
-                                ? `Research checkpoint epoch ${researchEpoch}${researchCriterion ? ` · ${researchCriterion}` : ""} will be materialised for this backtest.`
-                                : selectedInternalModel.kind === "trained"
-                                  ? "Runs from the trainer artifact (no .keras upload)."
-                                  : "Runs from the saved upload on this server."}
-                              {selectedInternalModel.symbols ? ` · ${selectedInternalModel.symbols}` : ""}
-                              {selectedInternalModel.timeframe ? ` · ${selectedInternalModel.timeframe}` : ""}
-                            </p>
-                            {researchEpoch != null ? (
-                              <button
-                                type="button"
-                                className="mt-1 text-[12px] text-emerald-100/70 underline underline-offset-2 hover:text-emerald-50"
-                                onClick={() => {
-                                  setResearchEpoch(null);
-                                  setResearchCriterion(null);
-                                }}
+                    {/* Subordinate manual fallback (secondary to research library picker) */}
+                    {internalModels.length > 0 || (!pilot && trainerRunsFromActivity.length > 0) ? (
+                      <details className="rounded-lg border border-[#2E2E2E] bg-[#0D0D0D] px-3 py-2">
+                        <summary className="cursor-pointer text-[12px] text-[#FAFAFA]/50 hover:text-[#FAFAFA]/80">
+                          Manual workspace selector
+                        </summary>
+                        <div className="mt-3 space-y-3 border-t border-[#2E2E2E] pt-3">
+                          {internalModels.length > 0 ? (
+                            <Field label="Workspace models" tip="Direct list of registered models on this server.">
+                              <select
+                                value={modelSelectValue}
+                                onChange={(e) => handleInternalModelSelected(e.target.value)}
+                                className={fieldClass}
                               >
-                                Use primary saved model instead
-                              </button>
-                            ) : null}
-                            {metadataLoading ? (
-                              <p className="text-[12px] text-emerald-100/55">Loading training metadata…</p>
-                            ) : modelMetadata ? (
-                              <>
-                                <p className="text-[12px] text-emerald-100/55">
-                                  Metadata linked
-                                  {modelMetadata.methodology_card ? ` · ${modelMetadata.methodology_card}` : ""}
-                                  {modelMetadata.prediction_threshold != null
-                                    ? ` · thr ${modelMetadata.prediction_threshold}`
-                                    : ""}
-                                  {modelMetadata.takeProfitFraction != null
-                                    ? ` · TP ${(modelMetadata.takeProfitFraction * 100).toFixed(2)}%`
-                                    : ""}
-                                  {modelMetadata.stopLossFraction != null
-                                    ? ` · SL ${(modelMetadata.stopLossFraction * 100).toFixed(2)}%`
-                                    : ""}
-                                  {modelMetadata.imageDimension != null ? ` · ${modelMetadata.imageDimension}px` : ""}
-                                </p>
-                                <p className="mt-1 text-[11.5px] leading-relaxed text-emerald-100/45">
-                                  Inherited labeling / threshold / cost fields come from training or research identity.
-                                  They prefill the backtest form; the test dataset and observation period remain an
-                                  independent out-of-sample configuration and are not the validation split.
-                                </p>
-                              </>
-                            ) : metadataError ? (
-                              <p className="text-[12px] text-amber-200/80">{metadataError}</p>
-                            ) : null}
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              selectInternalModel(null);
-                              setActivityTrainerRunId("");
-                            }}
-                            className="shrink-0 text-[12px] text-emerald-100/60 underline-offset-2 hover:text-emerald-50 hover:underline"
-                          >
-                            Clear
-                          </button>
+                                <option value="">Select a model…</option>
+                                {internalModels.map((m) => (
+                                  <option key={`${m.kind}:${m.model_id}`} value={`${m.kind}:${m.model_id}`}>
+                                    {m.kind === "trained" ? "Trained" : "Uploaded"} · {modelListLabel(m)}
+                                    {lifecycleSuffix(m)}
+                                  </option>
+                                ))}
+                              </select>
+                            </Field>
+                          ) : null}
+                          {!pilot && trainerRunsFromActivity.length > 0 ? (
+                            <Field
+                              label={
+                                <>
+                                  Completed trainer run
+                                  <Link
+                                    to={scopedPath(pilot, "/tools/run-log")}
+                                    className="ml-auto text-[11px] font-normal text-white/45 underline-offset-2 hover:text-white/80 hover:underline"
+                                  >
+                                    Open Search Hub
+                                  </Link>
+                                </>
+                              }
+                            >
+                              <select
+                                value={activityTrainerRunId}
+                                onChange={(e) => handleActivityTrainerPicked(e.target.value)}
+                                className={fieldClass}
+                                aria-label="Completed trainer run"
+                              >
+                                <option value="">Select a completed trainer run…</option>
+                                {trainerRunsFromActivity.map((r) => (
+                                  <option key={r.id} value={r.id}>
+                                    {runLabel(r, modelNamesByRun)} · {formatRunStamp(r.updated_at)}
+                                  </option>
+                                ))}
+                              </select>
+                            </Field>
+                          ) : null}
                         </div>
-                      </Note>
+                      </details>
                     ) : null}
+
+                    <LazyResearchArtifactPicker
+                      open={modelLibraryOpen}
+                      onOpenChange={setModelLibraryOpen}
+                      category="model"
+                      title="Select backtest model"
+                      description="Browse models across all research, favorites, and experiments. Selecting a model never starts a backtest."
+                      selectedKey={selectedInternalModel?.model_id}
+                      selectedKeys={
+                        [
+                          selectedInternalModel?.model_id,
+                          selectedInternalModel?.training_run_id,
+                        ].filter(Boolean) as string[]
+                      }
+                      initialExperimentId={experimentFolderId || null}
+                      eligibility={(item) => {
+                        if (item.category !== "model") return { ok: false, reason: "Not a model." };
+                        const matched = resolveInternalModel(internalModels, item);
+                        if (!matched) {
+                          return { ok: false, reason: "Not available as a Backtester model in this workspace." };
+                        }
+                        return { ok: true };
+                      }}
+                      onSelect={(item) => {
+                        if (item.category !== "model") return;
+                        const matched = resolveInternalModel(internalModels, item);
+                        if (!matched) return;
+                        selectInternalModel(matched);
+                      }}
+                      emptyLabel="No compatible models found."
+                    />
                   </div>
                 </StepSection>
+                </div>
 
+                <div id="backtest-data">
                 <StepSection
                   step={2}
                   title="Test data"
                   status={hasDataset ? "done" : "todo"}
-                  description="Out-of-sample charts the model has not seen: generate a fitting set or pick an existing one."
+                  description="Browse compatible datasets from your research library or generate a matching out-of-sample test set."
                 >
                   {pilot ? <WorkflowCue active={hasModel && !hasDataset}>Select compatible evaluation data.</WorkflowCue> : null}
+                  {periodObservation ? <div className="mb-3"><ResultObservation observation={periodObservation} /></div> : null}
                   <div className="space-y-3">
-                    <button
-                      type="button"
-                      onClick={() => setIsTestDataModalOpen(true)}
-                      disabled={!selectedInternalModel || testDataBusy}
-                      className={`${toolUI.secondaryBtn} h-10 w-full`}
-                    >
-                      {testDataBusy ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> : <Zap className="h-4 w-4" aria-hidden />}
-                      {!selectedInternalModel ? "Pick a model first" : testDataBusy ? "Generating…" : "Generate fitting test set"}
-                    </button>
-
-                    {datasets.length > 0 ? (
-                      <Field
-                        label="Or pick an existing folder"
-                        tip="Test sets are generated for backtesting. Training datasets are listed separately: a model scored on data it was trained on is not an independent test."
-                      >
-                        <div className="flex items-center gap-2">
-                          <select
-                            value={pickedDatasetId}
-                            onChange={(e) => handleDatasetPicked(e.target.value)}
-                            className={`${fieldClass} min-w-0 flex-1`}
-                          >
-                            <option value="">Select an existing folder…</option>
-                            {testFolders.length > 0 && (
-                              <optgroup label="Test sets (for backtesting)">
-                                {testFolders.map((d) => (
-                                  <option key={d.dataset_id} value={d.dataset_id} title={`Dataset id ${d.dataset_id}`}>
-                                    {datasetListLabel(d)}
-                                  </option>
-                                ))}
-                              </optgroup>
-                            )}
-                            {otherFolders.length > 0 && (
-                              <optgroup label={otherFolders.some((d) => d.kind === "training") ? "Training datasets (not an independent test)" : "Other datasets"}>
-                                {otherFolders.map((d) => (
-                                  <option key={d.dataset_id} value={d.dataset_id} title={`Dataset id ${d.dataset_id}`}>
-                                    {datasetListLabel(d)}
-                                  </option>
-                                ))}
-                              </optgroup>
-                            )}
-                          </select>
+                    {pickedDatasetId && uploadedDataset ? (
+                      <>
+                        <SelectedDatasetCard
+                          datasetId={pickedDatasetId}
+                          displayName={activeDatasetName}
+                          symbols={pickedDataset?.symbols ?? datasetCaps?.chart_contract?.symbols ?? null}
+                          timeframe={pickedDataset?.timeframe ?? datasetCaps?.label_definition?.timeframe ?? datasetCaps?.chart_contract?.timeframe ?? null}
+                          periodStart={pickedDataset?.period_start ?? datasetCaps?.chart_contract?.period_start ?? testDataResult?.summary?.start_date ?? null}
+                          periodEnd={pickedDataset?.period_end ?? datasetCaps?.chart_contract?.period_end ?? testDataResult?.summary?.end_date ?? null}
+                          totalImages={pickedDataset?.total_images ?? uploadedDataset.summary.total_images ?? null}
+                          kind={pickedDataset?.kind ?? datasetCaps?.chart_contract?.kind ?? null}
+                          experimentNames={activeDatasetExperiments}
+                          compatibility={structuredCompat}
+                          capabilities={datasetCaps}
+                          capabilitiesLoading={datasetCapsLoading}
+                          capabilitiesError={datasetCapsError}
+                          onRetryCapabilities={() => setCapsRetryNonce((n) => n + 1)}
+                          onChangeDataset={() => setDatasetLibraryOpen(true)}
+                          inspectHref={scopedPath(
+                            pilot,
+                            `/tools/run-log?tab=datasets&inspect=${encodeURIComponent(`dataset:${pickedDatasetId}`)}`,
+                          )}
+                        />
+                        <div className="flex flex-wrap items-center gap-2">
                           <button
                             type="button"
-                            onClick={() => void loadDatasets()}
-                            title="Refresh folder list"
-                            aria-label="Refresh folder list"
-                            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-white/12 bg-white/[0.04] text-white/60 transition hover:bg-white/[0.08]"
+                            onClick={() => setIsTestDataModalOpen(true)}
+                            disabled={!selectedInternalModel || testDataBusy}
+                            className={`${toolUI.secondaryBtn} h-9`}
                           >
-                            <RefreshCw className="h-4 w-4" aria-hidden />
+                            {testDataBusy ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> : <Zap className="h-4 w-4" aria-hidden />}
+                            {testDataBusy ? "Generating…" : "Generate matching test set"}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleDatasetRemoved}
+                            className="min-h-9 rounded-lg px-2.5 text-[12.5px] text-[#FAFAFA]/50 transition hover:text-[#FAFAFA]/80"
+                          >
+                            Clear selection
                           </button>
                         </div>
-                        {pickedDataset?.kind === "training" ? (
-                          <p className="mt-2 text-[12px] leading-relaxed text-amber-200/80">
-                            This is a training dataset. If the model was trained on it, results will look better than on new data and the backtest will not
-                            count as an independent test. Prefer a generated test set from a later period.
-                          </p>
-                        ) : null}
-                      </Field>
-                    ) : null}
-
-                    {testdataRunsFromActivity.length > 0 ? (
-                      <Field label="Or a test-data run" tip="Completed test-dataset generator runs.">
-                        <select
-                          value={activityTestdataRunId}
-                          onChange={(e) => void handleActivityTestdataPicked(e.target.value)}
-                          className={fieldClass}
-                        >
-                          <option value="">Select a completed test-data run…</option>
-                          {testdataRunsFromActivity.map((r) => (
-                            <option key={r.id} value={r.id}>
-                              {runLabel(r)} · {formatRunStamp(r.updated_at)}
-                            </option>
-                          ))}
-                        </select>
-                      </Field>
-                    ) : null}
-
-                    {pickedDatasetId && uploadedDataset ? (
-                      <div className="flex items-center justify-between gap-2 rounded-lg border border-white/10 bg-white/[0.04] px-3 py-2 text-[12px]">
-                        <span className="truncate text-white/85">
-                          Active: {activeDatasetName}
-                          {uploadedDataset.summary.total_images ? ` · ${uploadedDataset.summary.total_images} imgs` : ""}
-                        </span>
+                      </>
+                    ) : (
+                      <div className="flex flex-wrap items-center gap-2.5">
                         <button
                           type="button"
-                          onClick={handleDatasetRemoved}
-                          className="shrink-0 text-white/50 underline-offset-2 hover:text-white/80 hover:underline"
+                          onClick={() => setDatasetLibraryOpen(true)}
+                          className="inline-flex min-h-10 items-center gap-2 rounded-xl bg-[#FAFAFA] px-4 py-2 text-[13.5px] font-semibold text-[#050505] transition hover:bg-white"
                         >
-                          Clear
+                          <FolderOpen className="h-4 w-4" aria-hidden />
+                          Browse research library
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setIsTestDataModalOpen(true)}
+                          disabled={!selectedInternalModel || testDataBusy}
+                          className={`${toolUI.secondaryBtn} h-10`}
+                        >
+                          {testDataBusy ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> : <Zap className="h-4 w-4" aria-hidden />}
+                          {!selectedInternalModel ? "Select a model first" : testDataBusy ? "Generating…" : "Generate matching test set"}
                         </button>
                       </div>
+                    )}
+
+                    <LazyResearchArtifactPicker
+                      open={datasetLibraryOpen}
+                      onOpenChange={setDatasetLibraryOpen}
+                      category="dataset"
+                      datasetIntent="evaluation"
+                      title="Select test dataset"
+                      description="Browse all datasets, favorites, and nested experiments. Experiment membership does not by itself establish scientific independence."
+                      selectedKey={pickedDatasetId || null}
+                      initialExperimentId={experimentFolderId || null}
+                      eligibility={(item) => {
+                        if (item.category !== "dataset") return { ok: false, reason: "Not a dataset." };
+                        if (!item.datasetId) {
+                          return { ok: false, reason: "Archive only — extract or generate a registered folder first." };
+                        }
+                        if (!datasets.some((d) => d.dataset_id === item.datasetId)) {
+                          return { ok: false, reason: "Not in the Backtester dataset list for this account." };
+                        }
+                        if (item.kind === "training") {
+                          return {
+                            ok: true,
+                            reason: "Training dataset — not an independent test if this model was trained on it.",
+                          };
+                        }
+                        return { ok: true };
+                      }}
+                      compatibilityBadge={(item) => {
+                        if (item.category !== "dataset" || !resolvedModel) return null;
+                        const row = item.datasetId ? datasets.find((d) => d.dataset_id === item.datasetId) : undefined;
+                        const evalRes = evaluateModelDatasetCompatibility(resolvedModel, {
+                          datasetId: item.datasetId,
+                          kind: item.kind,
+                          symbols: row?.symbols ?? item.symbols,
+                          timeframe: row?.timeframe ?? item.timeframe,
+                          useCandles: row?.use_candles ?? null,
+                          timespanUnit: row?.timespan_unit ?? item.timespanUnit,
+                          timespanCount: row?.timespan_count ?? item.timespanCount,
+                          imageDimension: row?.image_dimension ?? null,
+                          useSma: row?.use_sma ?? null,
+                          smaLength: row?.sma_length ?? null,
+                          takeProfitFraction: row?.take_profit_fraction ?? item.takeProfit,
+                          stopLossFraction: row?.stop_loss_fraction ?? item.stopLoss,
+                          horizonBars: row?.horizon_bars ?? item.horizonBars,
+                          periodStart: row?.period_start ?? item.periodStart,
+                          periodEnd: row?.period_end ?? item.periodEnd,
+                          priceAdjustment: row?.price_adjustment ?? null,
+                        });
+                        if (evalRes.status === "compatible") {
+                          return { status: "compatible", label: "Compatible" };
+                        }
+                        if (evalRes.status === "incompatible") {
+                          return {
+                            status: "incompatible",
+                            label: "Incompatible",
+                            detail: evalRes.hardMismatches.map((m) => m.detail).join("; "),
+                          };
+                        }
+                        return { status: "insufficient_metadata", label: "Unverified" };
+                      }}
+                      onSelect={(item) => {
+                        if (item.category !== "dataset" || !item.datasetId) return;
+                        handleDatasetPicked(item.datasetId);
+                      }}
+                      emptyLabel="No registered datasets found."
+                    />
+
+                    {/* Subordinate manual folder fallback (secondary to research library picker) */}
+                    {datasets.length > 0 || (!pilot && testdataRunsFromActivity.length > 0) ? (
+                      <details className="rounded-lg border border-[#2E2E2E] bg-[#0D0D0D] px-3 py-2">
+                        <summary className="cursor-pointer text-[12px] text-[#FAFAFA]/50 hover:text-[#FAFAFA]/80">
+                          Manual folder selector
+                        </summary>
+                        <div className="mt-3 space-y-3 border-t border-[#2E2E2E] pt-3">
+                          {datasets.length > 0 ? (
+                            <Field
+                              label="Registered dataset folder"
+                              tip="Direct technical folder selector for resilience when bypassing the research library."
+                            >
+                              <div className="flex items-center gap-2">
+                                <select
+                                  value={pickedDatasetId}
+                                  onChange={(e) => handleDatasetPicked(e.target.value)}
+                                  className={`${fieldClass} min-w-0 flex-1`}
+                                >
+                                  <option value="">Select an existing folder…</option>
+                                  {testFolders.length > 0 && (
+                                    <optgroup label="Test sets (for backtesting)">
+                                      {testFolders.map((d) => (
+                                        <option key={d.dataset_id} value={d.dataset_id} title={`Dataset id ${d.dataset_id}`}>
+                                          {datasetListLabel(d)}
+                                        </option>
+                                      ))}
+                                    </optgroup>
+                                  )}
+                                  {otherFolders.length > 0 && (
+                                    <optgroup
+                                      label={
+                                        otherFolders.some((d) => d.kind === "training")
+                                          ? "Training datasets (not an independent test)"
+                                          : "Other datasets"
+                                      }
+                                    >
+                                      {otherFolders.map((d) => (
+                                        <option key={d.dataset_id} value={d.dataset_id} title={`Dataset id ${d.dataset_id}`}>
+                                          {datasetListLabel(d)}
+                                        </option>
+                                      ))}
+                                    </optgroup>
+                                  )}
+                                </select>
+                                <button
+                                  type="button"
+                                  onClick={() => void loadDatasets()}
+                                  title="Refresh folder list"
+                                  aria-label="Refresh folder list"
+                                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-white/12 bg-white/[0.04] text-white/60 transition hover:bg-white/[0.08]"
+                                >
+                                  <RefreshCw className="h-4 w-4" aria-hidden />
+                                </button>
+                              </div>
+                            </Field>
+                          ) : null}
+
+                          {!pilot && testdataRunsFromActivity.length > 0 ? (
+                            <Field label="Completed test-data run" tip="Completed test-dataset generator runs.">
+                              <select
+                                value={activityTestdataRunId}
+                                onChange={(e) => void handleActivityTestdataPicked(e.target.value)}
+                                className={fieldClass}
+                              >
+                                <option value="">Select a completed test-data run…</option>
+                                {testdataRunsFromActivity.map((r) => (
+                                  <option key={r.id} value={r.id}>
+                                    {runLabel(r)} · {formatRunStamp(r.updated_at)}
+                                  </option>
+                                ))}
+                              </select>
+                            </Field>
+                          ) : null}
+                        </div>
+                      </details>
                     ) : null}
 
-                    {(testDataRunId || testDataResult || testDataError) && (
-                      <div className={`space-y-3 p-3 ${toolUI.inset}`}>
+                    {(testDataRunId || testDataResult || testDataError || testDataAssignmentWarning) && (
+                      <div className={`space-y-3 p-3.5 ${toolUI.inset}`}>
                         {testDataError ? <Note tone="bad">{testDataError}</Note> : null}
+                        {testDataAssignmentWarning ? <Note tone="warn">{testDataAssignmentWarning}</Note> : null}
                         {testDataBusy ? (
                           <div className="space-y-2">
                             <div className="flex items-center justify-between text-[12.5px]">
@@ -1448,26 +2427,40 @@ export default function Backtester({ pilot = false }: { pilot?: boolean }) {
                           </div>
                         ) : null}
                         {testDataResult ? (
-                          <div className="flex items-start gap-2">
-                            <CheckCircle className="mt-0.5 h-4 w-4 shrink-0 text-emerald-300" />
-                            <div className="min-w-0">
-                              <p className="text-[13px] font-medium text-white">{testDataResult.dataset_name || "Test dataset"} attached</p>
-                              <p className="text-[12px] text-white/55">
-                                {testDataResult.summary.total_images} images
-                                {testDataResult.summary.start_date && testDataResult.summary.end_date
-                                  ? ` · ${testDataResult.summary.start_date} → ${testDataResult.summary.end_date}`
-                                  : ""}
-                              </p>
+                          <div className="flex flex-wrap items-center justify-between gap-3">
+                            <div className="flex items-start gap-2 min-w-0">
+                              <CheckCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#A6ECC8]" aria-hidden />
+                              <div className="min-w-0">
+                                <p className="truncate text-[13.5px] font-medium text-[#FAFAFA]">
+                                  {testDataResult.dataset_name || "Test dataset"} ready
+                                </p>
+                                <p className="text-[12px] text-[#FAFAFA]/60">
+                                  {testDataResult.summary.total_images.toLocaleString("en-US")} charts
+                                  {testDataResult.summary.start_date && testDataResult.summary.end_date
+                                    ? ` · ${testDataResult.summary.start_date} → ${testDataResult.summary.end_date}`
+                                    : ""}
+                                </p>
+                              </div>
                             </div>
+                            <button
+                              type="button"
+                              onClick={handleContinueWithGeneratedDataset}
+                              className="inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-lg bg-[#FAFAFA] px-3.5 py-2 text-[13px] font-semibold text-[#050505] transition hover:bg-white"
+                            >
+                              Continue to Backtester
+                              <ArrowRight className="h-3.5 w-3.5" aria-hidden />
+                            </button>
                           </div>
                         ) : null}
                       </div>
                     )}
                   </div>
                 </StepSection>
+                </div>
               </>
             ) : (
               <>
+                <div id="backtest-model">
                 <StepSection
                   step={1}
                   title="Model"
@@ -1482,7 +2475,9 @@ export default function Backtester({ pilot = false }: { pilot?: boolean }) {
                     uploadedModel={uploadedModel}
                   />
                 </StepSection>
+                </div>
 
+                <div id="backtest-data">
                 <StepSection
                   step={2}
                   title="Test data"
@@ -1496,6 +2491,7 @@ export default function Backtester({ pilot = false }: { pilot?: boolean }) {
                     uploadedDataset={datasetFromUpload ? uploadedDataset : null}
                   />
                 </StepSection>
+                </div>
               </>
             )}
             </StepGrid>
@@ -1605,13 +2601,16 @@ export default function Backtester({ pilot = false }: { pilot?: boolean }) {
                 ) : null}
 
                 {datasetIdForCaps ? (
-                  datasetCapsError ? (
-                    <Note>Could not check which engine this dataset supports ({datasetCapsError}). The server will decide when the run starts.</Note>
-                  ) : !datasetCaps ? (
+                  datasetCapsLoading ? (
                     <Note>Checking dataset…</Note>
-                  ) : marketDataMissing.length > 0 ? (
+                  ) : datasetCapsError ? (
+                    <Note tone={capsFatalError ? "bad" : "warn"}>
+                      Could not check which engine this dataset supports ({datasetCapsError}).
+                      {capsFatalError ? " Fix or retry before starting." : " The server will decide when the run starts."}
+                    </Note>
+                  ) : capsUnsupported ? (
                     <Note tone="bad" title="This test dataset cannot be backtested">
-                      {datasetCaps.reason}
+                      {datasetCaps?.reason}
                     </Note>
                   ) : isV2 ? (
                     <Note title="Price-based simulation (v2)">
@@ -1623,7 +2622,7 @@ export default function Backtester({ pilot = false }: { pilot?: boolean }) {
                     </Note>
                   ) : (
                     <Note tone="warn" title="Legacy label-payoff estimate — not a price-based trading simulation.">
-                      {datasetCaps.reason}
+                      {datasetCaps?.reason}
                     </Note>
                   )
                 ) : null}
@@ -1745,18 +2744,47 @@ export default function Backtester({ pilot = false }: { pilot?: boolean }) {
                         className={fieldClass}
                       />
                     </Field>
-                    {isV2 ? (
+                    {showV2PortfolioControls ? (
                       <>
-                        <Field label="Max gross exposure %" tip="New entries are skipped when open positions would exceed this share of equity.">
+                        <Field label="Max gross exposure %" tip="New entries are skipped when open positions would exceed this share of prior-close equity.">
                           <FreeNumberField value={config.maxExposurePct} onChange={(n) => setConfig({ ...config, maxExposurePct: n })} className={fieldClass} />
                         </Field>
-                        <Field label="Max open positions" tip="Maximum simultaneous positions; one position per symbol at a time.">
+                        <Field
+                          label="Max open positions"
+                          tip="Maximum simultaneous open trading lots across the portfolio (counts individual lots, not unique symbols)."
+                        >
                           <FreeNumberField
                             value={config.maxConcurrentPositions}
                             onChange={(n) => setConfig({ ...config, maxConcurrentPositions: Math.max(1, Math.round(n)) })}
                             className={fieldClass}
                           />
                         </Field>
+                        {config.positionPolicy === POSITION_POLICY_MULTIPLE ? (
+                          <Field
+                            label="Per-asset cap (optional)"
+                            tip="Optional limit on simultaneous open lots within a single asset. Leave blank to use the global max open positions."
+                          >
+                            <input
+                              type="number"
+                              min={1}
+                              step={1}
+                              placeholder={`Global (${config.maxConcurrentPositions})`}
+                              value={config.maxPositionsPerSymbol ?? ""}
+                              onChange={(e) => {
+                                const raw = e.target.value.trim();
+                                if (!raw) {
+                                  setConfig({ ...config, maxPositionsPerSymbol: null });
+                                  return;
+                                }
+                                const parsed = Math.round(Number(raw));
+                                if (Number.isFinite(parsed) && parsed >= 1) {
+                                  setConfig({ ...config, maxPositionsPerSymbol: parsed });
+                                }
+                              }}
+                              className={fieldClass}
+                            />
+                          </Field>
+                        ) : null}
                       </>
                     ) : null}
                   </FieldGroup>
@@ -1778,10 +2806,79 @@ export default function Backtester({ pilot = false }: { pilot?: boolean }) {
                     </Field>
                   </FieldGroup>
                 </div>
+
+                {showV2PortfolioControls ? (
+                  <div className="rounded-lg border border-white/[0.08] bg-[#0D0D0D] p-4 space-y-3" data-testid="bt-position-policy">
+                    <div className="flex flex-wrap items-baseline justify-between gap-2">
+                      <div>
+                        <p className="text-[13px] font-medium text-[#FAFAFA]">Position policy</p>
+                        <p className="mt-0.5 text-[12px] text-white/55">
+                          Controls whether overlapping signals on the same asset can open independent trading lots.
+                        </p>
+                      </div>
+                      <span className="font-digits text-[11.5px] text-white/45">
+                        {config.positionSizePct}% / lot · max {config.maxConcurrentPositions} lots · {config.maxExposurePct}% cap
+                      </span>
+                    </div>
+                    <div className="grid gap-2.5 sm:grid-cols-2" role="radiogroup" aria-label="Position policy">
+                      {POSITION_POLICY_OPTIONS.map((opt) => {
+                        const active = config.positionPolicy === opt.value;
+                        return (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            role="radio"
+                            aria-checked={active}
+                            onClick={() =>
+                              setConfig({
+                                ...config,
+                                positionPolicy: opt.value,
+                                maxPositionsPerSymbol:
+                                  opt.value === POSITION_POLICY_SINGLE ? null : config.maxPositionsPerSymbol,
+                              })
+                            }
+                            className={`rounded-md border px-3.5 py-2.5 text-left transition ${
+                              active
+                                ? "border-[#A6ECC8]/60 bg-[#141414] text-[#FAFAFA]"
+                                : "border-white/[0.08] bg-[#090909] text-white/70 hover:border-white/20 hover:text-white"
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[13px] font-medium">{opt.label}</span>
+                              <span
+                                className={`h-2 w-2 rounded-full ${
+                                  active ? "bg-[#A6ECC8]" : "border border-white/25 bg-transparent"
+                                }`}
+                              />
+                            </div>
+                            <p className="mt-1 text-[12px] leading-relaxed text-white/55">{opt.description}</p>
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <p className="rounded-md border border-white/[0.06] bg-white/[0.02] px-3 py-2 text-[12px] leading-relaxed text-white/70">
+                      {describePortfolioPolicyInteraction({
+                        policy: config.positionPolicy,
+                        positionSizePct: config.positionSizePct,
+                        maxConcurrentPositions: config.maxConcurrentPositions,
+                        maxExposurePct: config.maxExposurePct,
+                        maxPositionsPerSymbol: config.maxPositionsPerSymbol,
+                        selectedSymbols: Array.isArray(pickedDataset?.symbols)
+                          ? pickedDataset.symbols
+                          : typeof pickedDataset?.symbols === "string"
+                            ? pickedDataset.symbols
+                                .split(",")
+                                .map((s) => s.trim())
+                                .filter(Boolean)
+                            : [],
+                      })}
+                    </p>
+                  </div>
+                ) : null}
               </div>
             </StepSection>
             {pilot ? (
-              <RecentRunsBlock tool="backtester" title="Recent backtests" />
+              <RecentBacktestsPanel title="Recent backtests" />
             ) : null}
             </div>
 
@@ -1792,7 +2889,6 @@ export default function Backtester({ pilot = false }: { pilot?: boolean }) {
                     <h2 className="text-[15px] font-semibold leading-7 text-[#FAFAFA]">Review</h2>
                     <p className="text-[12.5px] leading-relaxed text-white/50">Compatibility and integrity summary of exactly what will be simulated.</p>
                   </div>
-                  {missingReason ? <p className="text-[13px] leading-relaxed text-[#FCD34D]">{missingReason}</p> : null}
                   <CheckList items={readiness} />
                   <ExperimentSelector
                     value={experimentFolderId}
@@ -1839,7 +2935,16 @@ export default function Backtester({ pilot = false }: { pilot?: boolean }) {
                   />
                 </div>
                 <div className="flex flex-col justify-end gap-2.5 lg:border-l lg:border-white/[0.07] lg:pl-5" data-tour="bt-run">
+                  <SubmissionUncertainty tool="backtester" resultsPath={backtestResultsPath} />
+                  <OperationConflictNotice
+                    conflict={operationConflict}
+                    existingRunHref={operationConflict?.existingRunId ? backtestResultsPath(operationConflict.existingRunId) : null}
+                    onRetryFresh={() => void submitBacktest(true)}
+                    onDismiss={() => setOperationConflict(null)}
+                    busy={isSubmitting}
+                  />
                   {error ? <Note tone="bad">{error}</Note> : null}
+                  {disabledReasonNotice}
                   <button
                     type="submit"
                     data-help="bt-run"
@@ -1864,67 +2969,8 @@ export default function Backtester({ pilot = false }: { pilot?: boolean }) {
             </StepSection>
             )}
 
-            {currentRunId && runStatus ? (
-              <div className={`${toolUI.card} p-5 ${span} ${pilot ? "lg:max-h-[min(24rem,40vh)] lg:overflow-y-auto" : ""}`}>
-                <div className="mb-4 flex items-center justify-between">
-                  <div className="flex items-center gap-3">
-                    {runStatus.status === "running" ? <Loader2 className="h-5 w-5 animate-spin text-white/70" /> : null}
-                    {runStatus.status === "succeeded" ? <CheckCircle className="h-5 w-5 text-emerald-400" /> : null}
-                    {runStatus.status === "failed" ? <XCircle className="h-5 w-5 text-red-400" /> : null}
-                    <h3 className="text-[15px] font-medium text-white">
-                      Backtest{" "}
-                      {runStatus.status === "running" ? "Running" : runStatus.status === "succeeded" ? "Completed" : "Failed"}
-                    </h3>
-                  </div>
-                  <div className="text-[12px] text-white/45">Run ID: {currentRunId.slice(-8)}</div>
-                </div>
-
-                <div className="mb-4">
-                  <div className="mb-2 h-2 w-full overflow-hidden rounded-full bg-black/40">
-                    <div
-                      className="h-2 rounded-full bg-white transition-[width] duration-300 ease-out"
-                      style={{ width: `${Math.max(3, Math.min(100, backtestShown * 100))}%` }}
-                    />
-                  </div>
-                  <div className="flex justify-between text-[13px]">
-                    <span className="text-white/70">{runStatus.message}</span>
-                    <span className="text-white/45">{Math.round(backtestShown * 100)}%</span>
-                  </div>
-                </div>
-
-                <div className="max-h-48 overflow-y-auto rounded-lg border border-white/15 bg-black/40 p-4">
-                  <div className="whitespace-pre-wrap font-mono text-xs text-white/70">
-                    {runLogs || "Waiting for logs..."}
-                    <div ref={logsEndRef} />
-                  </div>
-                </div>
-
-                {runStatus.status === "failed" ? (
-                  <div className="mt-4 rounded-lg border border-red-500/20 bg-red-500/10 p-4">
-                    <div className="mb-2 flex items-center gap-2">
-                      <AlertTriangle className="h-4 w-4 text-red-400" />
-                      <span className="font-medium text-red-300">Backtest failed</span>
-                    </div>
-                    <p className="text-sm text-red-200">{runStatus.message}</p>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setCurrentRunId(null);
-                        setRunStatus(null);
-                        setRunLogs("");
-                      }}
-                      className="mt-3 rounded-lg border border-red-500/30 bg-red-500/20 px-4 py-2 text-sm text-red-200 transition hover:bg-red-500/30"
-                    >
-                      Try again
-                    </button>
-                  </div>
-                ) : null}
-              </div>
-            ) : null}
-
             {!pilot ? (
-            <RecentRunsBlock
-              tool="backtester"
+            <RecentBacktestsPanel
               title="Recent backtests"
               hrefFor={(href) => scopedPath(false, href)}
             />
@@ -1954,6 +3000,9 @@ export default function Backtester({ pilot = false }: { pilot?: boolean }) {
               ? "uploaded-model"
               : undefined
         }
+        selectedModelName={activeModelName || null}
+        experimentFolderId={experimentFolderId || null}
+        experimentName={experimentFolderId ? experimentNameById.get(experimentFolderId) ?? null : null}
       />
       {assistance ? <BacktestAssistance context={assistance} /> : null}
     </div>

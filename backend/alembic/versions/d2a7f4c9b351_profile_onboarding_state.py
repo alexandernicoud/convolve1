@@ -12,6 +12,8 @@ from typing import Sequence, Union
 from alembic import op
 import sqlalchemy as sa
 
+from app.migration_compat import add_column_if_missing
+
 
 revision: str = "d2a7f4c9b351"
 down_revision: Union[str, Sequence[str], None] = "c5f8a3d1e290"
@@ -20,7 +22,7 @@ depends_on: Union[str, Sequence[str], None] = None
 
 
 def upgrade() -> None:
-    op.add_column("profiles", sa.Column("onboarding_json", sa.Text(), nullable=True))
+    add_column_if_missing("profiles", sa.Column("onboarding_json", sa.Text(), nullable=True))
 
 
 def downgrade() -> None:

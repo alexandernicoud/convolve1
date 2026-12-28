@@ -68,7 +68,10 @@ def overview(now: Optional[datetime] = None) -> Dict[str, Any]:
     db = SessionLocal()
     try:
         profiles = db.query(Profile).all()
-        runs = db.query(PipelineRun.user_id, PipelineRun.tool, PipelineRun.status, PipelineRun.created_at).all()
+        runs = db.query(
+            PipelineRun.user_id, PipelineRun.tool, PipelineRun.status, PipelineRun.created_at,
+            PipelineRun.finished_at, PipelineRun.artifact_ref, PipelineRun.route, PipelineRun.worker_id,
+        ).all()
         datasets = _by_user(db.query(UserDataset.user_id, func.count()).group_by(UserDataset.user_id).all())
         models = _by_user(db.query(UserModel.user_id, func.count()).group_by(UserModel.user_id).all())
         bots = _by_user(db.query(Bot.user_id, func.count()).group_by(Bot.user_id).all())
@@ -81,6 +84,8 @@ def overview(now: Optional[datetime] = None) -> Dict[str, Any]:
         recent = (
             db.query(PipelineRun).order_by(PipelineRun.created_at.desc()).limit(60).all()
         )
+        from app.services.assistant import admin_usage_summary
+        assistant_usage = admin_usage_summary(db, now=now)
     finally:
         db.close()
 
@@ -98,15 +103,23 @@ def overview(now: Optional[datetime] = None) -> Dict[str, Any]:
         row["email"] = a["email"] or row.get("email")
 
     per_user_runs: Dict[str, Counter] = defaultdict(Counter)
+    per_user_completed: Dict[str, int] = defaultdict(int)
     last_activity: Dict[str, datetime] = {}
+    last_established: Dict[str, datetime] = {}
     tools: Dict[str, Counter] = defaultdict(Counter)
-    for uid, tool, status, created in runs:
+    for uid, tool, status, created, finished, artifact, route, worker in runs:
         key = str(uid) if uid else "anonymous"
         per_user_runs[key][status or "unknown"] += 1
         tools[tool or "unknown"][status or "unknown"] += 1
-        created = _aware(created)
-        if created and (key not in last_activity or created > last_activity[key]):
-            last_activity[key] = created
+        created_at = _aware(created)
+        if created_at and (key not in last_activity or created_at > last_activity[key]):
+            last_activity[key] = created_at
+        if _run_established(finished, artifact, route, worker):
+            per_user_completed[key] += 1
+            tools[tool or "unknown"]["completed"] += 1
+            stamp = _aware(finished) or created_at
+            if stamp and (key not in last_established or stamp > last_established[key]):
+                last_established[key] = stamp
 
     users: List[Dict[str, Any]] = []
     for uid, u in by_id.items():
@@ -135,7 +148,7 @@ def overview(now: Optional[datetime] = None) -> Dict[str, Any]:
         {"date": (now - timedelta(days=d)).date().isoformat(), "count": daily.get((now - timedelta(days=d)).date().isoformat(), 0)}
         for d in range(29, -1, -1)
     ]
-    run_week = sum(1 for _, _, _, c in runs if _aware(c) and _aware(c) >= now - timedelta(days=7))
+    run_week = sum(1 for row in runs if _aware(row[3]) and _aware(row[3]) >= now - timedelta(days=7))
     emails = {uid: u.get("email") for uid, u in by_id.items()}
 
     return {
@@ -145,9 +158,12 @@ def overview(now: Optional[datetime] = None) -> Dict[str, Any]:
             "accounts": len(by_id),
             "signups_7d": created_within(7),
             "signups_30d": created_within(30),
-            "active_7d": sum(1 for uid, t in last_activity.items() if uid != "anonymous" and t >= now - timedelta(days=7)),
+            "active_7d": sum(
+                1 for uid, stamp in last_established.items()
+                if uid != "anonymous" and stamp >= now - timedelta(days=7)
+            ),
             "opened_workspace": sum(1 for u in by_id.values() if u.get("opened_workspace")),
-            "ran_experiment": sum(1 for uid in by_id if per_user_runs.get(uid)),
+            "ran_experiment": sum(1 for uid in by_id if per_user_completed.get(uid)),
             "runs": len(runs), "runs_7d": run_week,
             "feedback": len(feedback_users),
             "contact_messages": contact_total, "contact_messages_7d": contact_week,
@@ -162,7 +178,13 @@ def overview(now: Optional[datetime] = None) -> Dict[str, Any]:
              "created_at": _iso(_aware(r.created_at)), "finished_at": _iso(_aware(r.finished_at))}
             for r in recent
         ],
+        "assistant_usage": assistant_usage,
     }
+
+
+def _run_established(finished, artifact, route, worker) -> bool:
+    """Completion metadata, not the status string."""
+    return finished is not None or bool(artifact) or bool(route and worker)
 
 
 def _by_user(rows: List[Any]) -> Dict[str, int]:

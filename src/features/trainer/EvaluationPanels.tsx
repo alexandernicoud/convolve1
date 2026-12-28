@@ -7,6 +7,7 @@ import { axisLabel, axisProps, ChartFrame, ChartTooltip, gridProps } from "@/com
 import { Caveat, Chip, KV, Panel } from "@/features/review/components/primitives";
 import { SplitPreviewView } from "./SplitPreview";
 import { baselineTag, findings, histogramShares, metricRows, selectionName, stoppingText, type MetricRow } from "./evaluation";
+import { epochField } from "./epochFields";
 
 const PART_TITLE: Record<string, string> = { validation: "Validation", test: "Test period" };
 
@@ -257,7 +258,7 @@ const VTR_DESCRIPTION =
   "Validation Trading Return measures simulated portfolio performance during the validation period under the configured execution and capital constraints. It is not independent out-of-sample performance.";
 
 function metricDomainFor(rows: TrainingSession["history"], keys: ReadonlyArray<{ key: string }>): [number, number] {
-  const values = rows.flatMap((r) => keys.map((s) => (r as Record<string, number | null | undefined>)[s.key])).filter(isFiniteNum);
+  const values = rows.flatMap((r) => keys.map((s) => epochField(r, s.key))).filter(isFiniteNum);
   if (!values.length) return [0, 1];
   return [
     Math.max(0, Math.floor(Math.min(0, ...values) * 20) / 20),

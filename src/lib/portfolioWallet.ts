@@ -4,9 +4,11 @@ import { getSessionUserId } from "@/session/lifecycle";
 const NAME = "paper-wallet";
 
 /**
- * Local paper-trading figure used to compare a deploy form with allocated capital.
- * It is not the server bot ledger and not a broker balance.
- * The server does not store this number. An unscoped legacy balance is not transferred.
+ * @deprecated D4 replaced browser-local paper wallet storage with the authoritative
+ * server-side paper wallet API (`paperWalletApi` in `@/lib/api`).
+ *
+ * Retained solely for legacy archive compatibility. Must NEVER be used to authorize
+ * deployments, compute available allocation capacity, or report authoritative balances.
  */
 function userId(): string | null {
   const id = getSessionUserId();

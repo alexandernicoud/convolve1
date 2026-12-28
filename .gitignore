@@ -25,6 +25,8 @@ lerna-debug.log*
 .env.*.local
 backend/.env
 backend/.env.local
+backend/.env.stripe.local
+.env.stripe.local
 
 # Keep env templates
 !.env.example
@@ -62,6 +64,11 @@ backend/datasets/
 backend/models/
 backend/bot_data/
 backend/app.db
+app.db
+backend/.d10a-acceptance/
+backend/.d10r-recovery/
+.tmp-hero-qa/
+.tmp-qa/
 
 # nested legacy artifact dirs
 backend/backend/runs/
@@ -71,6 +78,7 @@ backend/backend/models/
 # OS / Editor
 # -----------------------------
 .DS_Store
+.cursor/
 .vscode/*
 !.vscode/extensions.json
 .idea/
@@ -81,3 +89,6 @@ backend/backend/models/
 *.sw?
 tmp/
 temp/
+
+backend/library_labels.json
+launch-assets/

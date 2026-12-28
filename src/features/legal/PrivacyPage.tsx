@@ -85,14 +85,19 @@ export default function PrivacyPage() {
           Messages are read only by the founder.
         </p>
         <p>
-          <strong>Feedback questionnaire.</strong> During the free public beta, the questionnaire is needed once before
+          <strong>Feedback questionnaire.</strong> When the questionnaire gate is active, it is needed once before
           starting new experiments after your first successful ones; it never limits access to your results, account
           settings, data export or account deletion. When you complete it we store your answers (ratings, choices and an
           optional free-text comment), the questionnaire version and the time, linked to your account, together with the
-          record of the bonus credits granted. Answers are used only to improve Convolve and are read only by the founder,
-          who sees them under a pseudonymous respondent code without your name, email or account identifier. They are not
-          shared, sold or used for marketing, and are included in your data export. Please do not include sensitive
-          personal information in free-text answers.
+          record of the bonus credits granted. Answers are used only to improve Convolve and are read only by the founder.
+          When the questionnaire offers “You may contact me about my feedback” and you select it, an authorized
+          administrator may use the email address on your account to discuss that feedback. If you leave it unselected, or
+          the questionnaire did not offer the choice, the founder sees a respondent code without your name, email or
+          account identifier. The choice does not affect the bonus credits and is not consent to newsletters or other
+          promotional messages. The questionnaire can be completed once, so the choice is kept with that response. There
+          is no separate switch to withdraw it. Deleting your account deletes the response, including any contact
+          permission recorded with it. Answers are not shared or sold, and are included in your data export. Please do not
+          include sensitive personal information in free-text answers.
         </p>
         <p>
           <strong>Citations and invites.</strong> If you claim the citation bonus we store the address and any file you
@@ -139,6 +144,7 @@ export default function PrivacyPage() {
             ["Keeping accounting and tax records; determining the applicable consumer rights and taxes from your billing country", "Payment and billing data", "Legal obligation (Art. 6(1)(c))"],
             ["Answering contact requests and protecting the form against spam", "Contact messages, hashed IP address", "Legitimate interests / pre-contractual steps (Art. 6(1)(f), (b))"],
             ["Evaluating feedback to improve Convolve and granting the promised bonus credits", "Feedback answers, credit ledger", "Performance of a contract for the bonus (Art. 6(1)(b)); legitimate interests in improving the service (Art. 6(1)(f))"],
+            ["Discussing feedback with a researcher who selected that option", "Account email, only for that response", "Consent (Art. 6(1)(a))"],
             ["Enforcing the restriction of paid plans to permitted countries", "Declared, billing-address and card-issuing country", "Legal obligation and legitimate interests (Art. 6(1)(c), (f))"],
             ["Recording acceptance of the Terms of Service", "Terms version and time", "Legitimate interests in proving the agreement (Art. 6(1)(f))"],
             ["Complying with legal obligations", "As required", "Legal obligation (Art. 6(1)(c))"],

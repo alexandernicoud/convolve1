@@ -19,9 +19,40 @@ export function canonicalDevOrigin(origin: string): string {
 
 export function safeAppPath(raw: string | null | undefined, fallback = "/dashboard"): string {
   const path = (raw || "").trim();
-  if (!path.startsWith("/") || path.startsWith("//") || path.includes("://")) return fallback;
+  if (!path.startsWith("/") || path.startsWith("//") || path.includes("://") || path.includes("\\")) return fallback;
   if (/^\/(login|signup|auth)(\/|\?|#|$)/.test(path)) return fallback;
   return path;
+}
+
+/** Where an ordinary sign-in lands when the visitor did not ask for a specific page. */
+export const ORDINARY_AUTH_DESTINATION = "/dashboard";
+
+/**
+ * An explicit continuation is a protected workspace path, the first-model launch,
+ * or Help. The public homepage and other marketing pages are not continuations.
+ */
+export function isExplicitAuthDestination(pathname: string): boolean {
+  if (pathname === "/help" || pathname.startsWith("/help/")) return true;
+  if (pathname === "/first-model/launch" || pathname.startsWith("/first-model/launch/")) return true;
+  if (pathname === "/account" || pathname === "/credits") return true;
+  if (pathname === "/dashboard" || pathname.startsWith("/dashboard/")) return true;
+  if (pathname.startsWith("/tools/")) return true;
+  if (pathname.startsWith("/archive")) return true;
+  if (pathname.startsWith("/products/labeling-optimizer/")) return true;
+  if (pathname.startsWith("/products/trainer/")) return true;
+  return false;
+}
+
+/** Validated post-authentication path. Public pages, including `/`, become Overview. */
+export function authContinuation(raw: string | null | undefined): string {
+  const path = safeAppPath(raw, ORDINARY_AUTH_DESTINATION);
+  const pathname = path.split(/[?#]/)[0] || "/";
+  if (!isExplicitAuthDestination(pathname)) return ORDINARY_AUTH_DESTINATION;
+  return path;
+}
+
+export function isOrdinaryOverviewDestination(destination: string): boolean {
+  return (destination.split(/[?#]/)[0] || "/") === ORDINARY_AUTH_DESTINATION;
 }
 
 export function oauthCallbackPath(nextPath: string): string {

@@ -95,11 +95,11 @@ export function inviteLink(origin: string, code: string): string {
   return `${origin.replace(/\/+$/, "")}/signup?${REFERRAL_PARAM}=${encodeURIComponent(code)}`;
 }
 
-export function inviteMessage(code: string, link: string, credits: number, freeBeta = false): string {
-  if (freeBeta) {
+export function inviteMessage(code: string, link: string, credits: number, checkoutOff = false): string {
+  if (checkoutOff) {
     return (
-      `I use Convolve to test whether chart patterns actually predict anything. It is free during the public beta: ${link} ` +
-      `(invite code ${code}). Once paid plans launch, starting your first plan with my code adds up to ${credits} bonus credits.`
+      `I use Convolve to test whether chart patterns actually predict anything. Paid checkout is not available yet: ${link} ` +
+      `(invite code ${code}). Once paid plans can be purchased, starting your first plan with my code adds up to ${credits} bonus credits.`
     );
   }
   return (
@@ -109,9 +109,9 @@ export function inviteMessage(code: string, link: string, credits: number, freeB
 }
 
 /** Copy for an invited account whose bonus is still pending. */
-export function pendingInviteText(rewardText: string, freeBeta: boolean): string {
-  return freeBeta
-    ? `You joined through an ambassador's invite. Your bonus credits (${rewardText}) are added when you start your first paid plan; paid plans open after the public beta.`
+export function pendingInviteText(rewardText: string, checkoutOff: boolean): string {
+  return checkoutOff
+    ? `You joined through an ambassador's invite. Your bonus credits (${rewardText}) are added when you start your first paid plan; paid checkout is not available yet.`
     : `You joined through an ambassador's invite: start a plan to get your bonus credits (${rewardText}).`;
 }
 

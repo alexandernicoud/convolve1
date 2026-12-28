@@ -295,7 +295,8 @@ def test_lifecycle_rules_only_expire_staged_uploads_and_training_checkpoints():
 def test_upload_cors_allows_only_browser_put_from_production_origins():
     (entry,) = json.loads((DEPLOY / "upload-cors.json").read_text())
     assert set(entry["method"]) == {"PUT", "OPTIONS"}
-    assert all(o.startswith("https://") and o.endswith("we-convolve.com") for o in entry["origin"])
+    assert "https://www.tradeconvolve.com" in entry["origin"]
+    assert all(o.startswith("https://") and o.endswith(("tradeconvolve.com", "we-convolve.com")) for o in entry["origin"])
 
 
 def test_bot_requires_exactly_one_model_source(client, user_a, upload_store):

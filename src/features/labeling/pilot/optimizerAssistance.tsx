@@ -175,6 +175,11 @@ export function OptimizerResultsAssist({ conclusion, audit }: { conclusion: Conc
       topics: RESULT_TOPICS,
       findings,
       recommendations,
+      researchRef: {
+        tool: "labeling",
+        page: "completed",
+        label: audit?.symbol ? `Labeling Optimizer · ${audit.symbol}` : "Labeling Optimizer",
+      },
     };
   }, [conclusion, audit]);
   useAssistanceContext(context);

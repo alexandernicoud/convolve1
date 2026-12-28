@@ -1,7 +1,8 @@
 import { useState } from "react";
-import { motion, useTransform, type MotionValue } from "framer-motion";
+import { motion, useMotionValueEvent, useTransform, type MotionValue } from "framer-motion";
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion";
-import { CHAPTER, ChapterTitle, Container, Pinned, V2_SCROLL_PACE, usePinEnabled } from "../ui";
+import { cn } from "@/lib/utils";
+import { CHAPTER, ChapterTitle, Container, Pinned, V2_SCROLL_PACE, useMediaQuery, usePinEnabled } from "../ui";
 
 const FAQS: { q: string; a: string }[] = [
   {
@@ -47,32 +48,63 @@ function FaqBody({
   onOpenChange,
   titleOp,
   listOp,
+  items,
 }: {
   open: string | undefined;
   onOpenChange: (v: string | undefined) => void;
   titleOp?: number | MotionValue<number>;
   listOp?: number | MotionValue<number>;
+  items: { q: string; a: string; i: number }[];
 }) {
   return (
-    <div className="grid gap-8 lg:grid-cols-12 lg:gap-12">
+    <div className="grid gap-5 lg:grid-cols-12 lg:gap-12">
       <motion.div className="lg:col-span-5" style={titleOp != null ? { opacity: titleOp } : undefined}>
         <ChapterTitle line1="The details." line2="Before you get started" />
-        <p className={`${CHAPTER.intro} !mt-4`}>
+        <p className={`${CHAPTER.intro} !mt-3 lg:!mt-4`}>
           Straight answers about how Convolve works, what it can do today, and what it does not promise.
         </p>
       </motion.div>
       <motion.div className="lg:col-span-7" style={listOp != null ? { opacity: listOp } : undefined}>
         <Accordion type="single" collapsible value={open} onValueChange={(v) => onOpenChange(v || undefined)} className="w-full">
-          {FAQS.map((item, i) => (
-            <AccordionItem key={item.q} value={`faq-${i}`} className="border-white/[0.1] first:border-t first:border-white/[0.1]">
-              <AccordionTrigger className="py-4 text-left text-[15.5px] font-medium tracking-[-0.015em] text-white hover:no-underline hover:text-white/90 data-[state=open]:text-white [&[data-state=open]>svg]:text-[#a6ecc8]">
+          {items.map((item) => (
+            <AccordionItem key={item.q} value={`faq-${item.i}`} className="border-white/[0.1] first:border-t first:border-white/[0.1]">
+              <AccordionTrigger className="py-3 text-left text-[14.5px] font-medium leading-snug tracking-[-0.015em] text-white hover:no-underline hover:text-white/90 data-[state=open]:text-white lg:py-4 lg:text-[15.5px] [&[data-state=open]>svg]:text-[#a6ecc8]">
                 {item.q}
               </AccordionTrigger>
-              <AccordionContent className="pb-4 text-[14.5px] leading-[1.65] text-white/55">{item.a}</AccordionContent>
+              <AccordionContent className="pb-3 text-[14px] leading-[1.55] text-white/55 lg:pb-4 lg:text-[14.5px] lg:leading-[1.65]">{item.a}</AccordionContent>
             </AccordionItem>
           ))}
         </Accordion>
       </motion.div>
+    </div>
+  );
+}
+
+function FaqAnswer({
+  item,
+  onClose,
+  titleOp,
+}: {
+  item: { q: string; a: string };
+  onClose: () => void;
+  titleOp?: number | MotionValue<number>;
+}) {
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      <motion.div className="shrink-0" style={titleOp != null ? { opacity: titleOp } : undefined}>
+        <ChapterTitle line1="The details." line2="Before you get started" className="max-lg:!text-[1.45rem]" />
+      </motion.div>
+      <div className="mt-4 min-h-0 flex-1">
+        <h3 className="text-[15px] font-medium leading-snug tracking-[-0.015em] text-white">{item.q}</h3>
+        <p className="mt-3 text-[14.5px] leading-[1.55] text-white/70">{item.a}</p>
+      </div>
+      <button
+        type="button"
+        onClick={onClose}
+        className="mt-4 h-11 shrink-0 self-start rounded-full border border-white/20 px-5 text-[14px] text-white/70"
+      >
+        All questions
+      </button>
     </div>
   );
 }
@@ -88,15 +120,23 @@ function FaqPinned({
 }) {
   const titleOp = useTransform(progress, [0.05, 0.22], [0.4, 1]);
   const listOp = useTransform(progress, [0.15, 0.4], [0.35, 1]);
-  const expanded = Boolean(open);
+  const phone = useMediaQuery("(max-width: 1023px)");
+  const [half, setHalf] = useState<"a" | "b">("a");
+  useMotionValueEvent(progress, "change", (v) => {
+    if (!phone) return;
+    setHalf(v < 0.5 ? "a" : "b");
+  });
+  const indexed = FAQS.map((item, i) => ({ ...item, i }));
+  const items = !phone ? indexed : half === "a" ? indexed.slice(0, 5) : indexed.slice(5);
+  const openItem = phone && open ? indexed.find((item) => `faq-${item.i}` === open) : undefined;
 
   return (
-    <Container
-      className={`flex h-full min-h-0 flex-col py-5 lg:py-6 ${
-        expanded ? "justify-start overflow-y-auto overscroll-contain" : "justify-center overflow-hidden"
-      }`}
-    >
-      <FaqBody open={open} onOpenChange={onOpenChange} titleOp={titleOp} listOp={listOp} />
+    <Container className={cn("flex h-full min-h-0 flex-col justify-start py-4 lg:justify-center lg:py-6", openItem ? "overflow-visible" : "overflow-hidden")}>
+      {openItem ? (
+        <FaqAnswer item={openItem} onClose={() => onOpenChange(undefined)} titleOp={titleOp} />
+      ) : (
+        <FaqBody open={open} onOpenChange={onOpenChange} titleOp={titleOp} listOp={listOp} items={items} />
+      )}
     </Container>
   );
 }
@@ -106,7 +146,7 @@ function FaqStatic() {
   return (
     <section id="faq" className="relative isolate scroll-mt-20 border-t border-white/[0.06] py-20 lg:py-28">
       <Container>
-        <FaqBody open={open} onOpenChange={setOpen} />
+        <FaqBody open={open} onOpenChange={setOpen} items={FAQS.map((item, i) => ({ ...item, i }))} />
       </Container>
     </section>
   );
@@ -124,7 +164,7 @@ export function FaqSection() {
 
   return (
     <section id="faq" className="relative isolate scroll-mt-20 border-t border-white/[0.06]">
-      <Pinned length="140vh" pace={V2_SCROLL_PACE} className={open ? "!justify-start" : undefined}>
+      <Pinned length="140vh" pace={V2_SCROLL_PACE} className="!justify-start lg:!justify-center">
         {(p) => <FaqPinned progress={p} open={open} onOpenChange={setOpen} />}
       </Pinned>
     </section>

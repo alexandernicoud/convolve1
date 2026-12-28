@@ -66,13 +66,30 @@ def _savefig_transparent(fig, path: str) -> None:
     plt.close(fig)
 
 
-def generate_chart_image(data: pd.DataFrame, output_path: str, image_size: int) -> None:
-    """Training-identical square chart: transparent, no title/axes, candlesticks when OHLC exists."""
+def generate_chart_image(
+    data: pd.DataFrame,
+    output_path: str,
+    image_size: int,
+    chart_type: str = "candlestick",
+) -> None:
+    """Training-identical square chart: transparent, no title/axes, matching Generator `1.3_Adj_TrL.py`.
+
+    Explicitly honours ``chart_type`` ("candlestick" | "line") so line-trained models do not
+    silently receive candlestick charts when OHLC columns are present.
+    """
     if data is None or data.empty or "Close" not in data.columns:
         raise ValueError("chart data needs a Close column")
     dim = max(64, min(int(image_size or 224), 1024))
     fig, ax = _make_figure_pair(dim)
-    use_candles = all(c in data.columns for c in ("Open", "High", "Low", "Close"))
+    mode = (chart_type or "candlestick").strip().lower()
+    if mode not in ("candlestick", "line"):
+        plt.close(fig)
+        raise ValueError(f"Unsupported chart_type '{chart_type}' (expected 'candlestick' or 'line')")
+    has_ohlc = all(c in data.columns for c in ("Open", "High", "Low", "Close"))
+    if mode == "candlestick" and not has_ohlc:
+        plt.close(fig)
+        raise ValueError("candlestick chart requires Open, High, Low, Close columns")
+    use_candles = mode == "candlestick"
     if use_candles:
         o = data["Open"].to_numpy(dtype=np.float64, copy=False)
         h = data["High"].to_numpy(dtype=np.float64, copy=False)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import uuid
@@ -76,19 +77,65 @@ def _namespaced_run_dir(run_id: str, user_id: str) -> Path:
     return runs_root() / canonical_user_id(user_id) / run_id
 
 
-def run_dir_for(run_id: str, user_id: Optional[str] = None) -> Path:
-    """Preferred write path: runs/<user_uuid>/<run_id> when user_id is a UUID.
+def _manifest_owner(path: Path) -> Optional[str]:
+    """UUID recorded in a run manifest, or None when the stamp is missing or not a user id."""
+    for name in ("run_manifest.json", "run_info.json"):
+        mf = path / name
+        if not mf.is_file():
+            continue
+        try:
+            data = json.loads(mf.read_text(encoding="utf-8"))
+        except (OSError, TypeError, ValueError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        raw = data.get("user_id")
+        if is_user_uuid(str(raw) if raw else None):
+            return canonical_user_id(str(raw))
+    return None
 
-    Reads fall back to the legacy flat runs/<run_id> layout so existing artifacts
-    keep working until an explicit cutover moves them.
+
+def _other_account_holds(run_id: str, user_id: str, kind: str) -> bool:
+    """True when a different account already has this id in its own directory."""
+    owner = canonical_user_id(user_id)
+    pairs = iter_run_dirs() if kind == "run" else iter_backtest_dirs()
+    for rid, _path, disk_owner in pairs:
+        if rid != run_id or not disk_owner or not is_user_uuid(disk_owner):
+            continue
+        if canonical_user_id(disk_owner) != owner:
+            return True
+    return False
+
+
+def _legacy_dir_for_owner(legacy: Path, run_id: str, user_id: str, kind: str) -> bool:
+    """A flat historical directory may be read only when it does not belong to someone else.
+
+    No stamp means the folder predates account directories. A stamp for another
+    account, or the same id already stored under another account, is not used.
+    Nothing is moved or rewritten.
+    """
+    if not legacy.is_dir():
+        return False
+    if _other_account_holds(run_id, user_id, kind):
+        return False
+    stamp = _manifest_owner(legacy)
+    if stamp is None:
+        return True
+    return stamp == canonical_user_id(user_id)
+
+
+def run_dir_for(run_id: str, user_id: Optional[str] = None) -> Path:
+    """Preferred path: runs/<user_uuid>/<run_id> when user_id is a UUID.
+
+    A legacy flat directory is used only when it is not another account's run.
     """
     rid = validate_id(run_id, kind="run")
     legacy = runs_root() / rid
     if is_user_uuid(user_id):
-        namespaced = _namespaced_run_dir(rid, user_id)
+        namespaced = _namespaced_run_dir(rid, str(user_id))
         if namespaced.is_dir():
             return namespaced
-        if legacy.is_dir():
+        if _legacy_dir_for_owner(legacy, rid, str(user_id), "run"):
             return legacy
         return namespaced
     return legacy
@@ -106,7 +153,7 @@ def backtest_run_dir(run_id: str, user_id: Optional[str] = None) -> Path:
     legacy = runs_root() / "backtests" / rid
     if namespaced and namespaced.is_dir():
         return namespaced
-    if legacy.is_dir():
+    if is_user_uuid(user_id) and _legacy_dir_for_owner(legacy, rid, str(user_id), "backtest"):
         return legacy
     if namespaced is not None:
         return namespaced
@@ -121,9 +168,6 @@ def find_backtest_dir(run_id: str, user_id: Optional[str] = None) -> Optional[Pa
     candidate = backtest_run_dir(rid, user_id)
     if candidate.is_dir():
         return candidate
-    for name, path, _owner in iter_backtest_dirs():
-        if name == rid:
-            return path
     return None
 
 
@@ -184,6 +228,25 @@ def iter_backtest_dirs() -> Iterator[Tuple[str, Path, Optional[str]]]:
         return
 
 
+def _other_account_holds_dataset(dataset_id: str, user_id: str) -> bool:
+    owner = canonical_user_id(user_id)
+    root = datasets_root()
+    if not root.is_dir():
+        return False
+    try:
+        children = list(root.iterdir())
+    except OSError:
+        return False
+    for child in children:
+        if not child.is_dir() or not is_user_uuid(child.name):
+            continue
+        if canonical_user_id(child.name) == owner:
+            continue
+        if (child / dataset_id).is_dir():
+            return True
+    return False
+
+
 def dataset_dir_for(dataset_id: str, user_id: Optional[str] = None) -> Path:
     did = validate_id(dataset_id, kind="dataset")
     legacy = datasets_root() / did
@@ -191,7 +254,11 @@ def dataset_dir_for(dataset_id: str, user_id: Optional[str] = None) -> Path:
         namespaced = datasets_root() / canonical_user_id(user_id) / did
         if namespaced.is_dir():
             return namespaced
-        if legacy.is_dir():
+        if (
+            legacy.is_dir()
+            and not _other_account_holds_dataset(did, str(user_id))
+            and (_manifest_owner(legacy) in (None, canonical_user_id(str(user_id))))
+        ):
             return legacy
         return namespaced
     return legacy
@@ -199,17 +266,10 @@ def dataset_dir_for(dataset_id: str, user_id: Optional[str] = None) -> Path:
 
 def _search_dataset_dir(dataset_id: str, user_id: Optional[str] = None) -> Optional[Path]:
     try:
-        did = validate_id(dataset_id, kind="dataset")
+        found = dataset_dir_for(dataset_id, user_id)
     except HTTPException:
         return None
-    candidates = []
-    if is_user_uuid(user_id):
-        candidates.append(datasets_root() / canonical_user_id(user_id) / did)
-    candidates.append(datasets_root() / did)
-    for c in candidates:
-        if c.is_dir():
-            return c
-    return None
+    return found if found.is_dir() else None
 
 
 def _dataset_has_images(path: Optional[Path]) -> bool:

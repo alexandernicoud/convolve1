@@ -48,18 +48,18 @@ export function Card({
 }) {
   return (
     <section
-      className={`rounded-2xl border p-5 sm:p-7 ${
-        tone === "danger" ? "border-red-400/25 bg-red-500/[0.03]" : "border-white/[0.09] bg-white/[0.02]"
+      className={`rounded-xl border p-4 sm:p-5 ${
+        tone === "danger" ? "border-red-400/25 bg-red-500/[0.03]" : "border-[#2E2E2E] bg-[#0D0D0D]"
       }`}
     >
-      <div className="flex flex-col items-start gap-3 sm:flex-row sm:justify-between sm:gap-4">
+      <div className="flex flex-col items-start gap-2.5 sm:flex-row sm:justify-between sm:gap-4">
         <div className="min-w-0">
-          <h2 className={`text-[17px] font-medium ${tone === "danger" ? "text-red-200" : "text-white"}`}>{title}</h2>
-          {description && <p className="mt-1.5 text-sm leading-relaxed text-white/50">{description}</p>}
+          <h2 className={`text-[15px] font-medium leading-none ${tone === "danger" ? "text-red-200" : "text-[#FAFAFA]"}`}>{title}</h2>
+          {description && <p className="mt-1.5 text-[13px] leading-snug text-white/50">{description}</p>}
         </div>
         {action}
       </div>
-      <div className="mt-5">{children}</div>
+      <div className="mt-4">{children}</div>
     </section>
   );
 }
@@ -77,7 +77,7 @@ export function Input(props: React.InputHTMLAttributes<HTMLInputElement>) {
   return (
     <input
       {...props}
-      className="w-full rounded-xl border border-white/15 bg-black/40 px-3.5 py-2.5 text-sm text-white placeholder:text-white/30 focus:border-white/40 focus:outline-none"
+      className="min-h-11 w-full rounded-lg border border-[#2E2E2E] bg-black/40 px-3.5 py-2.5 text-[13px] text-[#FAFAFA] placeholder:text-white/30 focus:border-white/40 focus:outline-none focus-visible:ring-1 focus-visible:ring-white/35"
     />
   );
 }
@@ -88,15 +88,15 @@ export function Button({
   ...props
 }: React.ButtonHTMLAttributes<HTMLButtonElement> & { variant?: "primary" | "secondary" | "danger" }) {
   const styles = {
-    primary: "accent-btn convolve-press",
-    secondary: "accent-secondary border border-white/15 text-white/80 hover:bg-white/[0.06]",
+    primary: "bg-[#FAFAFA] text-[#050505] hover:bg-white",
+    secondary: "border border-[#2E2E2E] text-[#FAFAFA]/80 hover:bg-white/[0.06]",
     danger: "bg-red-500/90 text-white hover:bg-red-500",
   }[variant];
   return (
     <button
       type="button"
       {...props}
-      className={`max-w-full text-center sm:whitespace-nowrap rounded-xl px-4 py-2.5 text-sm font-medium transition disabled:cursor-not-allowed disabled:opacity-45 ${styles}`}
+      className={`inline-flex min-h-11 max-w-full items-center justify-center rounded-lg px-4 text-center text-[13px] font-medium transition disabled:cursor-not-allowed disabled:opacity-45 sm:whitespace-nowrap ${styles}`}
     >
       {children}
     </button>
@@ -114,17 +114,17 @@ export function Notice({ kind, children }: { kind: "ok" | "error" | "info"; chil
 
 export function Stat({ label, value, hint }: { label: string; value: ReactNode; hint?: ReactNode }) {
   return (
-    <div className="min-w-0 rounded-xl border border-white/[0.07] px-4 py-3.5">
-      <div className="truncate text-[22px] font-light tabular-nums tracking-tight text-white">{value}</div>
-      <div className="mt-0.5 text-xs text-white/45">{label}</div>
-      {hint && <div className="mt-1.5 text-[11px] leading-snug text-white/35">{hint}</div>}
+    <div className="min-w-0 rounded-lg border border-[#2E2E2E] bg-[#141414]/40 px-3.5 py-3">
+      <div className="truncate font-digits text-[20px] font-light tabular-nums tracking-tight text-[#FAFAFA]">{value}</div>
+      <div className="mt-0.5 text-[11px] text-white/45">{label}</div>
+      {hint && <div className="mt-1 text-[11px] leading-snug text-white/35">{hint}</div>}
     </div>
   );
 }
 
 export function Empty({ children }: { children: ReactNode }) {
   return (
-    <div className="rounded-xl border border-dashed border-white/[0.1] px-4 py-8 text-center text-sm leading-relaxed text-white/45">
+    <div className="rounded-lg border border-dashed border-[#2E2E2E] px-4 py-6 text-center text-[13px] leading-relaxed text-white/45">
       {children}
     </div>
   );

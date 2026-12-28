@@ -14,6 +14,8 @@ from typing import Sequence, Union
 from alembic import op
 import sqlalchemy as sa
 
+from app.migration_compat import add_column_if_missing, create_check_constraint_if_missing, has_table
+
 
 revision: str = "b9d4e2f7c813"
 down_revision: Union[str, Sequence[str], None] = "a7c3e5f19b62"
@@ -25,34 +27,39 @@ NEW_TABLES = ("user_plans", "deleted_accounts")
 
 
 def upgrade() -> None:
-    op.add_column("profiles", sa.Column("terms_version", sa.String(), nullable=True))
-    op.add_column("profiles", sa.Column("privacy_version", sa.String(), nullable=True))
-    op.add_column("profiles", sa.Column("terms_accepted_at", sa.DateTime(timezone=True), nullable=True))
+    add_column_if_missing("profiles", sa.Column("terms_version", sa.String(), nullable=True))
+    add_column_if_missing("profiles", sa.Column("privacy_version", sa.String(), nullable=True))
+    add_column_if_missing("profiles", sa.Column("terms_accepted_at", sa.DateTime(timezone=True), nullable=True))
 
-    op.add_column("credit_ledger", sa.Column("tool", sa.String(), nullable=True))
-    op.add_column("credit_ledger", sa.Column("note", sa.Text(), nullable=True))
-    with op.batch_alter_table("credit_accounts") as batch:
-        batch.create_check_constraint("ck_credit_accounts_balance_nonnegative", "balance >= 0")
+    add_column_if_missing("credit_ledger", sa.Column("tool", sa.String(), nullable=True))
+    add_column_if_missing("credit_ledger", sa.Column("note", sa.Text(), nullable=True))
+    bind = op.get_bind()
+    negative = bind.execute(sa.text("SELECT COUNT(*) FROM credit_accounts WHERE balance < 0")).scalar()
+    if int(negative or 0) > 0:
+        raise RuntimeError("Cannot add ck_credit_accounts_balance_nonnegative: negative balances exist")
+    create_check_constraint_if_missing("ck_credit_accounts_balance_nonnegative", "credit_accounts", "balance >= 0")
 
-    op.create_table(
-        "user_plans",
-        sa.Column("user_id", sa.Uuid(), nullable=False),
-        sa.Column("plan_id", sa.String(), nullable=False),
-        sa.Column("status", sa.String(), nullable=False),
-        sa.Column("source", sa.String(), nullable=False),
-        sa.Column("current_period_start", sa.DateTime(timezone=True), nullable=True),
-        sa.Column("current_period_end", sa.DateTime(timezone=True), nullable=True),
-        sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.text("(CURRENT_TIMESTAMP)"), nullable=False),
-        sa.Column("updated_at", sa.DateTime(timezone=True), server_default=sa.text("(CURRENT_TIMESTAMP)"), nullable=False),
-        sa.ForeignKeyConstraint(["user_id"], ["profiles.id"], ondelete="CASCADE"),
-        sa.PrimaryKeyConstraint("user_id"),
-    )
-    op.create_table(
-        "deleted_accounts",
-        sa.Column("user_id", sa.Uuid(), nullable=False),
-        sa.Column("deleted_at", sa.DateTime(timezone=True), server_default=sa.text("(CURRENT_TIMESTAMP)"), nullable=False),
-        sa.PrimaryKeyConstraint("user_id"),
-    )
+    if not has_table("user_plans"):
+        op.create_table(
+            "user_plans",
+            sa.Column("user_id", sa.Uuid(), nullable=False),
+            sa.Column("plan_id", sa.String(), nullable=False),
+            sa.Column("status", sa.String(), nullable=False),
+            sa.Column("source", sa.String(), nullable=False),
+            sa.Column("current_period_start", sa.DateTime(timezone=True), nullable=True),
+            sa.Column("current_period_end", sa.DateTime(timezone=True), nullable=True),
+            sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.text("(CURRENT_TIMESTAMP)"), nullable=False),
+            sa.Column("updated_at", sa.DateTime(timezone=True), server_default=sa.text("(CURRENT_TIMESTAMP)"), nullable=False),
+            sa.ForeignKeyConstraint(["user_id"], ["profiles.id"], ondelete="CASCADE"),
+            sa.PrimaryKeyConstraint("user_id"),
+        )
+    if not has_table("deleted_accounts"):
+        op.create_table(
+            "deleted_accounts",
+            sa.Column("user_id", sa.Uuid(), nullable=False),
+            sa.Column("deleted_at", sa.DateTime(timezone=True), server_default=sa.text("(CURRENT_TIMESTAMP)"), nullable=False),
+            sa.PrimaryKeyConstraint("user_id"),
+        )
 
     bind = op.get_bind()
     if bind.dialect.name != "postgresql":

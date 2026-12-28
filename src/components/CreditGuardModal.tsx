@@ -49,7 +49,7 @@ export function RunConfirmModal() {
           <div>
             <dt className="text-[10px] uppercase tracking-wide text-white/40">{enforced ? "Remaining after run" : "Charging"}</dt>
             <dd className="tabular-nums text-white/85">
-              {enforced ? Math.max((quote.balance ?? 0) - quote.cost, 0) : "Off during beta"}
+              {enforced ? Math.max((quote.balance ?? 0) - quote.cost, 0) : "Charging is off"}
             </dd>
           </div>
         </dl>
@@ -85,7 +85,8 @@ export function BillingBlockModal() {
   const navigate = useNavigate();
   const block = useCreditsStore((s) => s.block);
   const close = useCreditsStore((s) => s.closeBlock);
-  const freeBeta = useCreditsStore((s) => s.beta !== null);
+  const beta = useCreditsStore((s) => s.beta);
+  const freeBeta = beta?.operating_mode === "closed_beta" || beta?.closed_beta_enabled === true;
   if (!block) return null;
 
   const title = {
@@ -169,7 +170,9 @@ export default function CreditGuardModal() {
   const packs = useCreditsStore((s) => s.packs);
   const costOf = useCreditsStore((s) => s.costOf);
   const close = useCreditsStore((s) => s.closeInsufficient);
-  const freeBeta = useCreditsStore((s) => s.beta !== null);
+  const beta = useCreditsStore((s) => s.beta);
+  const freeBeta = beta?.operating_mode === "closed_beta" || beta?.closed_beta_enabled === true;
+  const checkoutOn = beta?.checkout_enabled === true;
 
   if (!open) return null;
 
@@ -220,13 +223,13 @@ export default function CreditGuardModal() {
             )}{" "}
             Nothing was started and nothing was charged.{" "}
             {freeBeta
-              ? "Convolve is free during the public beta; contact us if this keeps happening."
-              : packs
+              ? "Ask the administrator for more closed-beta credits if this keeps happening."
+              : checkoutOn && packs
                 ? "Buy extra credits, or wait for your next monthly credits."
-                : "Paid plans are not available yet; see the plans page for what is planned, or contact us if you need more credits now."}
+                : "Paid checkout is not available yet; see the plans page, or contact us if you need more credits now."}
           </p>
 
-          {!freeBeta && packs && packs.length > 0 && (
+          {!freeBeta && checkoutOn && packs && packs.length > 0 && (
             <ul className="mt-4 divide-y divide-white/[0.06] rounded-xl border border-white/[0.08] text-sm">
               {packs.map((p) => (
                 <li key={p.id} className="flex justify-between px-3.5 py-2.5 text-white/75">
@@ -242,10 +245,10 @@ export default function CreditGuardModal() {
           <div className="mt-6 flex flex-col gap-2 sm:flex-row">
             <button
               type="button"
-              onClick={() => go(freeBeta ? "/contact" : packs ? "/account?tab=plan#credits" : "/products#pricing")}
+              onClick={() => go(freeBeta ? "/contact" : checkoutOn && packs ? "/account?tab=plan#credits" : "/products#pricing")}
               className="inline-flex flex-1 items-center justify-center rounded-xl accent-btn convolve-press px-4 py-3 text-sm font-semibold  transition hover:bg-white/90"
             >
-              {freeBeta ? "Contact us" : packs ? "Buy credits" : "View plans"}
+              {freeBeta ? "Contact us" : checkoutOn && packs ? "Buy credits" : "View plans"}
             </button>
             <button
               type="button"

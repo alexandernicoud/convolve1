@@ -5,6 +5,7 @@
  */
 import type { ReviewDataset, ReviewModel, ReviewRun } from "@/lib/api";
 import { scopedPath } from "@/features/research/pilotRoutes";
+import { trainOnDatasetHref } from "./datasetOrg";
 import type { Graph, GraphNode } from "./graph";
 
 export type NodeAction = { id: string; label: string; to?: string; details?: boolean; primary?: boolean };
@@ -46,11 +47,13 @@ function pilotTo(pilot: boolean | undefined, to: string): string {
 export function modelActions(m: ReviewModel, pilot = false): NodeAction[] {
   const dest = pilot ? "pilot" : "classic";
   const out: NodeAction[] = [
-    { id: "analyze", label: "Analyze model", to: pilotTo(pilot, analysisRouteForModel(m)) },
-    { id: "backtest", label: "Backtest model", to: pilotTo(pilot, backtestRouteForModel(m)) },
-    { id: "deploy", label: "Deploy model", to: pilotTo(pilot, deployRouteForModel(m)) },
+    { id: "backtest", label: "Backtest model", to: pilotTo(pilot, backtestRouteForModel(m)), primary: true },
+    { id: "analyze", label: "Analyse model", to: pilotTo(pilot, analysisRouteForModel(m)) },
   ];
-  if (m.source === "trained" && m.training_run_id) out.push({ id: "improve", label: "Improve model", to: improveRouteForModel(m, "search-hub", dest), primary: true });
+  if (m.source === "trained" && m.training_run_id) {
+    out.push({ id: "improve", label: "Improve model", to: improveRouteForModel(m, "search-hub", dest) });
+  }
+  out.push({ id: "deploy", label: "Deploy model", to: pilotTo(pilot, deployRouteForModel(m)) });
   out.push({ id: "details", label: "Open model details", details: true });
   return out;
 }
@@ -86,11 +89,34 @@ export function nodeActions(n: GraphNode, ctx: ActionContext): NodeAction[] {
     case "testset": {
       const d = ctx.dataset(id);
       const out: NodeAction[] = [];
-      if (d?.kind === "training" && d.representation !== "archive" && d.dataset_id)
-        out.push({ id: "train", label: "Train a model on it", to: pilotTo(ctx.pilot, `/tools/trainer?datasetId=${encodeURIComponent(d.dataset_id)}`), primary: true });
-      if (d?.generator_run_id) out.push({ id: "gen", label: "Open generator run", to: pilotTo(ctx.pilot, `/tools/generator/runs/${encodeURIComponent(d.generator_run_id)}`) });
-      if (d && (d.kind === "test" || d.kind === "unknown") && d.dataset_id)
-        out.push({ id: "bt", label: "Backtest on this test set", to: pilotTo(ctx.pilot, `/tools/backtester?datasetId=${encodeURIComponent(d.dataset_id)}`), primary: true });
+      const train = d ? trainOnDatasetHref(d) : null;
+      if (train && d && d.kind !== "test") {
+        out.push({ id: "train", label: "Train on this dataset", to: pilotTo(ctx.pilot, train), primary: true });
+      }
+      if (d?.generator_run_id) {
+        out.push({
+          id: "gen",
+          label: "Open generator result",
+          to: pilotTo(ctx.pilot, `/tools/generator/runs/${encodeURIComponent(d.generator_run_id)}`),
+        });
+      }
+      if (d && (d.kind === "test" || d.kind === "unknown") && d.dataset_id) {
+        out.push({
+          id: "bt",
+          label: "Backtest on this test set",
+          to: pilotTo(
+            ctx.pilot,
+            `/tools/backtester?datasetId=${encodeURIComponent(d.dataset_id)}${
+              d.training_run_id
+                ? `&modelRunId=${encodeURIComponent(d.training_run_id)}`
+                : d.model_id
+                  ? `&modelId=${encodeURIComponent(d.model_id)}`
+                  : ""
+            }`,
+          ),
+          primary: true,
+        });
+      }
       return [...out, { ...details, label: "Open dataset details" }];
     }
     case "trainer": {

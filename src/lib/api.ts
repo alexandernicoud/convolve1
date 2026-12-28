@@ -13,6 +13,7 @@
  * @see https://vitejs.dev/guide/env-and-mode.html
  */
 import type { ChartEstimate } from "@/features/generator/plan";
+import type { PreflightSummarySnapshot } from "@/features/generator/datasetPreview";
 import { isRunStartPath } from "@/features/credits/model";
 import { captureSession, linkSessionAbort, sessionOwns, StaleSessionError } from "@/session/lifecycle";
 
@@ -31,6 +32,32 @@ export const API_BASE = resolveApiBase();
 export function apiUrl(path: string): string {
   const p = path.startsWith('/') ? path : `/${path}`;
   return `${API_BASE}${p}`;
+}
+
+/**
+ * Bound ordinary API waits so a wedged proxy/backend cannot leave instrument pages
+ * in an indefinite loading/blank state. Run-start POSTs keep their own lifecycle.
+ */
+export const DEFAULT_API_FETCH_TIMEOUT_MS = 45_000;
+
+function linkTimeoutAbort(
+  external: AbortSignal | null | undefined,
+  ms: number,
+): { signal: AbortSignal; dispose: () => void } {
+  const controller = new AbortController();
+  const onExternal = () => controller.abort();
+  if (external) {
+    if (external.aborted) controller.abort();
+    else external.addEventListener("abort", onExternal);
+  }
+  const timer = setTimeout(() => controller.abort(), ms);
+  return {
+    signal: controller.signal,
+    dispose: () => {
+      clearTimeout(timer);
+      external?.removeEventListener("abort", onExternal);
+    },
+  };
 }
 
 function networkErrorMessage(cause: unknown, url: string): Error {
@@ -75,18 +102,55 @@ export async function fetchApi(path: string, init?: RequestInit): Promise<Respon
       dispose = linked.dispose;
       signal = linked.signal;
     }
+    // Bound waits for reads/mutations that are not research job starts. Without this,
+    // a hung backend/proxy leaves pages waiting forever (blank instrument content).
+    if (!preserveJob) {
+      const timed = linkTimeoutAbort(signal, DEFAULT_API_FETCH_TIMEOUT_MS);
+      const prevDispose = dispose;
+      dispose = () => {
+        timed.dispose();
+        prevDispose();
+      };
+      signal = timed.signal;
+    }
     if (method === "POST") {
       const { takeRunStartHeaders } = await import("@/state/creditsStore");
-      for (const [k, v] of Object.entries(takeRunStartHeaders(path))) headers.set(k, v);
+      for (const [k, v] of Object.entries(takeRunStartHeaders(path, init?.body))) headers.set(k, v);
     }
-    const res = await fetch(url, { ...init, headers, signal });
-    if (tracked && !sessionOwns(stamp)) throw new StaleSessionError();
-    if (res.status === 402) announceInsufficientCredits(res.clone());
-    else if (res.status === 403 || res.status === 409 || res.status === 451) announceBillingBlock(res.clone());
-    if (RUN_REFUSAL_STATUSES.has(res.status) && method === "POST" && isRunStartPath(path)) {
-      announceRunRefused(res.clone());
+    try {
+      const res = await fetch(url, { ...init, headers, signal });
+      if (preserveJob) {
+        const body = await res
+          .clone()
+          .json()
+          .catch(() => null) as { run_id?: unknown; detail?: { code?: unknown; run_id?: unknown } } | null;
+        const detailObj = body && typeof body === "object" && body.detail && typeof body.detail === "object" ? body.detail : null;
+        const detailCode = typeof detailObj?.code === "string" ? detailObj.code : null;
+        const runId =
+          typeof body?.run_id === "string"
+            ? body.run_id
+            : typeof detailObj?.run_id === "string"
+              ? detailObj.run_id
+              : null;
+        const { acknowledgeRunStartAttempt } = await import("@/state/creditsStore");
+        acknowledgeRunStartAttempt(path, "http", { status: res.status, detailCode, runId });
+      }
+      if (tracked && !sessionOwns(stamp)) throw new StaleSessionError();
+      if (res.status === 402) announceInsufficientCredits(res.clone());
+      else if (res.status === 403 || res.status === 409 || res.status === 451) announceBillingBlock(res.clone());
+      if (RUN_REFUSAL_STATUSES.has(res.status) && preserveJob) {
+        announceRunRefused(res.clone(), path);
+      }
+      return res;
+    } catch (e) {
+      // Ambiguous: request may have reached the server. Restore the Idempotency-Key for a deliberate retry.
+      // Never auto-retry the mutation here.
+      if (preserveJob && !(e instanceof StaleSessionError)) {
+        const { acknowledgeRunStartAttempt } = await import("@/state/creditsStore");
+        acknowledgeRunStartAttempt(path, "network");
+      }
+      throw e;
     }
-    return res;
   } catch (e) {
     if (e instanceof StaleSessionError) throw e;
     if (e instanceof DOMException && e.name === "AbortError") throw e;
@@ -105,13 +169,15 @@ export const RUN_REFUSED_EVENT = "convolve:run-refused";
 
 const RUN_REFUSAL_STATUSES = new Set([403, 409, 422, 429, 503]);
 
-function announceRunRefused(res: Response) {
+function announceRunRefused(res: Response, path?: string) {
   void res
     .json()
     .catch(() => ({}))
-    .then((body: { detail?: unknown }) => {
+    .then(async (body: { detail?: unknown }) => {
       if (typeof window === "undefined") return;
-      window.dispatchEvent(new CustomEvent(RUN_REFUSED_EVENT, { detail: { status: res.status, detail: body?.detail ?? null } }));
+      const { runStartToolForPath } = await import("@/features/credits/model");
+      const tool = path ? runStartToolForPath(path) : null;
+      window.dispatchEvent(new CustomEvent(RUN_REFUSED_EVENT, { detail: { status: res.status, detail: body?.detail ?? null, tool } }));
     });
 }
 
@@ -145,7 +211,7 @@ export async function apiFetch(path: string, options?: RequestInit) {
   const res = await fetchApi(path, options);
   if (!res.ok) {
     const text = await res.text();
-    throw new Error(formatHttpErrorBody(res.status, text) || res.statusText);
+    throw new ApiError(res.status, formatHttpErrorBody(res.status, text) || res.statusText);
   }
   return res.json();
 }
@@ -169,10 +235,49 @@ export interface RunRequest {
   objective?: string;
   /** Last day of the research period; later bars are evaluated separately and never rank candidates. */
   selection_end?: string;
+  /** Phase 4 research workspace folder id. */
+  experiment_folder_id?: string;
+}
+
+export interface ExperimentAssignmentOutcome {
+  status: 'ok' | 'failed' | 'skipped' | string;
+  experiment_folder_id?: string | null;
+  intended_folder_id?: string | null;
+  message?: string;
 }
 
 export interface RunResponse {
   run_id: string;
+  experiment_assignment?: ExperimentAssignmentOutcome | null;
+}
+
+export interface ResearchOperationReconcile {
+  operation_id: string | null;
+  outcome: 'accepted' | 'unresolved' | 'invalid' | string;
+  run_id: string | null;
+  tool: string | null;
+  status: string | null;
+  charged: boolean;
+  refunded?: boolean;
+  accounting_state?: string | null;
+  dispatch_state?: string | null;
+  recovery_eligible?: boolean;
+  uncertainty?: string | null;
+  retention_days?: number | null;
+  route?: string | null;
+  progress?: number | null;
+  stage?: string | null;
+  message: string;
+}
+
+export interface ResearchOperationRecovery {
+  recovery: {
+    ok: boolean;
+    run_id: string;
+    dispatch_state?: string;
+    message?: string;
+  };
+  operation: ResearchOperationReconcile;
 }
 
 export interface ProgressResponse {
@@ -218,6 +323,10 @@ export interface TrainingChartGeneratorConfig {
   /** Fixed training period: continue past the training start until the target is met. */
   extendHistory?: boolean;
   sourceOptimizer?: Record<string, unknown> | null;
+  /** Persisted origin metadata (T0-C3B-R) — distinguishes recorded config vs derived partial stats. */
+  _metadata_source?: 'recorded_config' | 'recorded_run_payload' | 'derived_partial';
+  _derived_fields?: string[];
+  _missing_fields?: string[];
 }
 
 export interface ChartPreviewRequest {
@@ -282,6 +391,8 @@ export interface DatasetStats {
     fulfilled: boolean;
     limit: { code: string; message: string } | null;
   };
+  /** Pre-generation natural & planned distribution recorded at submission time (GEN-01). */
+  preflight_preview?: PreflightSummarySnapshot;
 }
 
 export interface TrainerRunRequest {
@@ -1046,6 +1157,8 @@ export interface BacktestRunRequest {
   threshold_mode?: "fixed" | "validation";
   max_exposure_pct?: number;
   max_concurrent_positions?: number;
+  position_policy?: "single_position_per_symbol" | "multiple_positions_per_symbol";
+  max_positions_per_symbol?: number | null;
   embargo_bars?: number;
   /** Phase 4 research workspace folder id. */
   experiment_folder_id?: string;
@@ -1060,6 +1173,63 @@ export interface BacktestStatusResponse {
   engine?: "v1" | "v2";
   methodology?: { id: string; version: number; label: string };
   terminal?: boolean;
+  started_at?: number | null;
+  updated_at?: number | null;
+  stage?: string | null;
+  units_done?: number | null;
+  units_total?: number | null;
+  experiment_folder_id?: string | null;
+  config?: Record<string, unknown> | null;
+  dataset_meta?: {
+    dataset_id?: string | null;
+    name?: string | null;
+    symbols?: string[] | null;
+    timeframe?: string | null;
+    start_date?: string | null;
+    end_date?: string | null;
+    total_images?: number | null;
+    label_definition?: {
+      tp_frac?: number | null;
+      sl_frac?: number | null;
+      horizon_bars?: number | null;
+    } | null;
+  } | null;
+}
+
+export interface ModelDatasetCompatibilityResult {
+  status: "compatible" | "incompatible" | "insufficient_metadata";
+  hard_mismatches: Array<{
+    field: string;
+    expected: string;
+    actual: string;
+    detail: string;
+  }>;
+  methodological_notes: Array<{
+    code: string;
+    severity: "info" | "warning";
+    detail: string;
+  }>;
+  missing_fields: string[];
+  summary: string;
+}
+
+export interface DatasetChartContract {
+  dataset_id?: string | null;
+  kind?: string | null;
+  symbols?: string | null;
+  timeframe?: string | null;
+  use_candles?: boolean | null;
+  timespan_unit?: string | null;
+  timespan_count?: number | null;
+  image_dimension?: number | null;
+  use_sma?: boolean | null;
+  sma_length?: number | null;
+  take_profit_fraction?: number | null;
+  stop_loss_fraction?: number | null;
+  horizon_bars?: number | null;
+  period_start?: string | null;
+  period_end?: string | null;
+  price_adjustment?: string | null;
 }
 
 export interface BacktestDatasetCapabilities {
@@ -1073,6 +1243,10 @@ export interface BacktestDatasetCapabilities {
   price_adjustment?: string;
   /** Sample symbols whose stored bars are absent: the dataset cannot be simulated. */
   market_data_missing?: string[];
+  /** Recorded chart & labeling contract metadata for compatibility evaluation. */
+  chart_contract?: DatasetChartContract | null;
+  /** Server-side compatibility evaluation when a model reference was supplied. */
+  compatibility?: ModelDatasetCompatibilityResult | null;
 }
 
 export interface BacktestResultResponse {
@@ -1138,7 +1312,14 @@ export interface RunsStore extends RunsState {
 }
 
 export class ApiError extends Error {
-  constructor(public status: number, message: string, public refusal: string | null = null) {
+  constructor(
+    public status: number,
+    message: string,
+    public refusal: string | null = null,
+    /** Parsed FastAPI ``detail`` object when present (e.g. duplicate_submission run_id). */
+    public detail: Record<string, unknown> | null = null,
+    public runId: string | null = null,
+  ) {
     super(message);
     this.name = 'ApiError';
   }
@@ -1212,6 +1393,7 @@ const REFUSAL_CODES = new Set([
   'too_many_active',
   'busy',
   'duplicate_submission',
+  'operation_payload_mismatch',
   'verification_required',
   'market_data_missing',
 ]);
@@ -1234,6 +1416,18 @@ function responseStatusLabel(status: number): string {
   return 'Error';
 }
 
+function parseErrorDetail(raw: string): Record<string, unknown> | null {
+  try {
+    const j = JSON.parse(raw) as { detail?: unknown };
+    if (j?.detail && typeof j.detail === 'object' && !Array.isArray(j.detail)) {
+      return j.detail as Record<string, unknown>;
+    }
+  } catch {
+    /* not JSON */
+  }
+  return null;
+}
+
 async function apiRequest<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
   const response = await fetchApi(endpoint, {
     headers: {
@@ -1247,7 +1441,15 @@ async function apiRequest<T>(endpoint: string, options: RequestInit = {}): Promi
     const errorText = await response.text();
     const detail = formatHttpErrorBody(response.status, errorText);
     const refusal = refusalCode(errorText);
-    throw new ApiError(response.status, refusal ? detail : `${response.status} ${responseStatusLabel(response.status)}: ${detail}`, refusal);
+    const detailObj = parseErrorDetail(errorText);
+    const runId = typeof detailObj?.run_id === 'string' ? detailObj.run_id : null;
+    throw new ApiError(
+      response.status,
+      refusal ? detail : `${response.status} ${responseStatusLabel(response.status)}: ${detail}`,
+      refusal,
+      detailObj,
+      runId,
+    );
   }
 
   return response.json();
@@ -1267,6 +1469,20 @@ async function apiFormRequest<T>(endpoint: string, formData: FormData): Promise<
   }
 
   return response.json();
+}
+
+/** Read-only reconciliation of an ambiguous research submission (U7). Never charges. */
+export async function reconcileResearchOperation(operationId: string): Promise<ResearchOperationReconcile> {
+  return apiRequest<ResearchOperationReconcile>(
+    `/api/research/operations/${encodeURIComponent(operationId)}`,
+  );
+}
+
+export async function recoverResearchOperationDispatch(operationId: string): Promise<ResearchOperationRecovery> {
+  return apiRequest<ResearchOperationRecovery>(
+    `/api/research/operations/${encodeURIComponent(operationId)}/recover-dispatch`,
+    { method: 'POST' },
+  );
 }
 
 export const labelingOptimizerApi = {
@@ -1490,8 +1706,10 @@ export const backtesterApi = {
 
 // New real-time backtester API
 export const realtimeBacktesterApi = {
-  startRun(request: BacktestRunRequest): Promise<{ run_id: string }> {
-    return apiRequest<{ run_id: string }>('/api/backtests/run', {
+  startRun(
+    request: BacktestRunRequest,
+  ): Promise<{ run_id: string; experiment_assignment?: ExperimentAssignmentOutcome }> {
+    return apiRequest<{ run_id: string; experiment_assignment?: ExperimentAssignmentOutcome }>('/api/backtests/run', {
       method: 'POST',
       body: JSON.stringify(request),
     });
@@ -1505,8 +1723,19 @@ export const realtimeBacktesterApi = {
     return apiRequest<BacktestResultResponse>(`/api/backtests/${runId}/results`);
   },
 
-  getDatasetCapabilities(datasetId: string): Promise<BacktestDatasetCapabilities> {
-    return apiRequest<BacktestDatasetCapabilities>(`/api/backtests/dataset-capabilities/${encodeURIComponent(datasetId)}`);
+  getDatasetCapabilities(
+    datasetId: string,
+    modelRef?: { trainer_run_id?: string | null; model_id?: string | null },
+    options?: { signal?: AbortSignal },
+  ): Promise<BacktestDatasetCapabilities> {
+    const params = new URLSearchParams();
+    if (modelRef?.trainer_run_id) params.set("trainer_run_id", modelRef.trainer_run_id);
+    else if (modelRef?.model_id) params.set("model_id", modelRef.model_id);
+    const qs = params.toString();
+    return apiRequest<BacktestDatasetCapabilities>(
+      `/api/backtests/dataset-capabilities/${encodeURIComponent(datasetId)}${qs ? `?${qs}` : ""}`,
+      { signal: options?.signal },
+    );
   },
 
   getFile(runId: string, path: string): string {
@@ -1542,6 +1771,7 @@ export interface TestDataGeneratorRequest {
   model_id?: string;
   training_run_id?: string;
   generator_run_id?: string;
+  experiment_folder_id?: string;
 }
 
 /**
@@ -1568,6 +1798,10 @@ export interface ModelTrainingMetadata {
   takeProfitFraction?: number;
   stopLossFraction?: number;
   imageDimension?: number;
+  useSma?: boolean;
+  smaLength?: number;
+  price_adjustment?: string;
+  input_pipeline?: string;
   training_period_start?: string;
   training_period_end?: string;
   created_at?: number;
@@ -1582,6 +1816,15 @@ export interface ModelTrainingMetadata {
   prediction_threshold?: number;
   validation_source?: string;
   validation_dataset_id?: string;
+  validation_threshold_prerequisites?: {
+    ready: boolean;
+    reused?: boolean;
+    threshold?: number | null;
+    reason?: string | null;
+    found?: number | null;
+    expected?: number | null;
+    validation_dataset_id?: string | null;
+  };
   research_retention?: string;
   economic_costs?: { commission_pct?: number; slippage_pct?: number };
   execution?: {
@@ -1615,11 +1858,12 @@ export interface TestDataGeneratorResultResponse {
     start_date?: string;
     end_date?: string;
   };
+  experiment_assignment?: ExperimentAssignmentOutcome | null;
 }
 
 export const testDataGeneratorApi = {
-  startRun(request: TestDataGeneratorRequest): Promise<{ run_id: string }> {
-    return apiRequest<{ run_id: string }>('/runs/testdata/start', {
+  startRun(request: TestDataGeneratorRequest): Promise<RunResponse> {
+    return apiRequest<RunResponse>('/runs/testdata/start', {
       method: 'POST',
       body: JSON.stringify(request),
     });
@@ -1805,10 +2049,31 @@ export interface BotRun {
   trigger?: string | null;
   attempts?: number | null;
   decision_bar_at?: string | null;
-  /** pending | filled | skipped_position_open | cancelled (BUY runs only) */
+  decision_session_id?: string | null;
+  execution_state?: string | null;
+  /** pending | filled | skipped_position_open | rejected | cancelled (BUY runs only) */
   entry_state?: string | null;
-  /** created_success | created_error | skipped_already_ran | skipped_in_progress (run-now only) */
+  reserved_notional?: number | null;
+  reserved_commission?: number | null;
+  intended_entry_session?: string | null;
+  entry_rejection_reason?: string | null;
+  /** created_success | created_error | skipped_already_ran | skipped_in_progress | fenced_out (run-now only) */
   outcome?: string | null;
+  outcome_message?: string | null;
+  worker_id?: string | null;
+  lease_generation?: number | null;
+  lease_expires_at?: string | null;
+  heartbeat_at?: string | null;
+  execution_stage?: string | null;
+  failure_class?: string | null;
+  next_retry_at?: string | null;
+  duration_ms?: number | null;
+  inference_request_id?: string | null;
+  model_checksum?: string | null;
+  input_fingerprint?: string | null;
+  explanation_status?: string | null;
+  worker_exit_class?: string | null;
+  runtime_diagnostics_json?: string | null;
 }
 
 export interface BotTrade {
@@ -1955,6 +2220,164 @@ export interface BotTradingConfig {
   slippage_pct: number;
   run_time?: string | null;
   timezone?: string | null;
+  engine_version?: string | null;
+  position_policy?: string | null;
+  sizing_basis?: string | null;
+  max_concurrent_positions?: number | null;
+  max_gross_exposure_pct?: number | null;
+  max_positions_per_symbol?: number | null;
+}
+
+export interface BotPortfolioSummary {
+  starting_capital: number;
+  current_equity: number;
+  current_cash: number;
+  reserved_cash: number;
+  available_cash: number;
+  open_market_value: number;
+  invested_cost_open: number;
+  gross_exposure_pct: number;
+  realized_pnl: number;
+  unrealized_pnl: number;
+  estimated_liquidation_value: number;
+  estimated_exit_costs: number;
+  total_commissions: number;
+  open_positions_count: number;
+  pending_entries_count: number;
+  valuation_basis: string;
+  valuation_stale: boolean;
+  price_basis?: string | null;
+  accounting_warning?: string | null;
+  // D4: Bot capital flow breakdown
+  additional_capital_contributed?: number;
+  capital_returned?: number;
+  net_contributed_capital?: number;
+  returnable_cash?: number;
+  currency?: string;
+  return_methodology?: string;
+}
+
+export interface PaperWalletCompartment {
+  currency: string;
+  initialized: boolean;
+  initialization_source?: string | null;
+  initialized_at?: string | null;
+  performance_start_at?: string | null;
+  unallocated_cash: number;
+  allocated_bot_capital: number;
+  bot_held_cash: number;
+  bot_idle_cash: number;
+  reserved_bot_cash: number;
+  invested_market_value: number;
+  active_bots_equity: number;
+  account_equity: number;
+  net_external_contributions: number;
+  legacy_pre_d4_bot_capital: number;
+  legacy_pre_d4_bot_count: number;
+  realized_pnl: number;
+  unrealized_pnl: number;
+  net_trading_pnl: number;
+  total_commissions: number;
+  bot_count: number;
+  active_bot_count: number;
+  valuation_stale_count: number;
+}
+
+export interface PaperWalletBotAllocation {
+  bot_id: string;
+  bot_name: string;
+  symbol: string;
+  currency: string;
+  lifecycle_state: string;
+  funding_source: string;
+  original_starting_capital: number;
+  additional_capital_contributed: number;
+  capital_returned: number;
+  net_contributed_capital: number;
+  current_equity: number;
+  current_cash: number;
+  available_cash: number;
+  reserved_cash: number;
+  returnable_cash: number;
+  open_market_value: number;
+  gross_exposure_pct: number;
+  realized_pnl: number;
+  unrealized_pnl: number;
+  open_positions_count: number;
+  pending_entries_count: number;
+  final_capital_returned_at?: string | null;
+  valuation_stale: boolean;
+}
+
+export interface PaperWalletSummary {
+  virtual_funds_only: boolean;
+  disclosure: string;
+  primary_currency: string;
+  multi_currency: boolean;
+  multi_currency_note?: string | null;
+  compartments: PaperWalletCompartment[];
+  bots: PaperWalletBotAllocation[];
+  reconciliation: {
+    reconciled: boolean;
+    discrepancies: string[];
+    checked_at: string;
+  };
+}
+
+export interface PaperWalletLedgerEntry {
+  id: string;
+  wallet_id: string;
+  event_type: string;
+  currency: string;
+  amount: number;
+  wallet_delta: number;
+  bot_delta: number;
+  source_compartment: string;
+  destination_compartment: string;
+  bot_id?: string | null;
+  bot_name?: string | null;
+  effective_at?: string | null;
+  processed_at?: string | null;
+  idempotency_key: string;
+  operation_ref?: string | null;
+  corrects_entry_id?: string | null;
+  reason?: string | null;
+  is_external_flow: boolean;
+  metadata?: Record<string, unknown>;
+}
+
+export interface PaperWalletLedgerResponse {
+  total: number;
+  limit: number;
+  offset: number;
+  entries: PaperWalletLedgerEntry[];
+}
+
+export interface BotTransferableState {
+  bot_id: string;
+  bot_name: string;
+  symbol: string;
+  currency: string;
+  lifecycle_state: string;
+  original_starting_capital: number;
+  additional_capital_contributed: number;
+  capital_returned: number;
+  net_contributed_capital: number;
+  current_equity: number;
+  current_cash: number;
+  reserved_cash: number;
+  available_cash: number;
+  returnable_cash: number;
+  open_market_value: number;
+  open_positions_count: number;
+  pending_entries_count: number;
+  gross_exposure_pct: number;
+  max_gross_exposure_pct: number;
+  wallet_unallocated_cash: number;
+  can_add_capital: boolean;
+  can_return_capital: boolean;
+  final_capital_returned_at?: string | null;
+  restrictions: string[];
 }
 
 export interface BotTradingPerformance {
@@ -1968,30 +2391,65 @@ export interface BotTradingPerformance {
   trade_win_sample?: number;
   closed_trades_count: number;
   open_trades_count: number;
+  pending_entries_count?: number;
   predictions_count: number;
 }
 
 export interface BotOpenTradeRow {
   id: string;
+  symbol?: string | null;
+  prediction_run_id?: string | null;
+  decision_session_id?: string | null;
   entry_date: string;
   entry_price: number;
+  raw_entry_price?: number | null;
+  quantity?: number | null;
+  position_notional?: number | null;
+  entry_commission?: number | null;
   tp_price?: number | null;
   sl_price?: number | null;
   current_price?: number | null;
+  current_market_value?: number | null;
   unrealized_pnl: number;
+  unrealized_return_pct?: number | null;
   days_held: number;
+  bars_held?: number | null;
+  horizon_days?: number | null;
+  remaining_bars?: number | null;
+  status?: string;
+  price_basis_warning?: string | null;
+}
+
+export interface BotPendingEntryRow {
+  run_id: string;
+  decision_session_id?: string | null;
+  signal?: string | null;
+  confidence?: number | null;
+  intended_entry_session?: string | null;
+  reserved_notional?: number | null;
+  reserved_commission?: number | null;
+  entry_state: string;
+  rejection_reason?: string | null;
+  created_at?: string | null;
 }
 
 export interface BotPredictionHistoryRow {
   run_id: string;
   run_at: string;
   chart_date?: string | null;
+  decision_session_id?: string | null;
   signal?: string | null;
   confidence?: number | null;
   label?: string | null;
   status: string;
+  execution_state?: string | null;
+  entry_state?: string | null;
+  entry_rejection_reason?: string | null;
   trade_opened: boolean;
   linked_trade_id?: string | null;
+  explanation_status?: string | null;
+  worker_exit_class?: string | null;
+  duration_ms?: number | null;
 }
 
 /** Full GET /api/bots/:id/trading payload */
@@ -1999,8 +2457,10 @@ export interface BotTradingDetailFull {
   bot: Bot;
   summary: BotTradingSummary;
   config: BotTradingConfig;
+  portfolio?: BotPortfolioSummary | null;
   performance: BotTradingPerformance;
   open_trades_detail: BotOpenTradeRow[];
+  pending_entries?: BotPendingEntryRow[];
   closed_trades: BotTrade[];
   prediction_history: BotPredictionHistoryRow[];
   equity_history: BotEquityPoint[];
@@ -2042,6 +2502,20 @@ export interface Bot {
   timeframe?: string | null;
   chart_span_unit?: string | null;
   chart_span_count?: number | null;
+  chart_type?: string | null;
+  chart_span_source?: string | null;
+  exchange?: string | null;
+  exchange_calendar?: string | null;
+  exchange_timezone?: string | null;
+  price_adjustment?: string | null;
+  market_data_provider?: string | null;
+  last_execution_state?: string | null;
+  engine_version?: string | null;
+  position_policy?: string | null;
+  sizing_basis?: string | null;
+  max_concurrent_positions?: number | null;
+  max_gross_exposure_pct?: number | null;
+  max_positions_per_symbol?: number | null;
   last_slot_at?: string | null;
   /** Paper-trading conventions applied to this bot (entry, exits, costs, data). */
   execution_assumptions?: Record<string, unknown> | null;
@@ -2079,7 +2553,650 @@ export const dashboardApi = {
   },
 };
 
+export interface MarketDataProviderCapabilities {
+  provider_id: string;
+  display_name: string;
+  supported_exchanges: string[];
+  supported_asset_classes: string[];
+  supported_timeframes: string[];
+  intraday_supported: boolean;
+  historical_available: boolean;
+  adjustment_policies: string[];
+  default_adjustment_policy: string;
+  publication_delay_minutes: number;
+  supports_symbol_resolution: boolean;
+  health_state: string;
+  licence_note: string;
+}
+
+export interface DeployPreflightInstrument {
+  canonical_id: string;
+  symbol: string;
+  provider_symbol: string;
+  exchange_code: string | null;
+  exchange_name: string | null;
+  asset_class: string | null;
+  currency: string | null;
+  exchange_timezone: string | null;
+  calendar_id: string | null;
+  resolution_status: "resolved" | "unresolved" | "unsupported_calendar" | "unchecked";
+  provider_id: string;
+  resolved_at_utc: string | null;
+  note: string | null;
+}
+
+export interface DeployPreflightModelInput {
+  chart_type: string | null;
+  lookback_unit: string | null;
+  lookback_count: number | null;
+  sampling_convention: string;
+  timeframe: string | null;
+  image_width: number | null;
+  image_height: number | null;
+  preprocess_id: string;
+  preprocess_version: string;
+  price_adjustment: string;
+  model_input_shape: number[] | null;
+  field_sources: Record<string, string>;
+  conflicts: string[];
+  missing_required: string[];
+}
+
+export interface DeployPreflightOperational {
+  provider: MarketDataProviderCapabilities;
+  latest_known_completed_session: string | null;
+  expected_completed_session: string | null;
+  next_eligible_close_utc: string | null;
+  freshness_state: string;
+  freshness_note: string;
+}
+
+export interface DeployPreflightModelReadiness {
+  artifact_available: boolean;
+  integrity_status: string;
+  format_supported: boolean;
+  runtime_verified: boolean;
+  checksum_prefix?: string | null;
+  size_mb?: number | null;
+  note: string;
+}
+
+export interface DeployPreflight {
+  instrument: DeployPreflightInstrument | null;
+  model_input: DeployPreflightModelInput;
+  model_readiness?: DeployPreflightModelReadiness;
+  operational_data: DeployPreflightOperational;
+}
+
+export interface PolicyCompatibilityDimension {
+  key: string;
+  label: string;
+  status: "exact_match" | "supported_different" | "unsupported" | "unknown";
+  backtest_value: string | null;
+  deploy_value: string | null;
+  detail: string;
+}
+
+export interface PolicyCompatibilityReport {
+  backtest_run_id: string;
+  available: boolean;
+  overall_status: "exact_match" | "supported_different" | "unsupported" | "unknown";
+  counts?: Record<string, number>;
+  unsupported_features: string[];
+  dimensions: PolicyCompatibilityDimension[];
+  inheritable_params: Record<string, string | number | null>;
+  blocks_deployment?: boolean;
+  requires_acknowledgement?: boolean;
+}
+
+export interface DeployCapabilities {
+  paper_only: boolean;
+  engine_version: string;
+  live_deploy_enabled: boolean;
+  scheduled_bots_enabled: boolean;
+  inprocess_scheduler_enabled: boolean;
+  supported_execution_policies: string[];
+  unsupported_execution_policies: string[];
+  supported_timeframes: string[];
+  supported_chart_types?: string[];
+  multi_asset_per_bot: boolean;
+  data_source: string;
+  market_data_provider?: MarketDataProviderCapabilities;
+}
+
+export interface BotExecutionAttempt {
+  id: string;
+  bot_id: string;
+  bot_run_id?: string | null;
+  trigger: string;
+  worker_id?: string | null;
+  attempt_number: number;
+  lease_generation: number;
+  scheduled_slot_at?: string | null;
+  started_at: string;
+  finished_at?: string | null;
+  duration_ms?: number | null;
+  decision_session_id?: string | null;
+  execution_stage: string;
+  outcome_class: string;
+  outcome_code: string;
+  prediction_status?: string | null;
+  settlement_summary?: string | null;
+  pending_entry_result?: string | null;
+  reason?: string | null;
+  inference_request_id?: string | null;
+  input_fingerprint?: string | null;
+  model_checksum?: string | null;
+  worker_exit_class?: string | null;
+  explanation_status?: string | null;
+  peak_rss_mb?: number | null;
+  stage_timings_json?: string | null;
+}
+
+export interface BotActiveLease {
+  run_id: string;
+  worker_id?: string | null;
+  lease_generation: number;
+  lease_expires_at?: string | null;
+  heartbeat_at?: string | null;
+  execution_stage?: string | null;
+  is_expired: boolean;
+}
+
+export interface BotRetryState {
+  attempts: number;
+  max_attempts: number;
+  failure_class?: string | null;
+  next_retry_at?: string | null;
+  exhausted: boolean;
+}
+
+export interface BotScheduleSpec {
+  run_time?: string | null;
+  user_timezone?: string | null;
+  exchange?: string | null;
+  exchange_calendar?: string | null;
+  exchange_timezone?: string | null;
+  timeframe?: string | null;
+  effective_activated_at?: string | null;
+  runtime_days?: number | null;
+}
+
+export interface BotOperationsStatus {
+  bot_id: string;
+  symbol: string;
+  lifecycle_state: string;
+  derived_status: string;
+  operational_condition: string;
+  schedule: BotScheduleSpec;
+  next_scheduled_check?: string | null;
+  last_scheduler_attempt?: string | null;
+  last_successful_inference?: string | null;
+  last_successful_inference_session?: string | null;
+  last_successful_settlement?: string | null;
+  last_successful_settlement_session?: string | null;
+  last_observed_session_id?: string | null;
+  last_processed_session_id?: string | null;
+  active_execution_stage?: string | null;
+  active_lease?: BotActiveLease | null;
+  retry_state?: BotRetryState | null;
+  data_availability_status: string;
+  most_recent_error?: string | null;
+  missed_decisions_count: number;
+  open_positions_count: number;
+  pending_entries_count: number;
+  pause_policy_note: string;
+  wallet_reconciled: boolean;
+  wallet_reconciliation_warning?: string | null;
+  model_checksum_prefix?: string | null;
+  environment_mode?: string;
+  worker_capacity?: {
+    max_concurrent_workers?: number;
+    active_workers?: number;
+    available_slots?: number;
+    memory_budget_mb?: number;
+    coordinator_rss_mb?: number | null;
+    environment_mode?: string;
+  };
+  attempts_total: number;
+  attempts: BotExecutionAttempt[];
+}
+
+export interface FleetOperationsBotItem {
+  bot_id: string;
+  name?: string | null;
+  symbol: string;
+  lifecycle_state: string;
+  derived_status: string;
+  operational_condition: string;
+  open_positions_count: number;
+  pending_entries_count: number;
+  missed_decisions_count: number;
+  next_scheduled_check?: string | null;
+  last_successful_inference?: string | null;
+  last_successful_settlement?: string | null;
+  most_recent_error?: string | null;
+}
+
+export interface FleetOperationsSummary {
+  total_bots: number;
+  active_healthy: number;
+  paused: number;
+  paused_managing_positions: number;
+  waiting_market_data: number;
+  waiting_capacity?: number;
+  executing: number;
+  retrying: number;
+  blocked: number;
+  closing_unresolved: number;
+  closed: number;
+  environment_mode?: string;
+  worker_capacity?: {
+    max_concurrent_workers?: number;
+    active_workers?: number;
+    available_slots?: number;
+    memory_budget_mb?: number;
+    environment_mode?: string;
+  };
+  scheduler: {
+    mode?: string;
+    enabled?: boolean;
+    inprocess_running?: boolean;
+    poll_interval_seconds?: number;
+    worker_id?: string;
+    last_tick_at?: string | null;
+    last_summary?: Record<string, number> | null;
+  };
+  bots: FleetOperationsBotItem[];
+}
+
+export type AnalyticsPeriod = "7D" | "30D" | "90D" | "ALL";
+
+export interface TradeAnalyticsSummary {
+  closed_trades: number;
+  closed_trades_with_pnl: number;
+  open_trades: number;
+  winning_trades: number;
+  losing_trades: number;
+  breakeven_trades: number;
+  win_rate: number | null;
+  gross_profit: number;
+  gross_loss: number;
+  net_realized_pnl: number;
+  avg_win: number | null;
+  avg_loss: number | null;
+  avg_net_pnl: number | null;
+  profit_factor: number | null;
+  profit_factor_state: string;
+  avg_holding_days: number | null;
+  avg_bars_held: number | null;
+  total_commissions: number | null;
+  commissions_complete: boolean;
+  missing_commission_trades: number;
+  exit_reasons: Record<string, number>;
+}
+
+export interface ScientificAnalyticsSummary {
+  valid_predictions: number;
+  buy_predictions: number;
+  no_buy_predictions: number;
+  buy_frequency_pct: number | null;
+  confidence_summary: {
+    count: number;
+    mean: number | null;
+    median: number | null;
+    min: number | null;
+    max: number | null;
+    histogram: { range: string; min: number; max: number; count: number }[];
+  };
+  funnel: {
+    cohort_scope?: string;
+    eligible_opportunities: number | null;
+    valid_predictions: number;
+    buy_signals: number;
+    accepted_entry_intents: number;
+    executed_entries: number;
+    closed_trades: number;
+    cohort_closed_trades?: number;
+    cohort_open_trades?: number;
+    rejected_or_cancelled_buys: number;
+    unlinked_trades_in_period?: number;
+  };
+  rejection_breakdown: Record<string, number>;
+  classification_accuracy: {
+    available: boolean;
+    evaluated_count: number;
+    pending_outcomes: number;
+    reason: string;
+  };
+  sample_maturity: {
+    small_sample_warning: boolean;
+    note: string;
+  };
+}
+
+export interface BotAnalyticsPayload {
+  schema: "bot_analytics.v1";
+  as_of: string;
+  period: AnalyticsPeriod;
+  bot_id: string;
+  name: string;
+  symbol: string;
+  currency: string;
+  lifecycle_state: string;
+  derived_status: string;
+  operational_condition: string;
+  is_closed_returned: boolean;
+  legacy_notes: string[];
+  portfolio: {
+    starting_capital: number;
+    additional_capital_contributed: number;
+    capital_returned: number;
+    net_contributed_capital: number;
+    cash_balance: number;
+    reserved_cash: number;
+    available_cash: number;
+    open_market_value: number;
+    current_owned_equity: number;
+    realized_pnl: number;
+    unrealized_pnl: number;
+    total_net_trading_pnl: number;
+    gross_exposure_pct: number;
+    valuation_quality: string;
+    valuation_as_of: string | null;
+    open_positions_count: number;
+    pending_entries_count: number;
+  };
+  performance: {
+    return_pct: number | null;
+    return_methodology: {
+      methodology: string;
+      is_estimated: boolean;
+      has_capital_flows: boolean;
+      flow_completeness: string;
+      valuation_completeness: string;
+      unavailable_reason: string | null;
+    };
+    drawdown: {
+      current_drawdown_pct: number | null;
+      period_max_drawdown_pct: number | null;
+      lifetime_max_drawdown_pct: number | null;
+      series_basis: string;
+      unavailable_reason: string | null;
+    };
+    equity_series: {
+      as_of: string;
+      equity: number;
+      realized_pnl: number;
+      unrealized_pnl: number | null;
+      cumulative_trading_pnl: number;
+      net_contributed_capital: number;
+      performance_index: number | null;
+    }[];
+    total_snapshot_count: number;
+    flow_annotations: { as_of: string; event_type: string; amount: number }[];
+  };
+  trading: {
+    period: TradeAnalyticsSummary;
+    lifetime: TradeAnalyticsSummary;
+  };
+  scientific: ScientificAnalyticsSummary;
+  operational: {
+    logical_decisions_completed: number;
+    logical_decisions_failed: number;
+    observed_decision_success_rate_pct: number | null;
+    observed_decision_denominator: number;
+    total_execution_attempts: number;
+    attempt_history_available: boolean;
+    retry_attempts: number;
+    recoverable_failures: number;
+    permanent_failures: number;
+    capacity_deferrals: number;
+    missed_eligible_decisions: number;
+    median_duration_ms: number | null;
+    p95_duration_ms: number | null;
+    duration_sample_count: number;
+    explanation_available_count: number;
+    explanation_unavailable_count: number;
+    last_successful_decision_at: string | null;
+    last_settlement_at: string | null;
+    data_freshness_state: string;
+    environment_mode: string;
+    availability_note: string;
+  };
+  research_comparison: {
+    available: boolean;
+    source_backtest_run_id: string | null;
+    source_model_id: string | null;
+    source_training_run_id: string | null;
+    model_checksum_prefix: string | null;
+    comparison_status: string;
+    overall_compatibility?: string;
+    material_differences?: { dimension: string; backtest_value: string | null; deploy_value: string | null; detail: string }[];
+    note: string;
+  };
+}
+
+export interface FleetAnalyticsBotRow {
+  bot_id: string;
+  name: string;
+  symbol: string;
+  currency: string;
+  lifecycle_state: string;
+  derived_status: string;
+  operational_condition: string;
+  allocated_capital: number;
+  current_equity: number;
+  net_trading_pnl: number;
+  realized_pnl: number;
+  unrealized_pnl: number;
+  return_pct: number | null;
+  return_methodology: string;
+  closed_trades: number;
+  has_trade_evidence: boolean;
+  win_rate: number | null;
+  profit_factor: number | null;
+  max_drawdown_pct: number | null;
+  open_positions_count: number;
+  last_valid_prediction_at: string | null;
+  last_signal: string | null;
+}
+
+export interface FleetAnalyticsPayload {
+  schema: "fleet_analytics.v1";
+  as_of: string;
+  period: AnalyticsPeriod;
+  selected_currency: string;
+  available_currencies: string[];
+  multicurrency: boolean;
+  multicurrency_note: string | null;
+  reconciliation: { reconciled: boolean; discrepancies: string[] };
+  historical_performance: {
+    currency: string;
+    carry_forward_max_hours: number;
+    has_wallet_ledger: boolean;
+    series: {
+      as_of: string;
+      total_account_equity: number | null;
+      active_fleet_equity: number | null;
+      unallocated_wallet_cash: number | null;
+      cumulative_trading_pnl: number | null;
+      external_net_contributions: number | null;
+      completeness: "complete" | "partial_carry_forward" | "incomplete";
+      active_bot_count: number;
+      observed_bots: number;
+      carried_forward_bots: number;
+      missing_bots: number;
+    }[];
+    total_points: number;
+    completeness_summary: {
+      complete_points: number;
+      partial_carry_forward_points: number;
+      incomplete_points: number;
+      status: string;
+    };
+    drawdown: {
+      current_drawdown_pct: number | null;
+      period_max_drawdown_pct: number | null;
+      lifetime_max_drawdown_pct: number | null;
+      series_basis: string;
+      unavailable_reason: string | null;
+    };
+    account_flow_annotations: { as_of: string; event_type: string; amount: number }[];
+  };
+  scopes: {
+    total_paper_account: {
+      currency: string;
+      account_equity: number;
+      unallocated_wallet_cash: number;
+      active_bot_equity: number;
+      external_net_contributions: number;
+      lifetime_net_trading_pnl: number;
+      lifetime_realized_pnl: number;
+      open_unrealized_pnl: number;
+      return_pct: number | null;
+      return_methodology: string;
+      return_note: string | null;
+    };
+    active_fleet: {
+      currency: string;
+      bot_count: number;
+      equity: number;
+      allocated_capital: number;
+      bot_cash: number;
+      reserved_cash: number;
+      invested_market_value: number;
+      net_trading_pnl: number;
+      gross_exposure_pct: number;
+    };
+    all_deployed_including_closed: {
+      currency: string;
+      total_bots: number;
+      closed_or_archived_bots: number;
+      lifetime_realized_pnl: number;
+      open_unrealized_pnl: number;
+      lifetime_net_trading_pnl: number;
+      retention_disclosure: string;
+    };
+  };
+  concentration: {
+    currency: string;
+    idle_wallet_cash: number;
+    idle_wallet_share_pct: number | null;
+    by_bot: {
+      bot_id: string;
+      name: string;
+      symbol: string;
+      lifecycle_state: string;
+      allocated_capital: number;
+      current_equity: number;
+      invested_market_value: number;
+      cash_balance: number;
+      reserved_cash: number;
+      share_of_account_pct: number | null;
+    }[];
+    by_instrument: {
+      symbol: string;
+      bot_count: number;
+      bot_ids: string[];
+      allocated_capital: number;
+      current_equity: number;
+      invested_market_value: number;
+      share_of_account_pct: number | null;
+      multi_bot_overlap: boolean;
+    }[];
+    has_multi_bot_instrument_overlap: boolean;
+  };
+  trading: {
+    period: TradeAnalyticsSummary;
+    lifetime: TradeAnalyticsSummary;
+  };
+  scientific: ScientificAnalyticsSummary;
+  operational: {
+    logical_decisions_completed: number;
+    logical_decisions_failed: number;
+    observed_decision_success_rate_pct: number | null;
+    observed_decision_denominator: number;
+    total_execution_attempts: number;
+    recoverable_failures: number;
+    permanent_failures: number;
+    capacity_deferrals: number;
+    missed_eligible_decisions: number;
+    median_duration_ms: number | null;
+    duration_sample_count: number;
+    environment_mode: string;
+  };
+  bots: FleetAnalyticsBotRow[];
+}
+
 export const botsApi = {
+  getCapabilities(): Promise<DeployCapabilities> {
+    return apiRequest<DeployCapabilities>('/api/bots/capabilities');
+  },
+
+  getPreflight(params: {
+    symbol?: string;
+    timeframe?: string;
+    source_model_id?: string | null;
+    source_training_run_id?: string | null;
+    chart_type?: string | null;
+    chart_span_unit?: string | null;
+    chart_span_count?: number | null;
+    img_size?: number | null;
+    resolve_live?: boolean;
+  }): Promise<DeployPreflight> {
+    const q = new URLSearchParams();
+    if (params.symbol) q.set('symbol', params.symbol);
+    if (params.timeframe) q.set('timeframe', params.timeframe);
+    if (params.source_model_id) q.set('source_model_id', params.source_model_id);
+    if (params.source_training_run_id) q.set('source_training_run_id', params.source_training_run_id);
+    if (params.chart_type) q.set('chart_type', params.chart_type);
+    if (params.chart_span_unit) q.set('chart_span_unit', params.chart_span_unit);
+    if (params.chart_span_count != null && params.chart_span_count > 0) {
+      q.set('chart_span_count', String(params.chart_span_count));
+    }
+    if (params.img_size != null && params.img_size > 0) q.set('img_size', String(params.img_size));
+    if (params.resolve_live) q.set('resolve_live', 'true');
+    const qs = q.toString();
+    return apiRequest<DeployPreflight>(`/api/bots/preflight${qs ? `?${qs}` : ''}`);
+  },
+
+  getPolicyCompatibility(params: {
+    backtest_run_id: string;
+    symbol?: string;
+    timeframe?: string;
+    position_policy?: string;
+    starting_capital?: number;
+    position_size_pct?: number;
+    max_concurrent_positions?: number;
+    max_gross_exposure_pct?: number;
+    max_positions_per_symbol?: number | null;
+    confidence_threshold?: number;
+    tp_pct?: number;
+    sl_pct?: number;
+    horizon_days?: number;
+    commission_pct?: number;
+    slippage_pct?: number;
+  }): Promise<PolicyCompatibilityReport> {
+    const q = new URLSearchParams();
+    q.set('backtest_run_id', params.backtest_run_id);
+    if (params.symbol) q.set('symbol', params.symbol);
+    if (params.timeframe) q.set('timeframe', params.timeframe);
+    if (params.position_policy) q.set('position_policy', params.position_policy);
+    if (params.starting_capital != null && Number.isFinite(params.starting_capital)) q.set('starting_capital', String(params.starting_capital));
+    if (params.position_size_pct != null && Number.isFinite(params.position_size_pct)) q.set('position_size_pct', String(params.position_size_pct));
+    if (params.max_concurrent_positions != null && Number.isFinite(params.max_concurrent_positions)) q.set('max_concurrent_positions', String(params.max_concurrent_positions));
+    if (params.max_gross_exposure_pct != null && Number.isFinite(params.max_gross_exposure_pct)) q.set('max_gross_exposure_pct', String(params.max_gross_exposure_pct));
+    if (params.max_positions_per_symbol != null && Number.isFinite(params.max_positions_per_symbol)) q.set('max_positions_per_symbol', String(params.max_positions_per_symbol));
+    if (params.confidence_threshold != null && Number.isFinite(params.confidence_threshold)) q.set('confidence_threshold', String(params.confidence_threshold));
+    if (params.tp_pct != null && Number.isFinite(params.tp_pct)) q.set('tp_pct', String(params.tp_pct));
+    if (params.sl_pct != null && Number.isFinite(params.sl_pct)) q.set('sl_pct', String(params.sl_pct));
+    if (params.horizon_days != null && Number.isFinite(params.horizon_days)) q.set('horizon_days', String(params.horizon_days));
+    if (params.commission_pct != null && Number.isFinite(params.commission_pct)) q.set('commission_pct', String(params.commission_pct));
+    if (params.slippage_pct != null && Number.isFinite(params.slippage_pct)) q.set('slippage_pct', String(params.slippage_pct));
+    return apiRequest<PolicyCompatibilityReport>(`/api/bots/policy-compatibility?${q.toString()}`);
+  },
+
   createBot(formData: FormData): Promise<Bot> {
     return apiFormRequest<Bot>('/api/bots', formData);
   },
@@ -2116,11 +3233,38 @@ export const botsApi = {
     return apiRequest<BotRun[]>(`/api/bots/${botId}/runs?limit=${limit}`);
   },
 
+  getOperationsSummary(): Promise<FleetOperationsSummary> {
+    return apiRequest<FleetOperationsSummary>('/api/bots/operations/summary');
+  },
+
+  getFleetAnalytics(params?: { period?: AnalyticsPeriod; currency?: string | null }): Promise<FleetAnalyticsPayload> {
+    const q = new URLSearchParams();
+    if (params?.period) q.set('period', params.period);
+    if (params?.currency) q.set('currency', params.currency);
+    const qs = q.toString();
+    return apiRequest<FleetAnalyticsPayload>(`/api/bots/analytics/fleet${qs ? `?${qs}` : ''}`);
+  },
+
+  getAnalytics(botId: string, period: AnalyticsPeriod = 'ALL'): Promise<BotAnalyticsPayload> {
+    return apiRequest<BotAnalyticsPayload>(`/api/bots/${botId}/analytics?period=${encodeURIComponent(period)}`);
+  },
+
+  getOperations(
+    botId: string,
+    params?: { limit?: number; offset?: number },
+  ): Promise<BotOperationsStatus> {
+    const q = new URLSearchParams();
+    if (params?.limit != null) q.set('limit', String(params.limit));
+    if (params?.offset != null) q.set('offset', String(params.offset));
+    const qs = q.toString();
+    return apiRequest<BotOperationsStatus>(`/api/bots/${botId}/operations${qs ? `?${qs}` : ''}`);
+  },
+
   toggle(botId: string): Promise<Bot> {
     return apiRequest<Bot>(`/api/bots/${botId}/toggle`, { method: 'POST' });
   },
 
-  runNow(botId: string): Promise<BotRun & { outcome?: string | null }> {
+  runNow(botId: string): Promise<BotRun & { outcome?: string | null; outcome_message?: string | null }> {
     return apiRequest<BotRun>(`/api/bots/${botId}/run-now`, { method: 'POST' });
   },
 
@@ -2136,6 +3280,103 @@ export const botsApi = {
   getRunHeatmapUrl(botId: string, runId: string, cacheBust?: string): string {
     const q = cacheBust ? `?t=${encodeURIComponent(cacheBust)}` : "";
     return apiUrl(`/api/bots/${botId}/runs/${runId}/heatmap${q}`);
+  },
+};
+
+export const paperWalletApi = {
+  getSummary(): Promise<PaperWalletSummary> {
+    return apiRequest<PaperWalletSummary>('/api/paper-wallet/summary');
+  },
+
+  getLedger(params?: {
+    currency?: string;
+    bot_id?: string;
+    event_type?: string;
+    limit?: number;
+    offset?: number;
+  }): Promise<PaperWalletLedgerResponse> {
+    const q = new URLSearchParams();
+    if (params?.currency) q.set('currency', params.currency);
+    if (params?.bot_id) q.set('bot_id', params.bot_id);
+    if (params?.event_type) q.set('event_type', params.event_type);
+    if (params?.limit != null) q.set('limit', String(params.limit));
+    if (params?.offset != null) q.set('offset', String(params.offset));
+    const qs = q.toString();
+    return apiRequest<PaperWalletLedgerResponse>(`/api/paper-wallet/ledger${qs ? `?${qs}` : ''}`);
+  },
+
+  getBotTransferable(botId: string): Promise<BotTransferableState> {
+    return apiRequest<BotTransferableState>(`/api/paper-wallet/bots/${botId}/transferable`);
+  },
+
+  fund(body: {
+    currency: string;
+    amount: number;
+    idempotency_key: string;
+    reason?: string;
+  }): Promise<{
+    replayed: boolean;
+    currency: string;
+    unallocated_cash: number;
+    entry: PaperWalletLedgerEntry;
+    summary: PaperWalletSummary;
+  }> {
+    return apiRequest('/api/paper-wallet/fund', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  },
+
+  withdraw(body: {
+    currency: string;
+    amount: number;
+    idempotency_key: string;
+    reason?: string;
+  }): Promise<{
+    replayed: boolean;
+    currency: string;
+    unallocated_cash: number;
+    entry: PaperWalletLedgerEntry;
+    summary: PaperWalletSummary;
+  }> {
+    return apiRequest('/api/paper-wallet/withdraw', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  },
+
+  addBotCapital(
+    botId: string,
+    body: { amount: number; idempotency_key: string; reason?: string },
+  ): Promise<{
+    replayed: boolean;
+    currency: string;
+    unallocated_cash: number;
+    entry: PaperWalletLedgerEntry;
+    transferable: BotTransferableState;
+    summary: PaperWalletSummary;
+  }> {
+    return apiRequest(`/api/paper-wallet/bots/${botId}/add-capital`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  },
+
+  returnBotCapital(
+    botId: string,
+    body: { amount: number; idempotency_key: string; reason?: string },
+  ): Promise<{
+    replayed: boolean;
+    currency: string;
+    unallocated_cash: number;
+    entry: PaperWalletLedgerEntry;
+    transferable: BotTransferableState;
+    summary: PaperWalletSummary;
+  }> {
+    return apiRequest(`/api/paper-wallet/bots/${botId}/return-capital`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
   },
 };
 
@@ -2158,6 +3399,26 @@ export interface ReviewSummary {
   researchRuns?: number;
   totalExperiments?: number;
   unassignedAssets?: number;
+  favouriteModels?: number;
+  labelledModels?: number;
+  unlabelledModels?: number;
+  labelCatalogSize?: number;
+}
+
+/** User-defined model classification (T0-C2B). Not a verified scientific result. */
+export interface ModelClassLabel {
+  id: string;
+  name: string;
+  color: string;
+  created_at?: number | null;
+  updated_at?: number | null;
+}
+
+export interface ModelClassLabelDistribution {
+  id: string;
+  name: string;
+  color: string;
+  models: number;
 }
 
 export interface ExperimentFolderCounts {
@@ -2171,20 +3432,72 @@ export interface ExperimentFolderCounts {
   active?: number;
   interrupted?: number;
   total: number;
+  children?: number;
+}
+
+export interface ExperimentFolderPathNode {
+  id: string;
+  name: string;
+}
+
+export type GuidedPlanTemplateId = "new_model" | "existing_dataset" | "existing_model";
+export type GuidedStageId = "generate" | "train" | "evaluate" | "compare" | "improve";
+
+export interface GuidedAdoptedEvidenceEntry {
+  dataset_id?: string;
+  model_id?: string;
+  run_id?: string;
+  comparison_id?: string;
+  note?: string;
+  adopted_at?: string;
+}
+
+export interface GuidedAcceptedRun {
+  stage: GuidedStageId;
+  run_id: string;
+  recorded_at?: string;
+}
+
+export interface GuidedResearchPlan {
+  version: number;
+  origin: "template" | string;
+  template_id: GuidedPlanTemplateId;
+  objective?: string | null;
+  active_dataset_id?: string | null;
+  active_model_id?: string | null;
+  active_test_dataset_id?: string | null;
+  skipped_stages?: GuidedStageId[];
+  adopted_evidence?: Record<string, GuidedAdoptedEvidenceEntry>;
+  accepted_runs?: GuidedAcceptedRun[];
+  created_at?: string | null;
+  updated_at?: string | null;
 }
 
 export interface ExperimentFolder {
   id: string;
+  parent_id?: string | null;
   name: string;
   description?: string | null;
   notes?: string | null;
+  guided_plan?: GuidedResearchPlan | null;
+  saved_comparisons_count?: number;
   archived?: boolean;
   created_at?: number | null;
   updated_at?: number | null;
   last_activity_at?: number | null;
+  /** Breadcrumb from root → this folder. */
+  path?: ExperimentFolderPathNode[] | null;
+  child_ids?: string[];
+  depth?: number;
   member_ids?: { model: string[]; dataset: string[]; run: string[] };
   expanded_member_ids?: { model: string[]; dataset: string[]; run: string[] };
+  /** Direct membership counts (default display). */
   counts: ExperimentFolderCounts;
+  counts_direct?: ExperimentFolderCounts;
+  /** Union across this folder and descendants. */
+  counts_recursive?: ExperimentFolderCounts;
+  /** This folder id plus descendant ids for recursive research scopes. */
+  scope_folder_ids?: string[];
 }
 
 export interface ExperimentUnassignedSummary {
@@ -2299,13 +3612,20 @@ export interface ReviewBacktestPerformance {
 export interface ReviewBacktestMethodology {
   id: "price_sim_v2" | "label_payoff_v1";
   label: string;
+  engine_version?: string | null;
   evaluation_class: "independent_test" | "exploratory" | "blocked" | null;
   threshold_source: "validation_locked" | "user_fixed" | null;
+  position_policy?: "single_position_per_symbol" | "multiple_positions_per_symbol" | null;
+  position_policy_inferred?: boolean;
 }
 
 export interface ReviewBacktestAssumptions {
   starting_capital?: number;
   position_size_pct?: number;
+  position_policy?: "single_position_per_symbol" | "multiple_positions_per_symbol" | string;
+  max_concurrent_positions?: number;
+  max_positions_per_symbol?: number | null;
+  max_exposure_pct?: number;
   commission_pct?: number;
   slippage_pct?: number;
   confidence_threshold?: number;
@@ -2468,6 +3788,8 @@ export interface ReviewModel extends ReviewLabelFields {
   lifecycle?: ModelLifecycle | null;
   improve?: ModelImproveLink | null;
   experiment_ids?: string[];
+  /** User-defined classifications (max 5). Distinct from freeform `tags`. */
+  class_labels?: ModelClassLabel[];
 }
 
 /** "model": ordinary model. Improve experiments are candidates until the user keeps or discards them. */
@@ -2581,6 +3903,7 @@ export interface ReviewOverviewResponse {
   experiments?: ExperimentFolder[];
   unassigned?: ExperimentUnassignedSummary;
   unassigned_ids?: { runs: string[]; models: string[]; datasets: string[] };
+  model_label_distribution?: ModelClassLabelDistribution[];
   sources?: { filesystem: boolean; catalog: boolean };
   generated_at?: number;
 }
@@ -2641,8 +3964,8 @@ export interface ReviewAssetDetail {
 export type ReviewAssetKind = ReviewAssetDetail['kind'];
 
 export const reviewApi = {
-  getOverview(): Promise<ReviewOverviewResponse> {
-    return apiRequest<ReviewOverviewResponse>('/api/review/overview');
+  getOverview(signal?: AbortSignal): Promise<ReviewOverviewResponse> {
+    return apiRequest<ReviewOverviewResponse>('/api/review/overview', { signal });
   },
   getAsset(kind: ReviewAssetKind, id: string): Promise<ReviewAssetDetail> {
     return apiRequest<ReviewAssetDetail>(`/api/review/assets/${kind}/${encodeURIComponent(id)}`);
@@ -2656,26 +3979,58 @@ export const reviewApi = {
   listExperiments(): Promise<{ experiments: ExperimentFolder[] }> {
     return apiRequest<{ experiments: ExperimentFolder[] }>('/api/review/experiments');
   },
-  createExperiment(body: { name: string; description?: string; notes?: string }): Promise<ExperimentFolder> {
+  createExperiment(body: {
+    name: string;
+    description?: string;
+    notes?: string;
+    parent_id?: string | null;
+    guided_plan?: Partial<GuidedResearchPlan> & { template_id: GuidedPlanTemplateId };
+    initial_members?: { kind: 'model' | 'dataset' | 'run'; asset_id: string }[];
+  }): Promise<ExperimentFolder> {
     return apiRequest<ExperimentFolder>('/api/review/experiments', {
       method: 'POST',
       body: JSON.stringify(body),
     });
+  },
+  saveExperimentPlan(
+    experimentId: string,
+    plan: Partial<GuidedResearchPlan> & { template_id: GuidedPlanTemplateId },
+  ): Promise<ExperimentFolder> {
+    return apiRequest<ExperimentFolder>(
+      `/api/review/experiments/${encodeURIComponent(experimentId)}/plan`,
+      { method: 'PUT', body: JSON.stringify(plan) },
+    );
+  },
+  deleteExperimentPlan(experimentId: string): Promise<ExperimentFolder> {
+    return apiRequest<ExperimentFolder>(
+      `/api/review/experiments/${encodeURIComponent(experimentId)}/plan`,
+      { method: 'DELETE' },
+    );
   },
   getExperiment(id: string): Promise<ExperimentFolder> {
     return apiRequest<ExperimentFolder>(`/api/review/experiments/${encodeURIComponent(id)}`);
   },
   updateExperiment(
     id: string,
-    patch: { name?: string; description?: string | null; notes?: string | null; archived?: boolean },
+    patch: {
+      name?: string;
+      description?: string | null;
+      notes?: string | null;
+      archived?: boolean;
+      parent_id?: string | null;
+      clear_parent?: boolean;
+    },
   ): Promise<ExperimentFolder> {
     return apiRequest<ExperimentFolder>(`/api/review/experiments/${encodeURIComponent(id)}`, {
       method: 'PATCH',
       body: JSON.stringify(patch),
     });
   },
-  deleteExperiment(id: string): Promise<{ ok: boolean }> {
-    return apiRequest<{ ok: boolean }>(`/api/review/experiments/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  deleteExperiment(id: string, opts?: { children_mode?: 'reparent' | 'cascade' }): Promise<{ ok: boolean }> {
+    const q = opts?.children_mode ? `?children_mode=${encodeURIComponent(opts.children_mode)}` : '';
+    return apiRequest<{ ok: boolean }>(`/api/review/experiments/${encodeURIComponent(id)}${q}`, {
+      method: 'DELETE',
+    });
   },
   addExperimentMember(
     experimentId: string,
@@ -2702,7 +4057,55 @@ export const reviewApi = {
     const q = new URLSearchParams({ kinds, asset_ids });
     return apiRequest(`/api/review/experiments/suggest?${q}`);
   },
+  listExperimentComparisons(experimentId: string): Promise<{ comparisons: ExperimentSavedComparison[] }> {
+    return apiRequest<{ comparisons: ExperimentSavedComparison[] }>(
+      `/api/review/experiments/${encodeURIComponent(experimentId)}/comparisons`,
+    );
+  },
+  createExperimentComparison(
+    experimentId: string,
+    body: { name: string; description?: string; payload?: Record<string, unknown> },
+  ): Promise<ExperimentSavedComparison> {
+    return apiRequest<ExperimentSavedComparison>(
+      `/api/review/experiments/${encodeURIComponent(experimentId)}/comparisons`,
+      { method: 'POST', body: JSON.stringify(body) },
+    );
+  },
+  updateExperimentComparison(
+    experimentId: string,
+    comparisonId: string,
+    patch: { name?: string; description?: string | null; payload?: Record<string, unknown> },
+  ): Promise<ExperimentSavedComparison> {
+    return apiRequest<ExperimentSavedComparison>(
+      `/api/review/experiments/${encodeURIComponent(experimentId)}/comparisons/${encodeURIComponent(comparisonId)}`,
+      { method: 'PATCH', body: JSON.stringify(patch) },
+    );
+  },
+  deleteExperimentComparison(experimentId: string, comparisonId: string): Promise<{ ok: boolean }> {
+    return apiRequest<{ ok: boolean }>(
+      `/api/review/experiments/${encodeURIComponent(experimentId)}/comparisons/${encodeURIComponent(comparisonId)}`,
+      { method: 'DELETE' },
+    );
+  },
 };
+
+/** Saved experiment comparison — references research; never copies artifacts. */
+export interface ExperimentSavedComparison {
+  id: string;
+  experiment_id: string;
+  name: string;
+  description?: string | null;
+  payload: {
+    modelIds?: string[];
+    backtestByModel?: Record<string, string>;
+    scopeMode?: 'direct' | 'recursive';
+    folderIds?: string[];
+    groupFolderIds?: string[];
+    showDifferencesOnly?: boolean;
+  };
+  created_at?: number | null;
+  updated_at?: number | null;
+}
 
 // ===== Internal model registry (trained + uploaded, selectable without reupload) =====
 
@@ -2770,6 +4173,40 @@ export const internalModelsApi = {
       `/api/models/${encodeURIComponent(modelId)}/label`,
       { method: 'PATCH', body: JSON.stringify(patch) },
     );
+  },
+};
+
+export const modelClassLabelsApi = {
+  catalog(): Promise<{
+    labels: ModelClassLabel[];
+    assignments: Record<string, string[]>;
+    max_per_model: number;
+    colors: string[];
+    note: string;
+  }> {
+    return apiRequest('/api/research/model-labels');
+  },
+  create(name: string, color: string): Promise<ModelClassLabel> {
+    return apiRequest('/api/research/model-labels', { method: 'POST', body: JSON.stringify({ name, color }) });
+  },
+  update(id: string, patch: { name?: string; color?: string }): Promise<ModelClassLabel> {
+    return apiRequest(`/api/research/model-labels/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+  },
+  remove(id: string): Promise<{ ok: boolean; id: string }> {
+    return apiRequest(`/api/research/model-labels/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  },
+  assign(modelId: string, labelId: string): Promise<{ model_id: string; class_labels: ModelClassLabel[]; max_per_model: number }> {
+    return apiRequest(`/api/research/models/${encodeURIComponent(modelId)}/labels/${encodeURIComponent(labelId)}`, {
+      method: 'POST',
+    });
+  },
+  unassign(modelId: string, labelId: string): Promise<{ model_id: string; class_labels: ModelClassLabel[]; max_per_model: number }> {
+    return apiRequest(`/api/research/models/${encodeURIComponent(modelId)}/labels/${encodeURIComponent(labelId)}`, {
+      method: 'DELETE',
+    });
   },
 };
 
@@ -2903,6 +4340,18 @@ export interface DatasetListItem {
   generator_run_id?: string | null;
   created_at?: number | null;
   example_filenames?: string[];
+  // Recorded chart & labeling contract fields (present only when persisted):
+  use_candles?: boolean | null;
+  timespan_unit?: string | null;
+  timespan_count?: number | null;
+  image_dimension?: number | null;
+  use_sma?: boolean | null;
+  sma_length?: number | null;
+  take_profit_fraction?: number | null;
+  stop_loss_fraction?: number | null;
+  horizon_bars?: number | null;
+  price_adjustment?: string | null;
+  experiment_ids?: string[];
   // User-editable library organization overlay:
   display_name?: string | null;
   auto_name?: string | null;
@@ -2921,6 +4370,462 @@ export const datasetsApi = {
       `/api/datasets/${encodeURIComponent(datasetId)}/label`,
       { method: 'PATCH', body: JSON.stringify(patch) },
     );
+  },
+};
+
+// ===== D9 / D9-R Notifications & User Preferences =====
+
+export type NotificationSectionId =
+  | 'research'
+  | 'paper_trading'
+  | 'operational_alerts'
+  | 'account';
+
+export type NotificationCategory =
+  | 'research_completed'
+  | 'research_failed'
+  | 'buy_signals'
+  | 'position_opened'
+  | 'position_closed'
+  | 'operational_alerts'
+  | 'lifecycle_events'
+  | 'no_buy_decisions'
+  | 'capital_events'
+  | 'portfolio_summaries'
+  | 'account_credits'
+  | 'account_notices';
+
+export interface NotificationChannelToggles {
+  in_app: boolean;
+  email: boolean;
+  sms: boolean;
+}
+
+export interface NotificationCategoryMeta {
+  label: string;
+  group: 'primary' | 'secondary';
+  section?: NotificationSectionId;
+  mandatory_in_app?: boolean;
+  description: string;
+  defaults: NotificationChannelToggles;
+}
+
+export interface NotificationSectionMeta {
+  id: NotificationSectionId;
+  label: string;
+  description: string;
+}
+
+export interface NotificationChannelCapabilities {
+  in_app: {
+    configured: boolean;
+    available: boolean;
+    mode: string;
+    reason: string | null;
+  };
+  email: {
+    configured: boolean;
+    available: boolean;
+    live_delivery: boolean;
+    provider: string;
+    recipient_verified: boolean;
+    recipient_hint: string | null;
+    reason: string | null;
+    quotas: { max_per_hour: number; max_per_day: number };
+  };
+  sms: {
+    configured: boolean;
+    available: boolean;
+    live_delivery: boolean;
+    provider: string;
+    reason: string | null;
+    quotas: { max_per_day: number };
+  };
+}
+
+export interface NotificationItem {
+  id: string;
+  bot_id: string | null;
+  event_type: string;
+  category: NotificationCategory;
+  severity: 'info' | 'warning' | 'critical' | 'recovery' | string;
+  title: string;
+  summary: string | null;
+  action_path: string | null;
+  is_read: boolean;
+  read_at: string | null;
+  occurred_at: string | null;
+  source_entity_type: string | null;
+  source_entity_id: string | null;
+  payload: Record<string, unknown>;
+}
+
+export interface NotificationListResponse {
+  items: NotificationItem[];
+  unread_count: number;
+  limit: number;
+  offset: number;
+  has_more: boolean;
+}
+
+export interface AccountNotificationPreferences {
+  taxonomy_version: string;
+  external_paused: boolean;
+  include_monetary_in_external: boolean;
+  categories: Record<NotificationCategory, NotificationChannelToggles>;
+  category_meta: Record<NotificationCategory, NotificationCategoryMeta>;
+  sections?: NotificationSectionMeta[];
+  channels: NotificationChannelCapabilities;
+  email_opted_in_at: string | null;
+  sms_opted_in_at: string | null;
+  marketing_separate: boolean;
+}
+
+export interface BotNotificationPreferences {
+  bot_id: string;
+  inherit_account_defaults: boolean;
+  external_paused: boolean;
+  account_external_paused: boolean;
+  effective_external_paused: boolean;
+  categories: Record<NotificationCategory, NotificationChannelToggles>;
+  account_categories: Record<NotificationCategory, NotificationChannelToggles>;
+  category_meta: Record<NotificationCategory, NotificationCategoryMeta>;
+  channels: NotificationChannelCapabilities;
+}
+
+export const notificationsApi = {
+  list(params?: {
+    limit?: number;
+    offset?: number;
+    unread_only?: boolean;
+    bot_id?: string;
+    category?: NotificationCategory;
+  }): Promise<NotificationListResponse> {
+    const qs = new URLSearchParams();
+    if (params?.limit != null) qs.set('limit', String(params.limit));
+    if (params?.offset != null) qs.set('offset', String(params.offset));
+    if (params?.unread_only) qs.set('unread_only', 'true');
+    if (params?.bot_id) qs.set('bot_id', params.bot_id);
+    if (params?.category) qs.set('category', params.category);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return apiRequest<NotificationListResponse>(`/api/notifications${suffix}`);
+  },
+  unreadCount(): Promise<{ unread_count: number }> {
+    return apiRequest<{ unread_count: number }>('/api/notifications/unread-count');
+  },
+  markRead(notificationId: string): Promise<{ notification: NotificationItem; unread_count: number }> {
+    return apiRequest<{ notification: NotificationItem; unread_count: number }>(
+      `/api/notifications/${encodeURIComponent(notificationId)}/read`,
+      { method: 'POST' },
+    );
+  },
+  markAllRead(botId?: string): Promise<{ marked_count: number; unread_count: number }> {
+    const suffix = botId ? `?bot_id=${encodeURIComponent(botId)}` : '';
+    return apiRequest<{ marked_count: number; unread_count: number }>(`/api/notifications/read-all${suffix}`, {
+      method: 'POST',
+    });
+  },
+  getPreferences(): Promise<AccountNotificationPreferences> {
+    return apiRequest<AccountNotificationPreferences>('/api/notifications/preferences');
+  },
+  updatePreferences(patch: {
+    external_paused?: boolean;
+    include_monetary_in_external?: boolean;
+    categories?: Partial<Record<NotificationCategory, Partial<NotificationChannelToggles>>>;
+  }): Promise<AccountNotificationPreferences> {
+    return apiRequest<AccountNotificationPreferences>('/api/notifications/preferences', {
+      method: 'PUT',
+      body: JSON.stringify(patch),
+    });
+  },
+  getBotPreferences(botId: string): Promise<BotNotificationPreferences> {
+    return apiRequest<BotNotificationPreferences>(
+      `/api/notifications/bots/${encodeURIComponent(botId)}/preferences`,
+    );
+  },
+  updateBotPreferences(
+    botId: string,
+    patch: {
+      inherit_account_defaults?: boolean;
+      external_paused?: boolean;
+      categories?: Partial<Record<NotificationCategory, Partial<NotificationChannelToggles>>>;
+    },
+  ): Promise<BotNotificationPreferences> {
+    return apiRequest<BotNotificationPreferences>(
+      `/api/notifications/bots/${encodeURIComponent(botId)}/preferences`,
+      { method: 'PUT', body: JSON.stringify(patch) },
+    );
+  },
+};
+
+// ---------------------------------------------------------------------------
+// A1–A2: Convolve AI Research Assistant API
+// ---------------------------------------------------------------------------
+
+export interface AssistantContextRef {
+  schema_version?: string;
+  route?: string | null;
+  tool?: string | null;
+  page?: string | null;
+  label?: string | null;
+  experiment_id?: string | null;
+  dataset_id?: string | null;
+  model_id?: string | null;
+  training_run_id?: string | null;
+  compare_run_id?: string | null;
+  parent_run_id?: string | null;
+  backtest_run_id?: string | null;
+  analysis_run_id?: string | null;
+  optimizer_run_id?: string | null;
+  bot_id?: string | null;
+  currency?: string | null;
+  reporting_period?: string | null;
+  config_draft?: Record<string, unknown> | null;
+}
+
+export interface AssistantNavLink {
+  label: string;
+  to: string;
+}
+
+export interface AssistantQuotaState {
+  daily_used: number;
+  daily_limit: number;
+  daily_remaining: number;
+  monthly_used: number;
+  monthly_limit: number;
+  monthly_remaining: number;
+  max_concurrent: number;
+  nearing_limit: boolean;
+  exhausted: boolean;
+  exhausted_reason?: 'daily' | 'monthly' | 'global_daily' | 'global_budget' | null;
+}
+
+export interface AssistantStatusResponse {
+  available: boolean;
+  enabled: boolean;
+  unavailable_reason?: string | null;
+  provider_mode?: string | null;
+  disclosure_accepted: boolean;
+  disclosure_accepted_at?: string | null;
+  disclosure_text: string;
+  quota: AssistantQuotaState;
+  limits: {
+    max_message_chars: number;
+    max_output_tokens: number;
+    max_input_tokens: number;
+  };
+  read_only: boolean;
+  read_only_notice: string;
+}
+
+export interface AssistantConversationSummary {
+  id: string;
+  title: string;
+  last_context_label?: string | null;
+  initial_route?: string | null;
+  created_at?: string | null;
+  updated_at?: string | null;
+}
+
+export interface AssistantMessageRecord {
+  id: string;
+  conversation_id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  status: 'completed' | 'interrupted' | 'failed' | 'error' | 'cancelled' | 'streaming';
+  error_code?: string | null;
+  context_label?: string | null;
+  context?: AssistantContextRef | null;
+  nav_links: AssistantNavLink[];
+  created_at?: string | null;
+}
+
+export interface AssistantConversationDetail extends AssistantConversationSummary {
+  messages: AssistantMessageRecord[];
+}
+
+export interface AssistantStreamCallbacks {
+  onMeta?: (meta: {
+    conversation_id: string;
+    conversation_title: string;
+    user_message_id: string;
+    assistant_message_id: string;
+    context_label?: string | null;
+    nav_links?: AssistantNavLink[];
+  }) => void;
+  onDelta?: (delta: string) => void;
+  onDone?: (done: {
+    conversation_id: string;
+    assistant_message_id: string;
+    status: 'completed' | 'interrupted' | 'failed';
+    nav_links?: AssistantNavLink[];
+    context_label?: string | null;
+    quota?: AssistantQuotaState;
+  }) => void;
+  onError?: (err: { code: string; message: string; status?: number }) => void;
+}
+
+export class AssistantApiError extends Error {
+  readonly code: string;
+  readonly status: number;
+
+  constructor(message: string, code: string, status: number) {
+    super(message);
+    this.name = 'AssistantApiError';
+    this.code = code;
+    this.status = status;
+  }
+}
+
+export const assistantApi = {
+  getStatus(): Promise<AssistantStatusResponse> {
+    return apiRequest<AssistantStatusResponse>('/api/assistant/status');
+  },
+
+  acceptDisclosure(): Promise<{ accepted: boolean; accepted_at: string }> {
+    return apiRequest<{ accepted: boolean; accepted_at: string }>('/api/assistant/disclosure/accept', {
+      method: 'POST',
+    });
+  },
+
+  listConversations(limit = 30): Promise<{ items: AssistantConversationSummary[]; has_more: boolean }> {
+    return apiRequest<{ items: AssistantConversationSummary[]; has_more: boolean }>(
+      `/api/assistant/conversations?limit=${encodeURIComponent(String(limit))}`,
+    );
+  },
+
+  getConversation(conversationId: string): Promise<AssistantConversationDetail> {
+    return apiRequest<AssistantConversationDetail>(
+      `/api/assistant/conversations/${encodeURIComponent(conversationId)}`,
+    );
+  },
+
+  deleteConversation(conversationId: string): Promise<{ deleted: boolean; id: string }> {
+    return apiRequest<{ deleted: boolean; id: string }>(
+      `/api/assistant/conversations/${encodeURIComponent(conversationId)}`,
+      { method: 'DELETE' },
+    );
+  },
+
+  async streamChat(
+    payload: {
+      message: string;
+      conversation_id?: string | null;
+      attach_context: boolean;
+      context?: AssistantContextRef | null;
+    },
+    callbacks: AssistantStreamCallbacks,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const res = await fetchApi('/api/assistant/chat/stream', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'text/event-stream',
+      },
+      body: JSON.stringify(payload),
+      signal,
+    });
+
+    if (!res.ok) {
+      let code = 'request_failed';
+      let message = `Request failed (${res.status}).`;
+      try {
+        const body = (await res.json()) as {
+          detail?: string | { code?: string; message?: string };
+        };
+        if (typeof body?.detail === 'string') {
+          message = body.detail;
+        } else if (body?.detail && typeof body.detail === 'object') {
+          if (typeof body.detail.code === 'string') code = body.detail.code;
+          if (typeof body.detail.message === 'string') message = body.detail.message;
+        }
+      } catch {
+        // Keep status fallback
+      }
+      if (res.status === 401) {
+        code = 'auth_expired';
+        message = 'Your session expired. Sign in again to continue.';
+      }
+      throw new AssistantApiError(message, code, res.status);
+    }
+
+    const reader = res.body?.getReader();
+    if (!reader) {
+      throw new AssistantApiError('Assistant stream unavailable.', 'stream_unavailable', 502);
+    }
+
+    const decoder = new TextDecoder('utf-8');
+    let buffer = '';
+    let currentEvent = 'message';
+    let dataLines: string[] = [];
+
+    const dispatch = () => {
+      if (!dataLines.length) return;
+      const raw = dataLines.join('\n');
+      dataLines = [];
+      let parsed: Record<string, unknown> | null = null;
+      try {
+        parsed = JSON.parse(raw) as Record<string, unknown>;
+      } catch {
+        return;
+      }
+      if (currentEvent === 'meta') {
+        callbacks.onMeta?.(parsed as Parameters<NonNullable<AssistantStreamCallbacks['onMeta']>>[0]);
+      } else if (currentEvent === 'delta') {
+        const d =
+          typeof parsed.text === 'string'
+            ? parsed.text
+            : typeof parsed.delta === 'string'
+              ? parsed.delta
+              : '';
+        if (d) callbacks.onDelta?.(d);
+      } else if (currentEvent === 'done') {
+        callbacks.onDone?.(parsed as Parameters<NonNullable<AssistantStreamCallbacks['onDone']>>[0]);
+      } else if (currentEvent === 'error') {
+        callbacks.onError?.({
+          code: typeof parsed.code === 'string' ? parsed.code : 'stream_error',
+          message: typeof parsed.message === 'string' ? parsed.message : 'Assistant response failed.',
+        });
+      }
+      currentEvent = 'message';
+    };
+
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let newlineIdx: number;
+        while ((newlineIdx = buffer.indexOf('\n')) !== -1) {
+          const line = buffer.slice(0, newlineIdx).replace(/\r$/, '');
+          buffer = buffer.slice(newlineIdx + 1);
+          if (line === '') {
+            dispatch();
+          } else if (line.startsWith('event:')) {
+            currentEvent = line.slice(6).trim();
+          } else if (line.startsWith('data:')) {
+            dataLines.push(line.slice(5).trimStart());
+          }
+        }
+      }
+      buffer += decoder.decode();
+      if (buffer.trim()) {
+        for (const line of buffer.split('\n')) {
+          const cleaned = line.replace(/\r$/, '');
+          if (cleaned.startsWith('event:')) currentEvent = cleaned.slice(6).trim();
+          else if (cleaned.startsWith('data:')) dataLines.push(cleaned.slice(5).trimStart());
+        }
+      }
+      dispatch();
+    } finally {
+      try {
+        reader.releaseLock();
+      } catch {
+        // Ignore already-released reader
+      }
+    }
   },
 };
 

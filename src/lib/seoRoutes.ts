@@ -4,10 +4,12 @@
  * No imports: the Vite config loads this file directly.
  */
 
-export const SITE_URL = "https://www.we-convolve.com";
+export const SITE_URL = "https://www.tradeconvolve.com";
 export const SITE_NAME = "Convolve";
-export const OG_IMAGE = `${SITE_URL}/og-convolve.png`;
-export const OG_IMAGE_ALT = "Convolve: Build. Backtest. Improve. Screenshot of a price chart passing through a convolutional network to a prediction.";
+export const OG_IMAGE = `${SITE_URL}/og-convolve-v2.png`;
+export const OG_IMAGE_WIDTH = "1200";
+export const OG_IMAGE_HEIGHT = "630";
+export const OG_IMAGE_ALT = "Convolve. Build. Backtest. Improve. Attribution map and labeling-optimizer scatter from the homepage.";
 
 /** Official public profiles that identify Convolve / its operator. Only real profiles — never placeholders. */
 export const OFFICIAL_PROFILES = [

@@ -84,6 +84,15 @@ export function configAssistance(args: {
     findings: [...blocking, ...health.filter((item) => item.severity !== "ok").map((item) => fromFinding(item, args.onTarget))],
     passed: health.filter((item) => item.severity === "ok").map((item) => fromFinding(item)),
     recommendations: [],
+    researchRef: {
+      tool: "generator",
+      page: "configuration",
+      label: args.title ? `Generator · ${args.title}` : "Generator",
+      config_draft: {
+        title: args.title || null,
+        blocking_errors: args.blocking.map((b) => `${b.field}: ${b.message}`),
+      },
+    },
   };
 }
 

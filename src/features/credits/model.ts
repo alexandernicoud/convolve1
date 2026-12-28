@@ -33,20 +33,27 @@ export type QuoteResponse = {
 };
 
 /** Endpoints that start a priced run; the confirmed price and a request key ride along. */
-const RUN_START_PATHS = [
-  /^\/api\/labeling-optimizer\/run$/,
-  /^\/api\/training-chart-generator\/run$/,
-  /^\/trainer\/runs$/,
-  /^\/trainer\/runs\/[^/]+\/analysis$/,
-  /^\/trainer\/analysis\/standalone$/,
-  /^\/runs\/backtester\/start$/,
-  /^\/api\/backtests\/run$/,
-  /^\/runs\/testdata\/start$/,
+const RUN_START_PATH_TOOLS: Array<[RegExp, string]> = [
+  [/^\/api\/labeling-optimizer\/run$/, "labeling-optimizer"],
+  [/^\/api\/training-chart-generator\/run$/, "training-chart-generator"],
+  [/^\/trainer\/runs$/, "trainer"],
+  [/^\/trainer\/runs\/[^/]+\/analysis$/, "analysis"],
+  [/^\/trainer\/analysis\/standalone$/, "analysis"],
+  [/^\/runs\/backtester\/start$/, "backtester"],
+  [/^\/api\/backtests\/run$/, "backtester"],
+  [/^\/runs\/testdata\/start$/, "testdata"],
 ];
 
-export function isRunStartPath(path: string): boolean {
+export function runStartToolForPath(path: string): string | null {
   const bare = path.replace(/^https?:\/\/[^/]+/, "").split("?")[0];
-  return RUN_START_PATHS.some((re) => re.test(bare));
+  for (const [re, tool] of RUN_START_PATH_TOOLS) {
+    if (re.test(bare)) return tool;
+  }
+  return null;
+}
+
+export function isRunStartPath(path: string): boolean {
+  return runStartToolForPath(path) !== null;
 }
 
 /** Badge shown next to a price. Charging off is always stated, never implied. */
@@ -79,6 +86,8 @@ export type Plan = {
 
 export type PlanCatalogue = {
   charging_enabled: boolean;
+  operating_mode?: "closed_beta" | "commercial" | string;
+  payments_operational?: boolean;
   pricing_version?: string;
   plans: Plan[];
   default_plan_id: string;

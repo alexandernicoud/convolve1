@@ -4,16 +4,19 @@ import { AuthDivider, AuthField, AuthGoogleButton, AuthShell, AuthSubmit } from 
 import { useAuth } from "@/context/AuthContext";
 import { TermsConsent, rememberPendingAcceptance } from "@/components/auth/TermsConsent";
 import { acceptanceRecord } from "@/features/legal/meta";
-import { safeAppPath } from "@/lib/authRedirect";
+import { authContinuation } from "@/lib/authRedirect";
+import { getSupabaseClient } from "@/lib/supabase";
+import { markInteractiveAuth } from "@/features/entry/pending";
 import { checkReferralCode } from "@/features/rewards/api";
 import { REFERRAL_PARAM, friendRewardText, normaliseCode, rememberReferral } from "@/features/rewards/model";
 import { BetaOfferNote, useBetaInfo } from "@/features/beta/BetaUI";
+import { isClosedBeta } from "@/features/beta/model";
 
 export default function Signup() {
   const { signUp, signInWithGoogle, resendConfirmation, configured } = useAuth();
   const navigate = useNavigate();
   const [params] = useSearchParams();
-  const next = useMemo(() => safeAppPath(params.get("next")), [params]);
+  const next = useMemo(() => authContinuation(params.get("next")), [params]);
   const loginHref = next === "/dashboard" ? "/login" : `/login?next=${encodeURIComponent(next)}`;
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -53,7 +56,12 @@ export default function Signup() {
     try {
       const result = await signUp(email.trim(), password, acceptanceRecord(), next);
       if (result.needsEmailConfirmation) setCheckEmail(true);
-      else navigate(next, { replace: true });
+      else {
+        const { data } = await getSupabaseClient().auth.getSession();
+        const userId = data.session?.user?.id;
+        if (userId) markInteractiveAuth(userId, next);
+        navigate(next, { replace: true });
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Sign up failed");
     } finally {
@@ -112,8 +120,8 @@ export default function Signup() {
       title={invite ? "Welcome to Convolve" : "Create account"}
       subtitle={
         invite
-          ? beta
-            ? `You were invited by a Convolve ambassador. Convolve is free during the public beta; your invite bonus (${invite.bonus}) applies when you start your first paid plan after the beta.`
+          ? isClosedBeta(beta)
+            ? `You were invited by a Convolve ambassador. Closed beta admission is required before research; your invite bonus (${invite.bonus}) applies when you start your first paid plan after the beta.`
             : `You were invited by a Convolve ambassador. Create your account and start a plan to get bonus credits: ${invite.bonus}.`
           : "You’ll use this identity across every tool."
       }

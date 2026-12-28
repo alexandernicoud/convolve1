@@ -159,7 +159,9 @@ export const SELECTION_NAME: Record<string, string> = {
   val_vtr: "validation trading return",
 };
 
-export function selectionName(session: Pick<TrainingSession, "selection_metric"> | null | undefined): string {
+export function selectionName(
+  session: { selection_metric?: { name?: string; mode?: "min" | "max" } | null } | null | undefined,
+): string {
   const n = session?.selection_metric?.name ?? "val_loss";
   return SELECTION_NAME[n] ?? n;
 }

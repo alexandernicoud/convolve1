@@ -83,6 +83,7 @@ def run_bot_inference(
     sl_pct: Optional[float],
     market_data: Optional[pd.DataFrame] = None,
     artifact_key: Optional[str] = None,
+    chart_type: str = "candlestick",
 ) -> BotInferenceResult:
     """
     Run one full inference pass. Caller must pass an existing resolved .keras path.
@@ -136,12 +137,13 @@ def run_bot_inference(
         "bar_date": date_str,
         "resolved_model_path": resolved_model_path,
         "img_size": img_size,
+        "chart_type": chart_type,
         "confidence_threshold": confidence_threshold,
     }
 
     # --- Required: chart ---
     try:
-        generate_chart_image(data, chart_path, img_size)
+        generate_chart_image(data, chart_path, img_size, chart_type=chart_type)
     except Exception as exc:
         logger.exception("Chart generation failed for bot %s", bot_id)
         return _fail(

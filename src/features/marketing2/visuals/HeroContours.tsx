@@ -34,7 +34,7 @@ export function HeroContours({ full = false }: Props) {
     let w = 0;
     let h = 0;
 
-    const strokeField = (segs: number[], ox: number, oy: number, sx: number, sy: number, alphaMul: number) => {
+    const strokeField = (segs: ArrayLike<number>, ox: number, oy: number, sx: number, sy: number, alphaMul: number) => {
       const minor = new Path2D();
       const major = new Path2D();
       for (let s = 0; s < segs.length; s += 5) {

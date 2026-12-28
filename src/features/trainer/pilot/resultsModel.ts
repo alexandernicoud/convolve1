@@ -7,6 +7,7 @@ import { fmtInt, fmtNum, fmtPct, isFiniteNum, MISSING } from "@/lib/viz/format";
 import { baselineTag, findings, metricRows, selectionName, type MetricRow } from "@/features/trainer/evaluation";
 import { ECONOMIC_SELECTION, ASV_DESCRIPTION, VTR_DESCRIPTION } from "@/features/trainer/options";
 import { isProtocol2 } from "@/features/trainer/EvaluationPanels";
+import { epochField } from "@/features/trainer/epochFields";
 
 export type Methodology = "ml" | "economic";
 export type WeightKind = "metric-selected" | "fallback" | "inferred";
@@ -86,7 +87,7 @@ export function checkpointView(session: TrainingSession): CheckpointView {
   const selectionKey = session.selection_metric?.name ?? selection?.metric ?? "val_loss";
   const direction = session.selection_metric?.mode ?? (selection?.direction === "max" ? "max" : "min");
   const fromSelection = isFiniteNum(selection?.value) ? selection?.value : undefined;
-  const fromRow = row ? (row as Record<string, unknown>)[selectionKey] : undefined;
+  const fromRow = row ? epochField(row, selectionKey) : undefined;
   const fromBest =
     selectionKey === "val_loss" && isFiniteNum(session.best_metrics?.val_loss) ? session.best_metrics?.val_loss : undefined;
   const raw = isFiniteNum(fromSelection) ? fromSelection : isFiniteNum(fromRow) ? fromRow : fromBest;
@@ -182,11 +183,11 @@ function undefinedReason(session: TrainingSession, metricKey: string): string | 
 
 function recorded(row: TrainingEpoch | undefined, key: string): unknown {
   if (!row) return undefined;
-  return (row as Record<string, unknown>)[key];
+  return epochField(row, key);
 }
 
 function everFinite(session: TrainingSession, key: string): boolean {
-  return (session.history ?? []).some((h) => isFiniteNum((h as Record<string, unknown>)[key]));
+  return (session.history ?? []).some((h) => isFiniteNum(epochField(h, key)));
 }
 
 function headline(

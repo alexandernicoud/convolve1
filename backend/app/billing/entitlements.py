@@ -26,7 +26,9 @@ ADVANCED_TRAINER_FIELDS = ("optimizer", "lr_schedule", "augmentation", "regulari
 
 
 def enabled() -> bool:
-    return config.BILLING_MODE != "off"
+    from app.services.operating_mode import commercial_billing_active
+
+    return commercial_billing_active()
 
 
 def _aware(value: Optional[datetime]) -> Optional[datetime]:

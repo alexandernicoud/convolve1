@@ -4,6 +4,15 @@
  * Search Hub is the density reference. The homepage hero is the public reference.
  * These tokens are not a licence to recolour a scientific scale or a financial series.
  * Sequential colour stays in `@/lib/viz/heatScale`. Ordinary monochrome series stay in `@/lib/viz/tokens`.
+ *
+ * Canonical T0-C2A tokens (do not invent alternatives per page):
+ * - Canvas `#050505` — application ground
+ * - Surface `#0D0D0D` — primary content panels
+ * - Elevated `#141414` — nested controls / rows
+ * - Border `#2E2E2E`
+ * - Brand accent `#A6ECC8` — selection, focus, active indicators, deliberate series
+ * - Primary action remains white fill / `#050505` label (`accent-btn`)
+ * - Financial chart accent `#8FB3E0` stays for equity/P&L series only
  */
 
 export const WORKSPACE = {

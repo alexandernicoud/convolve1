@@ -27,9 +27,32 @@ class BotRunOut(BaseModel):
     trigger: Optional[str] = None
     attempts: Optional[int] = None
     decision_bar_at: Optional[datetime] = None
+    decision_session_id: Optional[str] = None
+    execution_state: Optional[str] = None
     entry_state: Optional[str] = None
-    # Manual runs only: created_success | created_error | skipped_already_ran | skipped_in_progress
+    reserved_notional: Optional[float] = None
+    reserved_commission: Optional[float] = None
+    intended_entry_session: Optional[str] = None
+    entry_rejection_reason: Optional[str] = None
+    # Manual runs only: created_success | created_error | skipped_already_ran | skipped_in_progress | fenced_out
     outcome: Optional[str] = None
+    outcome_message: Optional[str] = None
+    # D5: Distributed lease, stage & retry metadata
+    worker_id: Optional[str] = None
+    lease_generation: Optional[int] = None
+    lease_expires_at: Optional[datetime] = None
+    heartbeat_at: Optional[datetime] = None
+    execution_stage: Optional[str] = None
+    failure_class: Optional[str] = None
+    next_retry_at: Optional[datetime] = None
+    duration_ms: Optional[int] = None
+    # D6-D7: Isolated worker diagnostics
+    inference_request_id: Optional[str] = None
+    model_checksum: Optional[str] = None
+    input_fingerprint: Optional[str] = None
+    explanation_status: Optional[str] = None
+    worker_exit_class: Optional[str] = None
+    runtime_diagnostics_json: Optional[str] = None
     run_metadata_json: Optional[str] = Field(
         default=None,
         description="JSON: execution key, assumptions, settlement events, model I/O, Grad-CAM status.",
@@ -59,6 +82,18 @@ class BotTradeOut(BaseModel):
     decision_bar_at: Optional[datetime] = None
     bars_held: Optional[int] = None
     outcome_flags: Optional[str] = None
+    quantity: Optional[float] = None
+    raw_entry_price: Optional[float] = None
+    entry_commission: Optional[float] = None
+    raw_exit_price: Optional[float] = None
+    exit_commission: Optional[float] = None
+    requested_notional: Optional[float] = None
+    decision_session_id: Optional[str] = None
+    last_settled_session_id: Optional[str] = None
+    policy_version: Optional[str] = None
+    price_adjustment: Optional[str] = None
+    entry_filled_at: Optional[datetime] = None
+    exit_settled_at: Optional[datetime] = None
     created_at: Optional[datetime] = None
 
 
@@ -88,6 +123,25 @@ class BotOut(BaseModel):
     timeframe: Optional[str] = None
     chart_span_unit: Optional[str] = None
     chart_span_count: Optional[int] = None
+    chart_type: Optional[str] = None
+    chart_span_source: Optional[str] = None
+    exchange: Optional[str] = None
+    exchange_calendar: Optional[str] = None
+    exchange_timezone: Optional[str] = None
+    price_adjustment: Optional[str] = None
+    market_data_provider: Optional[str] = None
+    last_execution_state: Optional[str] = None
+    engine_version: Optional[str] = None
+    position_policy: Optional[str] = None
+    sizing_basis: Optional[str] = None
+    max_concurrent_positions: Optional[int] = None
+    max_gross_exposure_pct: Optional[float] = None
+    max_positions_per_symbol: Optional[int] = None
+    currency: Optional[str] = None
+    additional_capital_contributed: Optional[float] = None
+    capital_returned: Optional[float] = None
+    final_capital_returned_at: Optional[datetime] = None
+    funding_source: Optional[str] = None
     last_slot_at: Optional[datetime] = None
     execution_assumptions: Optional[Dict[str, Any]] = None
     starting_capital: float = 10000.0
@@ -105,7 +159,15 @@ class BotOut(BaseModel):
     updated_at: datetime
     latest_run: Optional[BotRunOut] = None
     derived_status: Optional[str] = None
+    operational_state: Optional[str] = None
     lifecycle_state: str = "active"
+    lifecycle_changed_at: Optional[datetime] = None
+    last_settlement_at: Optional[datetime] = None
+    last_settlement_session_id: Optional[str] = None
+    last_inference_at: Optional[datetime] = None
+    last_inference_session_id: Optional[str] = None
+    last_observed_session_id: Optional[str] = None
+    missed_decisions_count: Optional[int] = None
     next_scheduled_run_iso: Optional[str] = None
     provenance: Optional[str] = None
     source_model_id: Optional[str] = None
@@ -135,6 +197,41 @@ class BotConfigSectionOut(BaseModel):
     slippage_pct: float
     run_time: Optional[str] = None
     timezone: Optional[str] = None
+    engine_version: Optional[str] = None
+    position_policy: Optional[str] = None
+    sizing_basis: Optional[str] = None
+    max_concurrent_positions: Optional[int] = None
+    max_gross_exposure_pct: Optional[float] = None
+    max_positions_per_symbol: Optional[int] = None
+
+
+class BotPortfolioSummaryOut(BaseModel):
+    starting_capital: float
+    current_equity: float
+    current_cash: float
+    reserved_cash: float
+    available_cash: float
+    open_market_value: float
+    invested_cost_open: float
+    gross_exposure_pct: float
+    realized_pnl: float
+    unrealized_pnl: float
+    estimated_liquidation_value: float
+    estimated_exit_costs: float
+    total_commissions: float
+    open_positions_count: int
+    pending_entries_count: int
+    valuation_basis: str
+    valuation_stale: bool = False
+    price_basis: Optional[str] = None
+    accounting_warning: Optional[str] = None
+    # D4: Bot capital flow breakdown
+    additional_capital_contributed: float = 0.0
+    capital_returned: float = 0.0
+    net_contributed_capital: float = 0.0
+    returnable_cash: float = 0.0
+    currency: str = "USD"
+    return_methodology: str = "simple_no_flows"
 
 
 class BotPerformanceSectionOut(BaseModel):
@@ -149,30 +246,66 @@ class BotPerformanceSectionOut(BaseModel):
     trade_win_sample: int = 0
     closed_trades_count: int
     open_trades_count: int
+    pending_entries_count: int = 0
     predictions_count: int
 
 
 class BotOpenTradeRowOut(BaseModel):
     id: str
+    symbol: Optional[str] = None
+    prediction_run_id: Optional[str] = None
+    decision_session_id: Optional[str] = None
     entry_date: date
     entry_price: float
+    raw_entry_price: Optional[float] = None
+    quantity: Optional[float] = None
+    position_notional: Optional[float] = None
+    entry_commission: Optional[float] = None
     tp_price: Optional[float] = None
     sl_price: Optional[float] = None
     current_price: Optional[float] = None
+    current_market_value: Optional[float] = None
     unrealized_pnl: float
+    unrealized_return_pct: Optional[float] = None
     days_held: int
+    bars_held: Optional[int] = None
+    horizon_days: Optional[int] = None
+    remaining_bars: Optional[int] = None
+    status: str = "open"
+    price_basis_warning: Optional[str] = None
+
+
+class BotPendingEntryRowOut(BaseModel):
+    run_id: str
+    decision_session_id: Optional[str] = None
+    signal: Optional[str] = None
+    confidence: Optional[float] = None
+    intended_entry_session: Optional[str] = None
+    reserved_notional: Optional[float] = None
+    reserved_commission: Optional[float] = None
+    entry_state: str
+    rejection_reason: Optional[str] = None
+    created_at: Optional[datetime] = None
 
 
 class BotPredictionHistoryRowOut(BaseModel):
     run_id: str
     run_at: datetime
     chart_date: Optional[datetime] = None
+    decision_session_id: Optional[str] = None
     signal: Optional[str] = None
     confidence: Optional[float] = None
     label: Optional[str] = None
     status: str
+    execution_state: Optional[str] = None
+    entry_state: Optional[str] = None
+    entry_rejection_reason: Optional[str] = None
     trade_opened: bool
     linked_trade_id: Optional[str] = None
+    # D6-D7: Separate explanation availability & computational metadata
+    explanation_status: Optional[str] = None
+    worker_exit_class: Optional[str] = None
+    duration_ms: Optional[int] = None
 
 
 class BotDetailOut(BaseModel):
@@ -295,9 +428,139 @@ class BotTradingDetailFullOut(BaseModel):
     bot: BotOut
     summary: BotSummarySectionOut
     config: BotConfigSectionOut
+    portfolio: Optional[BotPortfolioSummaryOut] = None
     performance: BotPerformanceSectionOut
     open_trades_detail: List[BotOpenTradeRowOut]
+    pending_entries: List[BotPendingEntryRowOut] = Field(default_factory=list)
     closed_trades: List[BotTradeOut]
     prediction_history: List[BotPredictionHistoryRowOut]
     equity_history: List[BotEquityPointOut]
     recent_runs: List[BotRunOut]
+
+
+class BotExecutionAttemptOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    bot_id: str
+    bot_run_id: Optional[str] = None
+    trigger: str
+    worker_id: Optional[str] = None
+    attempt_number: int = 1
+    lease_generation: int = 1
+    scheduled_slot_at: Optional[datetime] = None
+    started_at: datetime
+    finished_at: Optional[datetime] = None
+    duration_ms: Optional[int] = None
+    decision_session_id: Optional[str] = None
+    execution_stage: str
+    outcome_class: str
+    outcome_code: str
+    prediction_status: Optional[str] = None
+    settlement_summary: Optional[str] = None
+    pending_entry_result: Optional[str] = None
+    reason: Optional[str] = None
+    # D6-D7: Subordinate computational diagnostics
+    inference_request_id: Optional[str] = None
+    input_fingerprint: Optional[str] = None
+    model_checksum: Optional[str] = None
+    worker_exit_class: Optional[str] = None
+    explanation_status: Optional[str] = None
+    peak_rss_mb: Optional[float] = None
+    stage_timings_json: Optional[str] = None
+
+
+class BotActiveLeaseOut(BaseModel):
+    run_id: str
+    worker_id: Optional[str] = None
+    lease_generation: int = 1
+    lease_expires_at: Optional[datetime] = None
+    heartbeat_at: Optional[datetime] = None
+    execution_stage: Optional[str] = None
+    is_expired: bool = False
+
+
+class BotRetryStateOut(BaseModel):
+    attempts: int = 0
+    max_attempts: int = 3
+    failure_class: Optional[str] = None
+    next_retry_at: Optional[datetime] = None
+    exhausted: bool = False
+
+
+class BotScheduleSpecOut(BaseModel):
+    run_time: Optional[str] = None
+    user_timezone: Optional[str] = None
+    exchange: Optional[str] = None
+    exchange_calendar: Optional[str] = None
+    exchange_timezone: Optional[str] = None
+    timeframe: Optional[str] = None
+    effective_activated_at: Optional[datetime] = None
+    runtime_days: Optional[int] = None
+
+
+class BotOperationsOut(BaseModel):
+    bot_id: str
+    symbol: str
+    lifecycle_state: str
+    derived_status: str
+    operational_condition: str
+    schedule: BotScheduleSpecOut
+    next_scheduled_check: Optional[str] = None
+    last_scheduler_attempt: Optional[datetime] = None
+    last_successful_inference: Optional[datetime] = None
+    last_successful_inference_session: Optional[str] = None
+    last_successful_settlement: Optional[datetime] = None
+    last_successful_settlement_session: Optional[str] = None
+    last_observed_session_id: Optional[str] = None
+    last_processed_session_id: Optional[str] = None
+    active_execution_stage: Optional[str] = None
+    active_lease: Optional[BotActiveLeaseOut] = None
+    retry_state: Optional[BotRetryStateOut] = None
+    data_availability_status: str = "unknown"
+    most_recent_error: Optional[str] = None
+    missed_decisions_count: int = 0
+    open_positions_count: int = 0
+    pending_entries_count: int = 0
+    pause_policy_note: str
+    wallet_reconciled: bool = True
+    wallet_reconciliation_warning: Optional[str] = None
+    model_checksum_prefix: Optional[str] = None
+    environment_mode: str = "local_machine_dependent"
+    worker_capacity: Dict[str, Any] = Field(default_factory=dict)
+    attempts_total: int = 0
+    attempts: List[BotExecutionAttemptOut] = Field(default_factory=list)
+
+
+class FleetOperationsBotItemOut(BaseModel):
+    bot_id: str
+    name: Optional[str] = None
+    symbol: str
+    lifecycle_state: str
+    derived_status: str
+    operational_condition: str
+    open_positions_count: int = 0
+    pending_entries_count: int = 0
+    missed_decisions_count: int = 0
+    next_scheduled_check: Optional[str] = None
+    last_successful_inference: Optional[datetime] = None
+    last_successful_settlement: Optional[datetime] = None
+    most_recent_error: Optional[str] = None
+
+
+class FleetOperationsSummaryOut(BaseModel):
+    total_bots: int = 0
+    active_healthy: int = 0
+    paused: int = 0
+    paused_managing_positions: int = 0
+    waiting_market_data: int = 0
+    waiting_capacity: int = 0
+    executing: int = 0
+    retrying: int = 0
+    blocked: int = 0
+    closing_unresolved: int = 0
+    closed: int = 0
+    environment_mode: str = "local_machine_dependent"
+    worker_capacity: Dict[str, Any] = Field(default_factory=dict)
+    scheduler: Dict[str, Any] = Field(default_factory=dict)
+    bots: List[FleetOperationsBotItemOut] = Field(default_factory=list)

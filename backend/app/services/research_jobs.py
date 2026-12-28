@@ -137,6 +137,18 @@ class LocalProcessDispatcher:
         except (ProcessLookupError, PermissionError):
             pass
 
+    def _cmdline_is_ours(self, pid: int) -> bool:
+        try:
+            out = subprocess.run(
+                ["ps", "-o", "command=", "-p", str(pid)],
+                capture_output=True,
+                text=True,
+                timeout=5,
+            ).stdout
+        except Exception:
+            return False
+        return "app.jobs.research_worker" in (out or "")
+
     def finished(self, execution: str) -> Optional[bool]:
         pid = self._pid(execution)
         if pid is None:
@@ -145,7 +157,7 @@ class LocalProcessDispatcher:
             child = self._children.get(pid)
             if child is not None:
                 if child.poll() is None:
-                    return False
+                    return False if self._cmdline_is_ours(pid) else True
                 self._children.pop(pid, None)
                 return True
         try:
@@ -154,7 +166,8 @@ class LocalProcessDispatcher:
             return True
         except PermissionError:
             return False
-        return False
+        # PID exists but may have been reused by an unrelated process.
+        return False if self._cmdline_is_ours(pid) else True
 
     def reap(self) -> None:
         with self._lock:
@@ -292,16 +305,30 @@ def _duplicate_of(db, user_id: str, tool: str, fp: str, exclude: Optional[str] =
     return None
 
 
-def check_daily_limit(user_id: Optional[str], tool: str) -> None:
+def daily_run_cap() -> int:
+    try:
+        from app.services.beta_policy import get_policy
+
+        db_policy = SessionLocal()
+        try:
+            return int(get_policy(db_policy).max_runs_per_day)
+        finally:
+            db_policy.close()
+    except Exception:
+        return int(app_config.RESEARCH_MAX_RUNS_PER_DAY)
+
+
+def check_daily_limit(user_id: Optional[str], tool: str, db=None) -> None:
     """Abuse protection for every compute tool, in every execution mode."""
-    cap = app_config.RESEARCH_MAX_RUNS_PER_DAY
+    cap = daily_run_cap()
     if not cap or not user_id or tool not in DAILY_LIMITED_TOOLS or is_unlimited(user_id):
         return
     since = datetime.now(timezone.utc) - timedelta(hours=24)
-    db = SessionLocal()
+    own_session = db is None
+    session = db if db is not None else SessionLocal()
     try:
         started = (
-            db.query(PipelineRun)
+            session.query(PipelineRun)
             .filter(
                 PipelineRun.user_id == _uid(user_id),
                 PipelineRun.tool.in_(DAILY_LIMITED_TOOLS),
@@ -310,7 +337,8 @@ def check_daily_limit(user_id: Optional[str], tool: str) -> None:
             .count()
         )
     finally:
-        db.close()
+        if own_session:
+            session.close()
     if started >= cap:
         raise AdmissionError(
             429,
@@ -471,6 +499,10 @@ def _waiting_in_order(db) -> List[Tuple[str, Any]]:
 
 
 def _capacity_blocker(db, user_id: str) -> Optional[str]:
+    from app.services import beta_policy
+
+    if beta_policy.tensorflow_execution_blocked(db):
+        return "global"
     global_cap = app_config.RESEARCH_MAX_ACTIVE_JOBS
     if global_cap and _active_research(db.query(PipelineRun)).count() >= global_cap:
         return "global"
@@ -678,6 +710,203 @@ def reconcile_all() -> int:
     return failed
 
 
+# --- U7-R: undelivered enqueue heal -------------------------------------------------
+
+# Grace before treating a queued row without durable WAITING intent as undelivered.
+# Must stay well below long scientific runtimes; only covers post-charge enqueue gaps.
+UNDELIVERED_GRACE_SECONDS = 90
+
+
+def classify_dispatch_state(row: Optional[Dict[str, Any]]) -> str:
+    """Best-effort dispatch classification for reconciliation. Not proof of worker liveness."""
+    if row is None:
+        return "unknown"
+    status = row.get("status") or ""
+    if status in TERMINAL_RUN_STATUSES:
+        return "terminal"
+    worker = row.get("worker_id") or ""
+    extra = row.get("extra") if isinstance(row.get("extra"), dict) else {}
+    job = extra.get(JOB_KEY) if isinstance(extra, dict) else None
+    if status == "running":
+        return "running"
+    if not isinstance(job, dict):
+        return "registered_undispatched"
+    if worker == WAITING:
+        return "awaiting_dispatch"
+    if worker == PENDING:
+        return "dispatch_requested"
+    if worker.startswith("job/") or worker.startswith("local/") or ":" in worker:
+        return "worker_accepted_or_running"
+    return "registered_undispatched"
+
+
+def heal_undelivered() -> Dict[str, int]:
+    """Recover charged queued research runs that never reached a durable WAITING state.
+
+    - Payload present but not WAITING/PENDING → requeue to WAITING (same run id).
+    - No payload after grace → fail (existing refund path).
+    Never starts a second chargeable computation.
+    """
+    if not enabled():
+        return {"requeued": 0, "failed": 0}
+    now = time.time()
+    requeued = 0
+    to_fail: List[str] = []
+    db = SessionLocal()
+    try:
+        rows = (
+            db.query(PipelineRun)
+            .filter(PipelineRun.tool.in_(TOOLS), PipelineRun.status == "queued")
+            .all()
+        )
+        for row in rows:
+            age = now - _dt_to_epoch(row.created_at)
+            if age < UNDELIVERED_GRACE_SECONDS:
+                continue
+            worker = row.worker_id or ""
+            extra = _load_extra(row.extra_json)
+            job = extra.get(JOB_KEY)
+            if worker in (WAITING, PENDING):
+                continue
+            if isinstance(job, dict):
+                extra.setdefault(QUEUE_KEY, {})
+                if "queued_at" not in extra[QUEUE_KEY]:
+                    extra[QUEUE_KEY]["queued_at"] = time.time()
+                row.extra_json = json.dumps(extra)
+                row.worker_id = WAITING
+                row.stage = "queued"
+                row.message = "Waiting for a research worker"
+                db.add(row)
+                requeued += 1
+            else:
+                to_fail.append(row.id)
+        if requeued:
+            db.commit()
+        else:
+            db.rollback()
+    except Exception:
+        db.rollback()
+        logger.exception("Research undelivered heal failed")
+        return {"requeued": 0, "failed": 0}
+    finally:
+        db.close()
+    failed = 0
+    for rid in to_fail:
+        if update_pipeline_run_state(
+            rid,
+            status="failed",
+            progress=0.0,
+            stage="error",
+            message="Run was registered but never reached the research worker queue.",
+        ):
+            failed += 1
+    if requeued:
+        try:
+            pump_queue()
+        except Exception:
+            logger.exception("Research pump after undelivered heal failed")
+    return {"requeued": requeued, "failed": failed}
+
+
+def attempt_safe_redispatch(run_id: str, user_id: str) -> Dict[str, Any]:
+    """Account-scoped exclusive requeue of a confirmed undispatched research run. Never charges."""
+    out: Dict[str, Any] = {
+        "ok": False,
+        "run_id": run_id,
+        "dispatch_state": "unknown",
+        "message": "Recovery is not available for this run.",
+    }
+    if not enabled():
+        out["message"] = "Research job mode is not active on this instance."
+        return out
+    db = SessionLocal()
+    try:
+        row = db.get(PipelineRun, run_id)
+        if row is None or str(row.user_id) != str(user_id):
+            out["message"] = "Run not found for this account."
+            return out
+        extra = _load_extra(row.extra_json)
+        job = extra.get(JOB_KEY)
+        state = classify_dispatch_state(
+            {
+                "status": row.status,
+                "worker_id": row.worker_id,
+                "extra": extra,
+            }
+        )
+        out["dispatch_state"] = state
+        if row.status in TERMINAL_RUN_STATUSES:
+            out["message"] = "This computation already ended; reconnect to its recorded outcome."
+            return out
+        if row.status == "running":
+            out["ok"] = True
+            out["message"] = "Execution is already running; reconnect instead of redispatching."
+            return out
+        if not isinstance(job, dict):
+            out["message"] = (
+                "No durable execution payload is recorded. Automated redispatch is unsafe; "
+                "contact support if credits were charged."
+            )
+            return out
+        if row.worker_id == PENDING and (job.get("execution") or job.get("dispatched_at")):
+            out["message"] = (
+                "Dispatch was already requested; outcome remains uncertain until reconcile. "
+                "Do not start a new computation."
+            )
+            return out
+        flipped = (
+            db.query(PipelineRun)
+            .filter(
+                PipelineRun.id == run_id,
+                PipelineRun.user_id == row.user_id,
+                PipelineRun.status == "queued",
+                PipelineRun.tool.in_(TOOLS),
+            )
+            .update(
+                {
+                    PipelineRun.worker_id: WAITING,
+                    PipelineRun.stage: "queued",
+                    PipelineRun.message: "Waiting for a research worker",
+                },
+                synchronize_session=False,
+            )
+        )
+        if flipped != 1:
+            db.rollback()
+            out["message"] = "Could not claim this run for redispatch; it may have changed."
+            return out
+        extra.setdefault(QUEUE_KEY, {})
+        extra[QUEUE_KEY]["queued_at"] = float(extra[QUEUE_KEY].get("queued_at") or time.time())
+        extra[QUEUE_KEY]["recovery_at"] = time.time()
+        row = db.get(PipelineRun, run_id)
+        if row is not None:
+            row.extra_json = json.dumps(extra)
+            db.add(row)
+        db.commit()
+    except Exception:
+        db.rollback()
+        logger.exception("Safe research redispatch failed for %s", run_id)
+        out["message"] = "Redispatch failed unexpectedly."
+        return out
+    finally:
+        db.close()
+    failures: Dict[str, str] = {}
+    started = pump_queue(failures=failures)
+    if run_id in failures:
+        out["ok"] = False
+        out["dispatch_state"] = "dispatch_failure_confirmed"
+        out["message"] = failures[run_id]
+        return out
+    out["ok"] = True
+    out["dispatch_state"] = "awaiting_dispatch" if run_id not in started else "dispatch_requested"
+    out["message"] = (
+        "Original run requeued for dispatch."
+        if run_id not in started
+        else "Original run dispatch was requested again."
+    )
+    return out
+
+
 # --- What status requests see -------------------------------------------------------
 
 
@@ -784,7 +1013,14 @@ def claim(run_id: str, worker_id: str, retry_of: Optional[str] = None) -> Option
     row = load_row(run_id)
     if row is None:
         return None
-    return {"user_id": row["user_id"], "tool": row["tool"], **row["extra"][JOB_KEY]}
+    stored = {key: value for key, value in row["extra"][JOB_KEY].items() if key != "user_id"}
+    payload = stored.get("payload")
+    if isinstance(payload, dict):
+        payload = dict(payload)
+        payload["user_id"] = row["user_id"]
+        stored["payload"] = payload
+    # Row owner and row tool win over anything saved in the job body.
+    return {**stored, "user_id": row["user_id"], "tool": row["tool"]}
 
 
 def report(run_id: str, progress: Optional[Dict[str, Any]], tool_pid: Optional[int] = None) -> bool:

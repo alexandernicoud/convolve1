@@ -211,6 +211,8 @@ export type GeneratorTransfer = {
   researchStart?: string;
   researchEnd?: string;
   methodologyVersion?: number;
+  /** Explicit research destination to preserve into Generator. */
+  experimentFolderId?: string;
 };
 
 const ISO_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -237,6 +239,7 @@ export function generatorTransferHref(t: GeneratorTransfer, dest: "classic" | "p
   if (t.researchStart) q.set("rs", t.researchStart);
   if (t.researchEnd) q.set("re", t.researchEnd);
   if (t.methodologyVersion) q.set("mv", String(t.methodologyVersion));
+  if (t.experimentFolderId) q.set("experiment", t.experimentFolderId);
   const path = dest === "pilot" ? "/tools/generator" : "/archive/tools/generator";
   return `${path}?${q.toString()}`;
 }
@@ -291,6 +294,8 @@ export function parseGeneratorTransfer(q: URLSearchParams, todayIso: string): Pa
   }
   const mv = Number(q.get("mv"));
   if (Number.isInteger(mv) && mv >= 1 && mv <= 99) values.methodologyVersion = mv;
+  const exp = q.get("experiment")?.trim() || q.get("experiment_folder_id")?.trim();
+  if (exp && /^[A-Za-z0-9_-]{1,64}$/.test(exp)) values.experimentFolderId = exp;
   return { values, issues };
 }
 

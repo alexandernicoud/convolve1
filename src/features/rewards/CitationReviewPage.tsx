@@ -1,5 +1,4 @@
 import { useState } from "react";
-import { DashboardTopBar } from "@/components/dashboard/DashboardTopBar";
 import { AsyncBoundary, SkeletonPanel } from "@/components/skeleton/Skeleton";
 import { useApi } from "@/features/account/data";
 import { Button, Card, Empty, Notice, formatDate, readError } from "@/features/account/ui";
@@ -23,7 +22,6 @@ const CHECKLIST = [
 export default function CitationReviewPage() {
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden font-sans">
-      <DashboardTopBar title="Citation reviews" className="mb-2" />
       <div className="min-h-0 flex-1 overflow-y-auto p-3 md:p-4">
         <AdminOnly>
           <CitationReview />

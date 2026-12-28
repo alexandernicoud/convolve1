@@ -13,6 +13,33 @@ const LIVE_POLL_MS = 5000;
 const TERMINAL = new Set(['succeeded', 'failed', 'cancelled', 'interrupted']);
 
 const DISMISSED = 'dismissed-runs';
+const NOTIFIED_TERMINAL = 'notified-terminal-runs';
+
+function readNotifiedTerminalRuns(): Set<string> {
+  const userId = getSessionUserId();
+  if (!userId) return new Set();
+  try {
+    const stored = readAccountValue(userId, NOTIFIED_TERMINAL, "session");
+    const parsed = stored ? JSON.parse(stored) : [];
+    return new Set(Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === "string") : []);
+  } catch {
+    return new Set();
+  }
+}
+
+function rememberNotifiedTerminalRun(runId: string): void {
+  const userId = getSessionUserId();
+  if (!userId) return;
+  try {
+    const next = readNotifiedTerminalRuns();
+    next.add(runId);
+    // Keep bounded to the most recent 200 terminal run IDs per session.
+    const trimmed = Array.from(next).slice(-200);
+    writeAccountValue(userId, NOTIFIED_TERMINAL, JSON.stringify(trimmed), "session");
+  } catch {
+    /* ignore */
+  }
+}
 
 function RunProgress({ runId, progress, labelClassName }: { runId: string; progress: number; labelClassName: string }) {
   const shown = useSmoothProgress(progress, { key: runId });
@@ -49,6 +76,7 @@ const setDismissedRuns = (runIds: string[]) => {
 
 registerSessionReset("dismissed-runs", ({ previousUserId }) => {
   removeAccountValue(previousUserId, DISMISSED, "session");
+  removeAccountValue(previousUserId, NOTIFIED_TERMINAL, "session");
 });
 
 const addDismissedRun = (runId: string) => {
@@ -113,15 +141,24 @@ export default function ActiveRunBanner() {
     return () => clearInterval(timer);
   }, [liveIds]);
 
-  // Announce runs that finish while the user is elsewhere.
+  // Announce runs that finish while the user is elsewhere (at most once per run ID).
   const lastStatus = useRef<Record<string, string>>({});
+  const notifiedIds = useRef<Set<string>>(readNotifiedTerminalRuns());
   useEffect(() => {
     const ids = new Set([...activeRunIds, ...Object.keys(lastStatus.current)]);
     ids.forEach(id => {
       const run = runsById[id];
       if (!run) return;
       const prev = lastStatus.current[id];
-      if (prev && !TERMINAL.has(prev) && TERMINAL.has(run.status) && getRunRoute(run).split('?')[0] !== pathname) {
+      if (
+        prev &&
+        !TERMINAL.has(prev) &&
+        TERMINAL.has(run.status) &&
+        !notifiedIds.current.has(id) &&
+        getRunRoute(run).split('?')[0] !== pathname
+      ) {
+        notifiedIds.current.add(id);
+        rememberNotifiedTerminalRun(id);
         const route = getRunRoute(run);
         toast({
           title: `${getToolLabel(run.tool)} ${run.status === 'succeeded' ? 'finished' : run.status}`,
@@ -130,8 +167,12 @@ export default function ActiveRunBanner() {
           onClick: () => navigate(route),
         });
       }
-      if (TERMINAL.has(run.status)) delete lastStatus.current[id];
-      else lastStatus.current[id] = run.status;
+      if (TERMINAL.has(run.status)) {
+        notifiedIds.current.add(id);
+        delete lastStatus.current[id];
+      } else {
+        lastStatus.current[id] = run.status;
+      }
     });
   }, [runsById, activeRunIds, pathname, getRunRoute, navigate]);
 

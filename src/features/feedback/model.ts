@@ -17,6 +17,21 @@ export type FeedbackReward = {
   granted_at: string | null;
 };
 export type FeedbackGate = { threshold: number; completed_experiments: number; required: boolean };
+export type ContactFollowUp = {
+  /** False until the contact-permission table exists. The checkbox stays hidden. */
+  available: boolean;
+  /** Null when this account has no recorded choice. */
+  granted: boolean | null;
+  prompt?: string;
+  explanation?: string;
+  disclosure_version?: string;
+};
+export type AdminContact = {
+  status: "granted" | "granted_unavailable" | "not_granted" | "historical" | "account_unavailable";
+  email: string | null;
+  granted_at: string | null;
+  disclosure_version: string | null;
+};
 export type FeedbackStatus = {
   completed: boolean;
   completed_at: string | null;
@@ -26,6 +41,7 @@ export type FeedbackStatus = {
   questions: FeedbackQuestion[];
   reward?: FeedbackReward | null;
   gate?: FeedbackGate;
+  contact_follow_up?: ContactFollowUp;
 };
 export type FeedbackAnswers = Record<string, string | number | string[]>;
 
@@ -70,9 +86,16 @@ export function cleanAnswers(questions: FeedbackQuestion[], answers: FeedbackAns
   return out;
 }
 
+/** A mail draft for an address the server already accepted. Does not send anything. */
+export function contactDraftHref(email: string): string | null {
+  if (!email || /[\s<>"]/.test(email) || email.split("@").length !== 2) return null;
+  const subject = encodeURIComponent("Your Convolve feedback");
+  return `mailto:${email}?subject=${subject}`;
+}
+
 export function rewardLine(reward: FeedbackReward | null | undefined): string | null {
   if (!reward) return null;
   return reward.usable_now
     ? `${reward.credits} bonus credits were added to your balance.`
-    : `${reward.credits} bonus credits are saved to your account for the full launch. Credits are not used during the free beta.`;
+    : `${reward.credits} bonus credits are saved to your account for the full launch. Credits are not used while charging is off.`;
 }
